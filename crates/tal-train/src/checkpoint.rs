@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use tal_core::nnue::{checksum, HIDDEN};
 
-use crate::data::{PartSummary, SOURCES};
+use crate::data::{Batches, PartSummary, SOURCES};
 use crate::network::Params;
 use crate::optimizer::AdamW;
 use crate::settings::Settings;
@@ -222,6 +222,18 @@ impl Checkpoint {
         if self.passes_done > self.settings.passes {
             return Err(format!("the checkpoint claims {} of {} passes", self.passes_done, self.settings.passes));
         }
+        if self.train.examples == 0 {
+            return Err("the checkpoint knows of no training examples".to_string());
+        }
+        // The learning rate follows from the number of steps, so a wrong one
+        // would do harm without anybody noticing.
+        let steps = Batches::new(self.train.examples, self.settings.batch).count();
+        if steps.checked_mul(u64::from(self.passes_done)) != Some(self.steps_done) {
+            return Err(format!(
+                "the checkpoint does not add up: {} steps in {} passes of {steps} steps",
+                self.steps_done, self.passes_done
+            ));
+        }
         if self.rng == [0; 4] {
             return Err("the checkpoint has no random-number state".to_string());
         }
@@ -329,7 +341,8 @@ mod tests {
     use tal_data::rng::Rng;
 
     /// A checkpoint in which every field has a value of its own, so that two
-    /// fields swapped by mistake would be noticed.
+    /// fields swapped by mistake would be noticed. 100 examples in batches of
+    /// at most 14 make 8 steps in each of the 7 passes.
     fn example() -> Checkpoint {
         let mut rng = Rng::new(3);
         let part = |start: u64| PartSummary {
@@ -357,7 +370,7 @@ mod tests {
             train: part(100),
             validation: part(200),
             passes_done: 7,
-            steps_done: 23,
+            steps_done: 56,
             rng: [24, 25, 26, 27],
             validation_loss: 0.28,
             weights: starting_weights(&mut rng),
@@ -416,6 +429,9 @@ mod tests {
     const IMPOSSIBLE: &[(Change, &str)] = &[
         (|c| c.settings.batch = 0, "--batch"),
         (|c| c.passes_done = 14, "14 of 13 passes"),
+        (|c| c.train.examples = 0, "no training examples"),
+        (|c| c.steps_done = 57, "57 steps in 7 passes of 8 steps"),
+        (|c| c.passes_done = 6, "56 steps in 6 passes of 8 steps"),
         (|c| c.rng = [0; 4], "random-number"),
         (|c| c.validation_loss = f64::NAN, "not normal numbers"),
         (|c| c.weights.w1[767][127] = f32::NAN, "not normal numbers"),
@@ -445,10 +461,9 @@ mod tests {
         assert!(newest(folder.root()).unwrap_err().contains("no checkpoint"));
         assert!(newest(&folder.path("missing")).is_err());
 
-        let mut checkpoint = example();
+        let after = |passes: u32| Checkpoint { passes_done: passes, steps_done: 8 * u64::from(passes), ..example() };
         for passes in [2, 10, 9] {
-            checkpoint.passes_done = passes;
-            checkpoint.save(folder.root()).unwrap();
+            after(passes).save(folder.root()).unwrap();
         }
         // Leftovers and strangers must not be mistaken for a checkpoint.
         for name in [UNFINISHED, "checkpoint-99.bin.old", "checkpoint-x.bin", "checkpoint-.bin", "11.bin"] {
@@ -459,8 +474,7 @@ mod tests {
         assert_eq!(Checkpoint::load(&path).unwrap().passes_done, 10);
 
         // Saving again goes through the leftover name and cleans it up.
-        checkpoint.passes_done = 11;
-        checkpoint.save(folder.root()).unwrap();
+        after(11).save(folder.root()).unwrap();
         assert!(!folder.path(UNFINISHED).exists());
         assert_eq!(newest(folder.root()).unwrap(), folder.path("checkpoint-011.bin"));
     }

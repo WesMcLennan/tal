@@ -263,12 +263,6 @@ fn run_passes(
     let batches = Batches::new(examples, settings.batch);
     let steps_per_pass = batches.count();
     let all_steps = steps_per_pass * u64::from(settings.passes);
-    if state.steps_done != steps_per_pass * u64::from(state.passes_done) {
-        return Err(format!(
-            "the checkpoint does not add up: {} steps in {} passes of {steps_per_pass} steps",
-            state.steps_done, state.passes_done
-        ));
-    }
 
     let mut trainer =
         Trainer::new(state.weights.clone(), state.optimizer.clone(), batches.largest() as usize);
