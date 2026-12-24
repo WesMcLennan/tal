@@ -1,0 +1,325 @@
+//! The Tal program: what a chess app actually starts and talks to.
+//!
+//! Chess apps and engines talk in a simple text language called UCI
+//! (Universal Chess Interface). The app writes lines such as
+//! `position startpos moves e2e4` and `go wtime 60000 btime 60000`, and the
+//! engine answers with lines such as `bestmove e7e5`.
+//!
+//! All the chess thinking lives in the `tal-core` crate. This file only does
+//! what the core is not allowed to do: read and write text, run the search on
+//! a second thread (so we can still hear "stop" while thinking), and read the
+//! clock.
+
+use std::io::{self, BufRead};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use tal_core::eval::{Evaluator, PstEval};
+use tal_core::game::Game;
+use tal_core::perft::perft_divide;
+use tal_core::position::Position;
+use tal_core::search::{Limits, Score, SearchControl, SearchReport, Searcher};
+use tal_core::timeman::{allocate, Clock};
+use tal_core::types::Color;
+
+const NAME: &str = concat!("Tal ", env!("CARGO_PKG_VERSION"));
+const AUTHOR: &str = "The Tal authors";
+const DEFAULT_HASH_MB: usize = 16;
+const DEFAULT_OVERHEAD_MS: u64 = 20;
+
+/// Gives the search its clock and its "please stop" signal.
+struct Control {
+    start: Instant,
+    stop: Arc<AtomicBool>,
+}
+
+impl SearchControl for Control {
+    fn elapsed_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+    fn stop_requested(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+struct Engine {
+    game: Game,
+    searcher: Arc<Mutex<Searcher<PstEval>>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    overhead_ms: u64,
+}
+
+impl Engine {
+    fn new() -> Engine {
+        Engine {
+            game: Game::startpos(),
+            searcher: Arc::new(Mutex::new(Searcher::new(PstEval::new(), DEFAULT_HASH_MB))),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            overhead_ms: DEFAULT_OVERHEAD_MS,
+        }
+    }
+
+    /// Stops any search in progress and waits for it to finish.
+    fn finish_search(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = worker.join();
+        }
+    }
+
+    fn handle(&mut self, line: &str, received: Instant) -> bool {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(&command) = tokens.first() else { return true };
+        match command {
+            "uci" => {
+                println!("id name {NAME}");
+                println!("id author {AUTHOR}");
+                println!("option name Hash type spin default {DEFAULT_HASH_MB} min 1 max 1024");
+                println!("option name Threads type spin default 1 min 1 max 1");
+                println!("option name Move Overhead type spin default {DEFAULT_OVERHEAD_MS} min 0 max 1000");
+                println!("option name UseQuiescence type check default true");
+                println!("option name UseHashTable type check default true");
+                println!("option name UseMoveOrdering type check default true");
+                println!("uciok");
+            }
+            "isready" => println!("readyok"),
+            "ucinewgame" => {
+                self.finish_search();
+                self.searcher.lock().unwrap().new_game();
+                self.game = Game::startpos();
+            }
+            "setoption" => self.set_option(&tokens),
+            "position" => self.set_position(&tokens),
+            "go" => self.go(&tokens, received),
+            "stop" => self.stop.store(true, Ordering::Relaxed),
+            "quit" => {
+                self.finish_search();
+                return false;
+            }
+            // Two extras that are not part of UCI but help when debugging.
+            "d" => {
+                let pos = self.game.position();
+                print!("{}", pos.diagram());
+                println!("fen {}", pos.to_fen());
+                println!("hash {:016x}", pos.hash());
+            }
+            "eval" => {
+                let mut eval = PstEval::new();
+                let score = eval.evaluate(self.game.position());
+                println!("static evaluation ({}): {score} centipawns for the side to move", eval.name());
+            }
+            // The UCI rules say to ignore anything we do not understand.
+            _ => {}
+        }
+        true
+    }
+
+    fn set_option(&mut self, tokens: &[&str]) {
+        // Form: setoption name <name, may contain spaces> value <value>
+        let Some(name_at) = tokens.iter().position(|&t| t == "name") else { return };
+        let value_at = tokens.iter().position(|&t| t == "value").unwrap_or(tokens.len());
+        if value_at <= name_at {
+            return;
+        }
+        let name = tokens[name_at + 1..value_at].join(" ").to_lowercase();
+        let value = tokens.get(value_at + 1..).map(|v| v.join(" ")).unwrap_or_default();
+        let as_bool = value.eq_ignore_ascii_case("true");
+
+        self.finish_search();
+        let mut searcher = self.searcher.lock().unwrap();
+        match name.as_str() {
+            "hash" => {
+                if let Ok(mb) = value.parse::<usize>() {
+                    searcher.tt.resize(mb.clamp(1, 1024));
+                }
+            }
+            "move overhead" => {
+                if let Ok(ms) = value.parse::<u64>() {
+                    self.overhead_ms = ms.min(1000);
+                }
+            }
+            "usequiescence" => searcher.features.quiescence = as_bool,
+            "usehashtable" => searcher.features.hash_table = as_bool,
+            "usemoveordering" => searcher.features.move_ordering = as_bool,
+            _ => {}
+        }
+    }
+
+    fn set_position(&mut self, tokens: &[&str]) {
+        // Forms: position startpos [moves ...]
+        //        position fen <fen text> [moves ...]
+        self.finish_search();
+        let moves_at = tokens.iter().position(|&t| t == "moves").unwrap_or(tokens.len());
+        let start = match tokens.get(1) {
+            Some(&"startpos") => Position::startpos(),
+            Some(&"fen") => match Position::from_fen(&tokens[2..moves_at].join(" ")) {
+                Ok(pos) => pos,
+                Err(problem) => {
+                    println!("info string could not read position: {problem}");
+                    return;
+                }
+            },
+            _ => return,
+        };
+        let mut game = Game::new(start);
+        for text in tokens.iter().skip(moves_at + 1) {
+            if let Err(problem) = game.play_uci(text) {
+                println!("info string {problem}");
+                break;
+            }
+        }
+        self.game = game;
+    }
+
+    fn go(&mut self, tokens: &[&str], received: Instant) {
+        self.finish_search();
+
+        let mut wtime: Option<u64> = None;
+        let mut btime: Option<u64> = None;
+        let mut winc = 0u64;
+        let mut binc = 0u64;
+        let mut moves_to_go: Option<u64> = None;
+        let mut movetime: Option<u64> = None;
+        let mut depth: Option<u32> = None;
+        let mut nodes: Option<u64> = None;
+        let mut perft_depth: Option<u32> = None;
+        let mut infinite = false;
+
+        // Some apps send a negative clock when time has run out; treat as zero.
+        let number = |i: usize| -> Option<u64> {
+            tokens.get(i + 1).and_then(|t| t.parse::<i64>().ok()).map(|n| n.max(0) as u64)
+        };
+        for (i, &token) in tokens.iter().enumerate() {
+            match token {
+                "wtime" => wtime = number(i),
+                "btime" => btime = number(i),
+                "winc" => winc = number(i).unwrap_or(0),
+                "binc" => binc = number(i).unwrap_or(0),
+                "movestogo" => moves_to_go = number(i).filter(|&n| n > 0),
+                "movetime" => movetime = number(i),
+                "depth" => depth = number(i).map(|n| n as u32),
+                "nodes" => nodes = number(i),
+                "perft" => perft_depth = number(i).map(|n| n as u32),
+                "infinite" => infinite = true,
+                _ => {}
+            }
+        }
+
+        let pos = *self.game.position();
+
+        if let Some(depth) = perft_depth {
+            let started = Instant::now();
+            let mut total = 0;
+            for (mv, count) in perft_divide(&pos, depth) {
+                println!("{mv}: {count}");
+                total += count;
+            }
+            let ms = started.elapsed().as_millis().max(1);
+            println!("\nNodes searched: {total}");
+            println!("info string perft took {ms} ms ({} positions per second)", total as u128 * 1000 / ms);
+            return;
+        }
+
+        let mut limits = Limits { depth, nodes, soft_ms: None, hard_ms: None };
+        let (time_left, increment) =
+            if pos.side_to_move() == Color::White { (wtime, winc) } else { (btime, binc) };
+        if let Some(ms) = movetime {
+            limits.hard_ms = Some(ms.saturating_sub(self.overhead_ms).max(1));
+        } else if let Some(time_left_ms) = time_left {
+            let clock = Clock {
+                time_left_ms,
+                increment_ms: increment,
+                moves_to_go,
+                overhead_ms: self.overhead_ms,
+            };
+            let (soft, hard) = allocate(&clock);
+            limits.soft_ms = Some(soft);
+            limits.hard_ms = Some(hard);
+        }
+
+        self.stop.store(false, Ordering::Relaxed);
+        let stop = Arc::clone(&self.stop);
+        let searcher = Arc::clone(&self.searcher);
+        let past: Vec<u64> = self.game.past_hashes().to_vec();
+
+        // The search calls itself once per move it looks ahead, so give its
+        // thread plenty of stack space.
+        let worker = thread::Builder::new()
+            .name(String::from("search"))
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || {
+                let control = Control { start: received, stop: Arc::clone(&stop) };
+                let mut searcher = searcher.lock().unwrap();
+                let result = searcher.search(&pos, &past, &limits, &control, &mut print_info);
+
+                // "go infinite" means: keep the answer until told to stop.
+                while infinite && !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                match result.best_move {
+                    Some(mv) => println!("bestmove {mv}"),
+                    None => println!("bestmove 0000"),
+                }
+            })
+            .expect("could not start the search thread");
+        self.worker = Some(worker);
+    }
+}
+
+fn print_info(report: &SearchReport) {
+    let score = match report.score {
+        Score::Centipawns(cp) => format!("cp {cp}"),
+        Score::Mate(moves) => format!("mate {moves}"),
+    };
+    let nps = report.nodes * 1000 / report.time_ms.max(1);
+    let pv: Vec<String> = report.pv.iter().map(|mv| mv.to_uci()).collect();
+    println!(
+        "info depth {} seldepth {} score {} nodes {} nps {} time {} hashfull {} pv {}",
+        report.depth,
+        report.seldepth,
+        score,
+        report.nodes,
+        nps,
+        report.time_ms,
+        report.hashfull,
+        pv.join(" ")
+    );
+}
+
+fn main() {
+    let mut engine = Engine::new();
+
+    // Convenience: `tal perft 5` or `tal "position startpos" "go depth 8"`
+    // runs the given commands and exits, without typing them in.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        let commands: Vec<String> = if args[0] == "perft" {
+            vec![format!("go perft {}", args.get(1).map(String::as_str).unwrap_or("5"))]
+        } else {
+            args
+        };
+        for command in commands {
+            engine.handle(&command, Instant::now());
+            // Let a search started by this command finish on its own.
+            if let Some(worker) = engine.worker.take() {
+                let _ = worker.join();
+            }
+        }
+        return;
+    }
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let received = Instant::now();
+        if !engine.handle(line.trim(), received) {
+            return;
+        }
+    }
+    // The app closed our input without saying "quit": shut down cleanly.
+    engine.finish_search();
+}

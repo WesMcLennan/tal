@@ -1,0 +1,9 @@
+[package]
+name = "tal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tal chess engine: the program chess apps talk to (UCI protocol). Wraps tal-core with input/output, threads and the clock."
+
+[dependencies]
+tal-core = { path = "../tal-core" }

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/tal-core", "crates/tal"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Release builds are the ones that play matches: make them as fast as possible.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Tests count millions of positions, so they need optimised code too.
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 2

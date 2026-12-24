@@ -1,0 +1,9 @@
+[package]
+name = "tal-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tal chess engine core: board, move generation, evaluation and search. Contains no file, network, thread or clock code, so it can also be built for WebAssembly."
+
+# Deliberately empty: the engine core uses no outside libraries.
+[dependencies]
