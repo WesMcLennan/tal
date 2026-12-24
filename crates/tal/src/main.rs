@@ -89,6 +89,16 @@ impl Engine {
                 println!("option name UseQuiescence type check default true");
                 println!("option name UseHashTable type check default true");
                 println!("option name UseMoveOrdering type check default true");
+                // Candidate techniques. Each default follows `Features::default()`.
+                let defaults = tal_core::search::Features::default();
+                println!("option name UseNullMove type check default {}", defaults.null_move);
+                println!(
+                    "option name UseLateMoveReductions type check default {}",
+                    defaults.late_move_reductions
+                );
+                println!("option name UseReverseFutility type check default {}", defaults.reverse_futility);
+                println!("option name UseAspiration type check default {}", defaults.aspiration);
+                println!("option name UseSee type check default {}", defaults.see);
                 println!("uciok");
             }
             "isready" => println!("readyok"),
@@ -117,6 +127,12 @@ impl Engine {
                 let mut eval = PstEval::new();
                 let score = eval.evaluate(self.game.position());
                 println!("static evaluation ({}): {score} centipawns for the side to move", eval.name());
+            }
+            "bench" => {
+                self.finish_search();
+                let depth = tokens.get(1).and_then(|t| t.parse().ok()).unwrap_or(BENCH_DEPTH);
+                let features = self.searcher.lock().unwrap().features;
+                bench(depth, features);
             }
             // The UCI rules say to ignore anything we do not understand.
             _ => {}
@@ -151,6 +167,11 @@ impl Engine {
             "usequiescence" => searcher.features.quiescence = as_bool,
             "usehashtable" => searcher.features.hash_table = as_bool,
             "usemoveordering" => searcher.features.move_ordering = as_bool,
+            "usenullmove" => searcher.features.null_move = as_bool,
+            "uselatemovereductions" => searcher.features.late_move_reductions = as_bool,
+            "usereversefutility" => searcher.features.reverse_futility = as_bool,
+            "useaspiration" => searcher.features.aspiration = as_bool,
+            "usesee" => searcher.features.see = as_bool,
             _ => {}
         }
     }
@@ -316,6 +337,80 @@ fn print_info(report: &SearchReport) {
         report.hashfull,
         pv.join(" ")
     );
+}
+
+/// Positions for the `bench` command: the opening, busy middlegames and a
+/// few endgames. Standard test positions plus some of our own.
+const BENCH_POSITIONS: [&str; 12] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+    "r2q1rk1/pp2bppp/2n1bn2/2pp4/3P4/2N1PN2/PPQ1BPPP/R1B2RK1 w - - 0 10",
+    "8/k7/3p4/p2P1p2/P2P1P2/8/8/K7 w - - 0 1",
+    "8/8/8/3k4/8/8/4P3/R3K3 w - - 0 1",
+    "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1",
+    "8/5pk1/6p1/8/3n4/6P1/3B1PK1/8 w - - 0 1",
+];
+const BENCH_DEPTH: u32 = 9;
+
+/// A control for `bench`: has a clock (to report speed) but never stops.
+struct BenchControl {
+    start: Instant,
+}
+
+impl SearchControl for BenchControl {
+    fn elapsed_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+    fn stop_requested(&self) -> bool {
+        false
+    }
+}
+
+/// Searches a fixed list of positions to a fixed depth and prints how many
+/// positions were visited.
+///
+/// The total is a fingerprint of the search. A change that is only meant to
+/// make Tal faster must leave it exactly the same. A change to how Tal
+/// thinks will alter it, and the new number goes in the commit message, so
+/// anyone can check they built the same engine.
+fn bench(depth: u32, features: tal_core::search::Features) {
+    let worker = thread::Builder::new()
+        .name(String::from("bench"))
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let started = Instant::now();
+            let mut total: u64 = 0;
+            for fen in BENCH_POSITIONS {
+                let pos = match Position::from_fen(fen) {
+                    Ok(pos) => pos,
+                    Err(problem) => {
+                        println!("bench position skipped ({problem}): {fen}");
+                        continue;
+                    }
+                };
+                // A fresh searcher each time, so one position cannot help
+                // or hinder the next and the count never depends on order.
+                let mut searcher = Searcher::new(PstEval::new(), DEFAULT_HASH_MB);
+                searcher.features = features;
+                let limits = Limits { depth: Some(depth), ..Limits::default() };
+                let control = BenchControl { start: Instant::now() };
+                let result = searcher.search(&pos, &[], &limits, &control, &mut |_| {});
+                let best = result.best_move.map_or(String::from("none"), |mv| mv.to_string());
+                println!("{:>12} nodes  best {best:<6} {fen}", result.nodes);
+                total += result.nodes;
+            }
+            let ms = started.elapsed().as_millis().max(1) as u64;
+            println!("depth {depth}");
+            println!("total {total} nodes");
+            println!("time {ms} ms, {} nodes per second", total * 1000 / ms);
+        })
+        .expect("could not start the bench thread");
+    let _ = worker.join();
 }
 
 fn main() {

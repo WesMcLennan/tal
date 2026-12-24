@@ -40,6 +40,59 @@ That is what stops settings being adjusted after seeing how a match went.
 
 `scripts/run-ladder.sh` carries out steps 3 and 4 by exactly these rules.
 
+## The plan for Tal v0.2 search steps (fixed on 23 December 2026, before any game)
+
+Five search techniques were written after v0.1.0. Each is behind a switch
+and is **off** unless a match shows that it helps. `scripts/run-v02-steps.sh`
+carries out this plan exactly.
+
+0. **Self-check** (`v0.2-step0-selfcheck.conf`): the development build with
+   every new switch off against frozen v0.1.0, 400 games. They should be
+   equal. If the 95% interval does not include zero, or any game ends in a
+   crash, illegal move or loss on time, stop and fix the setup first.
+1. Null-move pruning (`UseNullMove`)
+2. Late-move reductions with principal variation search
+   (`UseLateMoveReductions`). These two are one step, declared in advance,
+   because the second does little without the first.
+3. Reverse futility pruning (`UseReverseFutility`)
+4. Aspiration windows (`UseAspiration`)
+5. Static exchange evaluation (`UseSee`)
+
+Rules for steps 1 to 5:
+
+- **Same program on both sides.** One build plays itself: the new technique
+  on against the new technique off. Techniques that passed earlier steps are
+  on for both. So the technique under test is the only difference.
+- **Sequential test (SPRT)**, settings `elo0=0 elo1=20 alpha=0.05 beta=0.05`.
+  After every game the referee asks whether the results look more like "no
+  gain" or "a gain of 20 Elo", and stops when the evidence is strong either
+  way. At most 4,000 games.
+- **Pass means pass.** Only a PASS, with no crash, illegal move or loss on
+  time by either side, switches a technique on. FAIL or running out of games
+  leaves it off, and the result is recorded all the same.
+- The verdict is read from the referee's evidence score (LLR) against its
+  limits by `scripts/summarize-match.py`, not from the referee's closing
+  sentence, which can be wrong when the games run out.
+- 8 seconds + 0.08 per move, a new opening seed for each step (301 to 305).
+- If step 2 does not pass, stop: step 3 builds on it, and a failure there
+  more likely means a bug than a bad idea.
+- The numbers inside each technique (depths, margins) were chosen once from
+  common practice and are in `search.rs`. They are not adjusted to make a
+  test pass. At most one corrected retry per technique, and only for a real
+  bug, with the first result kept on record.
+- An SPRT says yes or no. Its Elo figure is not quoted as the size of the
+  gain, because a test that stops when convinced tends to stop on a lucky
+  run.
+
+Afterwards, the passed techniques become the defaults of Tal v0.2.0, which
+then replays the Stockfish ladder (same seed and openings as v0.1.0) to
+confirm the gain against a different opponent. Two versions of one engine
+share blind spots, so self-play alone can exaggerate.
+
+The settings file for each step is written by the script just before its
+match, because it depends on which earlier steps passed. It is committed
+before the first game like every other.
+
 ## What each setting means
 
 | Setting | Meaning |
@@ -51,3 +104,4 @@ That is what stops settings being adjusted after seeing how a match went.
 | `CONCURRENCY` | Games running at the same time |
 | `SEED` | Fixes which openings are picked, so the choice can be repeated |
 | `BOOK` | The opening file |
+| `SPRT` | Optional. Turns the match into a sequential test; `ROUNDS` is then the most it may play |

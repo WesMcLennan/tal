@@ -13,6 +13,10 @@
 #   match.conf            copy of the settings used
 #   summary.md / .json    the result, written when the match finishes
 #   DONE                  marker: the match is complete
+#
+# Optional setting SPRT (for example "elo0=0 elo1=20 alpha=0.05 beta=0.05")
+# turns the match into a sequential test: it stops as soon as the evidence
+# is strong enough either way, and ROUNDS becomes the most it may play.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +32,7 @@ fi
 # Settings every match file must define.
 MATCH_ID="" ENGINE1_NAME="" ENGINE1_CMD="" ENGINE1_OPTIONS=""
 ENGINE2_NAME="" ENGINE2_CMD="" ENGINE2_OPTIONS=""
-TC="" ROUNDS="" CONCURRENCY="" SEED="" BOOK=""
+TC="" ROUNDS="" CONCURRENCY="" SEED="" BOOK="" SPRT=""
 source "$CONF"
 for name in MATCH_ID ENGINE1_NAME ENGINE1_CMD ENGINE2_NAME ENGINE2_CMD TC ROUNDS CONCURRENCY SEED BOOK; do
     if [ -z "${!name}" ]; then
@@ -92,6 +96,11 @@ else
         echo "computer:     $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
     } >"$OUT/versions.txt"
 
+    SPRT_ARGS=""
+    if [ -n "$SPRT" ]; then
+        SPRT_ARGS="-sprt $SPRT"
+    fi
+
     echo "=== starting $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
     # shellcheck disable=SC2086  # the OPTIONS variables hold several words on purpose
     "$FASTCHESS" \
@@ -100,7 +109,7 @@ else
         -each tc="$TC" proto=uci \
         -openings file="$PWD/$BOOK" format=pgn order=random \
         -srand "$SEED" \
-        -rounds "$ROUNDS" -repeat \
+        -rounds "$ROUNDS" -repeat $SPRT_ARGS \
         -concurrency "$CONCURRENCY" \
         -recover \
         -pgnout file="$PWD/$OUT/games.pgn" notation=san nodes=true timeleft=true \

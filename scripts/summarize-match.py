@@ -112,6 +112,34 @@ def referee_totals(log_text):
     return {"games": games, "wins": wins, "losses": losses, "draws": draws}
 
 
+def sprt_verdict(log_text):
+    """Reads the referee's last evidence score and decides PASS, FAIL or NO DECISION.
+
+    The referee prints lines such as
+        LLR: 2.95 (100.2%) (-2.94, 2.94) [0.00, 20.00]
+    The first number is the evidence so far ("log-likelihood ratio"). The pair
+    in round brackets is where the test stops: at or below the first number
+    the change has failed, at or above the second it has passed.
+
+    We compare the numbers ourselves. The referee's own closing sentence is not
+    used, because this version can print "H1 was accepted" (a pass) when the
+    games simply ran out.
+    """
+    found = re.findall(
+        r"LLR: (-?[\d.]+) \(-?[\d.]+%\) \((-?[\d.]+), (-?[\d.]+)\) \[(-?[\d.]+), (-?[\d.]+)\]", log_text
+    )
+    if not found:
+        return None
+    llr, lower, upper, elo0, elo1 = (float(x) for x in found[-1])
+    if llr >= upper:
+        verdict = "PASS"
+    elif llr <= lower:
+        verdict = "FAIL"
+    else:
+        verdict = "NO DECISION"
+    return {"verdict": verdict, "llr": llr, "lower": lower, "upper": upper, "elo0": elo0, "elo1": elo1}
+
+
 def classify(game):
     """Sorts a game's ending into a plain category."""
     text = (game.get("Termination", "") + " " + ending_comment(game["_body"])).lower()
@@ -261,6 +289,24 @@ def main():
     agrees = None
     if log.exists():
         text = log.read_text(errors="replace")
+        if conf.get("SPRT"):
+            sprt = sprt_verdict(text)
+            summary["sprt"] = sprt
+            lines += ["## Sequential test (SPRT)", ""]
+            if sprt is None:
+                lines.append("**NO DECISION**: the referee printed no evidence score.")
+            else:
+                lines += [
+                    f"Settings: `{conf['SPRT']}`, at most {expected_games} games.",
+                    "",
+                    f"**{sprt['verdict']}**. Evidence score (LLR) {sprt['llr']:.2f}; the test passes at "
+                    f"{sprt['upper']:.2f} or more and fails at {sprt['lower']:.2f} or less.",
+                    "",
+                    "A pass means the games are much better explained by a real gain than by no gain. "
+                    "The Elo figure above is not the size of the gain: a test that stops as soon as "
+                    "it is convinced tends to stop on a lucky run, which makes the gap look too big.",
+                ]
+            lines.append("")
         start = text.rfind("Results of ")
         if start != -1:
             block = text[start:].split("Finished match")[0].rstrip(" -\n")

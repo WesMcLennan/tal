@@ -19,10 +19,28 @@
 //! * **Transposition table**: remember positions already searched (see `tt`).
 //! * **Move ordering**: try the most promising moves first. Alpha-beta skips
 //!   far more when the best move is looked at early.
+//!
+//! Added after version 0.1.0. Each of these is off unless switched on, until
+//! a match has shown it makes Tal stronger:
+//!
+//! * **Null-move pruning**: imagine skipping our turn. If the position is
+//!   still too good for the opponent to allow, it is surely good enough
+//!   with a real move, so stop looking.
+//! * **Late-move reductions**: moves far down a well-ordered list are rarely
+//!   best, so look at them less deeply, and look again properly if one of
+//!   them surprises us. This relies on "principal variation search": after
+//!   the first move, only ask the cheap question "is this move better than
+//!   the best so far?" and search fully only when the answer is yes.
+//! * **Reverse futility pruning**: near the end of the search, if we are
+//!   already far ahead of what the opponent would allow, stop there.
+//! * **Aspiration windows**: guess that the score will be close to the last
+//!   pass and search only around it; widen and retry if the guess was wrong.
+//! * **Static exchange evaluation**: see the `see` module.
 
 use crate::eval::Evaluator;
 use crate::movegen::{generate_pseudo_legal, has_legal_move, legal_moves};
 use crate::position::Position;
+use crate::see::{see, SEE_VALUES};
 use crate::tt::{Bound, TranspositionTable};
 use crate::types::*;
 
@@ -67,11 +85,41 @@ pub struct Features {
     pub quiescence: bool,
     pub hash_table: bool,
     pub move_ordering: bool,
+    // The ones below are candidates. Each stays off by default until a
+    // match shows that it helps (see RESULTS.md).
+    pub null_move: bool,
+    pub late_move_reductions: bool,
+    pub reverse_futility: bool,
+    pub aspiration: bool,
+    pub see: bool,
 }
 
 impl Default for Features {
     fn default() -> Features {
-        Features { quiescence: true, hash_table: true, move_ordering: true }
+        Features {
+            quiescence: true,
+            hash_table: true,
+            move_ordering: true,
+            null_move: false,
+            late_move_reductions: false,
+            reverse_futility: false,
+            aspiration: false,
+            see: false,
+        }
+    }
+}
+
+impl Features {
+    /// Everything switched on, including the candidates.
+    pub fn all() -> Features {
+        Features {
+            null_move: true,
+            late_move_reductions: true,
+            reverse_futility: true,
+            aspiration: true,
+            see: true,
+            ..Features::default()
+        }
     }
 }
 
@@ -144,6 +192,27 @@ const ORDER_PROMOTION: i32 = 900_000;
 const ORDER_KILLER_1: i32 = 800_000;
 const ORDER_KILLER_2: i32 = 790_000;
 const HISTORY_MAX: i32 = 500_000;
+/// Captures that lose material (by `see`) go after every quiet move.
+const ORDER_LOSING_CAPTURE: i32 = -1_000_000;
+
+// The numbers below were chosen once, before any test, from what is usual in
+// other engines. They have not been tuned on Tal's test games.
+
+/// Null-move pruning needs at least this much depth left.
+const NULL_MIN_DEPTH: i32 = 3;
+/// Reverse futility pruning applies only this close to the end of the search.
+const RFP_MAX_DEPTH: i32 = 6;
+/// ...and only when ahead of beta by this many centipawns per ply left.
+const RFP_MARGIN: i32 = 100;
+/// Late-move reductions need this much depth left...
+const LMR_MIN_DEPTH: i32 = 3;
+/// ...and leave the first few moves alone.
+const LMR_MIN_MOVE: usize = 4;
+/// Aspiration windows start at this depth, this many centipawns each side.
+const ASPIRATION_MIN_DEPTH: u32 = 4;
+const ASPIRATION_START: i32 = 25;
+/// Once a window has grown this wide, give up guessing on that side.
+const ASPIRATION_GIVE_UP: i32 = 400;
 
 pub struct Searcher<E: Evaluator> {
     pub eval: E,
@@ -166,6 +235,9 @@ pub struct Searcher<E: Evaluator> {
     /// Hashes of the positions leading to the one being searched: first the
     /// real game, then the line the search is currently exploring.
     path: Vec<u64>,
+    /// `reductions[depth][move number]`: how many plies less to search a
+    /// late move. Grows slowly with both.
+    reductions: Box<[[u8; 64]; 64]>,
 }
 
 impl<E: Evaluator> Searcher<E> {
@@ -183,6 +255,7 @@ impl<E: Evaluator> Searcher<E> {
             history: Box::new([[[0; 64]; 64]; 2]),
             pv: Box::new(PvTable { moves: [[Move::NULL; MAX_PLY]; MAX_PLY], len: [0; MAX_PLY] }),
             path: Vec::with_capacity(1024),
+            reductions: Box::new(reduction_table()),
         }
     }
 
@@ -236,16 +309,49 @@ impl<E: Evaluator> Searcher<E> {
 
         for depth in 1..=max_depth {
             self.seldepth = 0;
-            let found = self.search_root(pos, &root_moves, depth as i32, control);
 
-            // Even a pass that was cut short is useful: last time's best move
-            // is always searched first, so anything that beat it is better.
-            if let Some((mv, score)) = found {
-                best_move = mv;
-                best_score = score;
-                // Put the best move first for the next, deeper pass.
-                if let Some(i) = root_moves.iter().position(|&m| m == mv) {
-                    root_moves[..=i].rotate_right(1);
+            // The range of scores this pass bothers to tell apart. Normally
+            // that is "anything". With aspiration windows it starts as a
+            // narrow band around the last pass's score.
+            let mut alpha = -INFINITY;
+            let mut beta = INFINITY;
+            let mut widen_by = ASPIRATION_START;
+            if self.features.aspiration && depth >= ASPIRATION_MIN_DEPTH && best_score.abs() < MATE_BOUND {
+                alpha = best_score - widen_by;
+                beta = best_score + widen_by;
+            }
+
+            loop {
+                let found = self.search_root(pos, &root_moves, alpha, beta, depth as i32, control);
+
+                // Even a pass that was cut short is useful: last time's best
+                // move is always searched first, so anything that beat it (or
+                // beat the bottom of the range it failed to reach) is better.
+                if let Some((mv, score)) = found {
+                    best_move = mv;
+                    best_score = score;
+                    // Put the best move first for the next attempt or pass.
+                    if let Some(i) = root_moves.iter().position(|&m| m == mv) {
+                        root_moves[..=i].rotate_right(1);
+                    }
+                }
+                if self.aborted {
+                    break;
+                }
+
+                // Did the true score fall outside the range we guessed?
+                let too_low = found.is_none();
+                let too_high = matches!(found, Some((_, score)) if score >= beta);
+                if !too_low && !too_high {
+                    break;
+                }
+                widen_by *= 2;
+                if too_low {
+                    // Every move scored at or below the bottom of the range.
+                    beta = (alpha + beta) / 2;
+                    alpha = if widen_by > ASPIRATION_GIVE_UP { -INFINITY } else { (alpha - widen_by).max(-INFINITY) };
+                } else {
+                    beta = if widen_by > ASPIRATION_GIVE_UP { INFINITY } else { (beta + widen_by).min(INFINITY) };
                 }
             }
             if self.aborted {
@@ -288,22 +394,36 @@ impl<E: Evaluator> Searcher<E> {
 
     /// Searches every move in the starting position to the given depth.
     /// Returns the best move found and its score.
+    ///
+    /// Only scores between `alpha` and `beta` are worked out exactly. `None`
+    /// means no move scored above `alpha`. A returned score of `beta` or more
+    /// means "at least this good": the search stopped at that move.
     fn search_root(
         &mut self,
         pos: &Position,
         root_moves: &[Move],
+        mut alpha: i32,
+        beta: i32,
         depth: i32,
         control: &dyn SearchControl,
     ) -> Option<(Move, i32)> {
-        let mut alpha = -INFINITY;
-        let beta = INFINITY;
         let mut best = None;
         self.pv.len[0] = 0;
 
-        for &mv in root_moves {
+        for (i, &mv) in root_moves.iter().enumerate() {
             let Some(child) = pos.play(mv) else { continue };
             self.path.push(pos.hash());
-            let score = -self.negamax(&child, -beta, -alpha, depth - 1, 1, control);
+            let score = if i == 0 || !self.features.late_move_reductions {
+                -self.negamax(&child, -beta, -alpha, depth - 1, 1, true, control)
+            } else {
+                // Principal variation search: first only ask whether this
+                // move beats the best so far. Search it fully only if so.
+                let mut score = -self.negamax(&child, -alpha - 1, -alpha, depth - 1, 1, true, control);
+                if score > alpha && score < beta && !self.aborted {
+                    score = -self.negamax(&child, -beta, -alpha, depth - 1, 1, true, control);
+                }
+                score
+            };
             self.path.pop();
             if self.aborted {
                 break;
@@ -312,6 +432,9 @@ impl<E: Evaluator> Searcher<E> {
                 alpha = score;
                 best = Some((mv, score));
                 self.pv.update(0, mv);
+                if score >= beta {
+                    break;
+                }
             }
         }
         best
@@ -333,6 +456,9 @@ impl<E: Evaluator> Searcher<E> {
         beta: i32,
         depth: i32,
         ply: usize,
+        // False right after a "pass" (see null-move pruning below): passing
+        // twice in a row would just hand the turn back and prove nothing.
+        may_pass: bool,
         control: &dyn SearchControl,
     ) -> i32 {
         self.pv.len[ply] = 0;
@@ -395,6 +521,58 @@ impl<E: Evaluator> Searcher<E> {
             }
         }
 
+        // A "yes/no" node: the caller only wants to know whether the score
+        // is above `alpha`, not what it is exactly.
+        let yes_no_node = beta - alpha == 1;
+
+        // Two ways to stop early when this position already looks too good
+        // for the opponent to allow. Neither is used in check, near a mate
+        // score, or when the 50-move rule is close (see above).
+        let may_prune_early = (self.features.null_move || self.features.reverse_futility)
+            && !in_check
+            && fifty_move_safe
+            && beta.abs() < MATE_BOUND;
+        if may_prune_early {
+            let static_eval = self.eval.evaluate(pos);
+
+            // Reverse futility pruning: close to the end of the search and
+            // already well above beta without making a move.
+            if self.features.reverse_futility
+                && yes_no_node
+                && depth <= RFP_MAX_DEPTH
+                && static_eval - RFP_MARGIN * depth >= beta
+            {
+                return static_eval;
+            }
+
+            // Null-move pruning: give the opponent a free move and search a
+            // good deal less deeply. If we are still at or above beta, a real
+            // move would do at least as well. The exception is "zugzwang",
+            // where every move makes things worse and passing would be best.
+            // That happens almost only with just king and pawns, so it is
+            // not tried then.
+            if self.features.null_move
+                && may_pass
+                && depth >= NULL_MIN_DEPTH
+                && static_eval >= beta
+                && pos.has_non_pawn_material(pos.side_to_move())
+            {
+                let reduction = 3 + depth / 6;
+                let passed = pos.play_null();
+                self.path.push(pos.hash());
+                let score =
+                    -self.negamax(&passed, -beta, -beta + 1, depth - 1 - reduction, ply + 1, false, control);
+                self.path.pop();
+                if self.aborted {
+                    return 0;
+                }
+                if score >= beta {
+                    // A "mate" found after a pass is not a real mate.
+                    return if score >= MATE_BOUND { beta } else { score };
+                }
+            }
+        }
+
         let mut list = MoveList::new();
         generate_pseudo_legal(pos, &mut list, false);
         let mut order = [0i32; 256];
@@ -403,6 +581,7 @@ impl<E: Evaluator> Searcher<E> {
                 order[i] = self.order_score(pos, list.get(i), hash_move, ply);
             }
         }
+        let killers = self.killers[ply];
 
         let mut best_score = -INFINITY;
         let mut best_move = Move::NULL;
@@ -417,7 +596,43 @@ impl<E: Evaluator> Searcher<E> {
             legal_count += 1;
 
             self.path.push(pos.hash());
-            let score = -self.negamax(&child, -beta, -alpha, depth - 1, ply + 1, control);
+            let score = if legal_count == 1 || !self.features.late_move_reductions {
+                -self.negamax(&child, -beta, -alpha, depth - 1, ply + 1, true, control)
+            } else {
+                // Late-move reduction: a quiet move far down the list gets a
+                // shallower look. Not when in check, not for a move that
+                // gives check, and not for the killer moves.
+                let mut reduction = 0;
+                if depth >= LMR_MIN_DEPTH
+                    && legal_count >= LMR_MIN_MOVE
+                    && !in_check
+                    && !mv.is_capture()
+                    && !mv.is_promotion()
+                    && mv != killers[0]
+                    && mv != killers[1]
+                    && !child.in_check()
+                {
+                    reduction = self.reductions[depth.min(63) as usize][legal_count.min(63)] as i32;
+                    if !yes_no_node {
+                        reduction -= 1;
+                    }
+                    // Always leave at least one ply of real search.
+                    reduction = reduction.clamp(0, depth - 2);
+                }
+
+                // The yes/no question: does this move beat the best so far?
+                let mut score =
+                    -self.negamax(&child, -alpha - 1, -alpha, depth - 1 - reduction, ply + 1, true, control);
+                // "Yes" from a shallower look: ask again at full depth.
+                if score > alpha && reduction > 0 && !self.aborted {
+                    score = -self.negamax(&child, -alpha - 1, -alpha, depth - 1, ply + 1, true, control);
+                }
+                // Still yes, and the exact score matters here: search fully.
+                if score > alpha && score < beta && !self.aborted {
+                    score = -self.negamax(&child, -beta, -alpha, depth - 1, ply + 1, true, control);
+                }
+                score
+            };
             self.path.pop();
             if self.aborted {
                 return 0;
@@ -501,7 +716,17 @@ impl<E: Evaluator> Searcher<E> {
             if self.features.move_ordering {
                 pick_best(&mut list, &mut order, i);
             }
-            let Some(child) = pos.play(list.get(i)) else { continue };
+            let mv = list.get(i);
+            // With SEE on, captures that simply lose material are not worth
+            // following here.
+            if self.features.see {
+                let losing =
+                    if self.features.move_ordering { order[i] < 0 } else { self.is_losing_capture(pos, mv) };
+                if losing {
+                    continue;
+                }
+            }
+            let Some(child) = pos.play(mv) else { continue };
             let score = -self.quiescence(&child, -beta, -alpha, ply + 1, control);
             if self.aborted {
                 return 0;
@@ -578,7 +803,11 @@ impl<E: Evaluator> Searcher<E> {
             };
             let attacker = pos.piece_type_on(mv.from()).unwrap_or(PieceType::Pawn);
             let promotion = mv.promotion_piece().map_or(0, |pt| pt.idx() as i32);
-            return ORDER_CAPTURE + (victim.idx() as i32) * 16 - attacker.idx() as i32 + promotion * 100;
+            let rank = (victim.idx() as i32) * 16 - attacker.idx() as i32 + promotion * 100;
+            if self.features.see && self.is_losing_capture(pos, mv) {
+                return ORDER_LOSING_CAPTURE + rank;
+            }
+            return ORDER_CAPTURE + rank;
         }
         if let Some(pt) = mv.promotion_piece() {
             return ORDER_PROMOTION + pt.idx() as i32;
@@ -592,6 +821,22 @@ impl<E: Evaluator> Searcher<E> {
         self.history[pos.side_to_move().idx()][mv.from() as usize][mv.to() as usize]
     }
 
+    /// Does this capture lose material once the opponent takes back?
+    fn is_losing_capture(&self, pos: &Position, mv: Move) -> bool {
+        if !mv.is_capture() || mv.is_promotion() {
+            return false;
+        }
+        let victim = if mv.is_en_passant() {
+            PieceType::Pawn
+        } else {
+            pos.piece_type_on(mv.to()).unwrap_or(PieceType::Pawn)
+        };
+        let attacker = pos.piece_type_on(mv.from()).unwrap_or(PieceType::Pawn);
+        // Taking something worth at least as much as the piece that takes
+        // can never lose material, so the arithmetic can be skipped.
+        SEE_VALUES[attacker.idx()] > SEE_VALUES[victim.idx()] && see(pos, mv) < 0
+    }
+
     /// A quiet move just proved too good for the opponent. Remember it, so it
     /// is tried early in similar positions.
     fn remember_good_quiet_move(&mut self, pos: &Position, mv: Move, depth: i32, ply: usize) {
@@ -602,6 +847,21 @@ impl<E: Evaluator> Searcher<E> {
         let entry = &mut self.history[pos.side_to_move().idx()][mv.from() as usize][mv.to() as usize];
         *entry = (*entry + depth * depth).min(HISTORY_MAX);
     }
+}
+
+/// Builds the late-move reduction table: about `0.75 + ln(depth) * ln(move
+/// number) / 2.25` plies, rounded down, a shape many engines use. The 20th
+/// move at depth 10 is searched 3 plies less deeply; the 4th move at depth 3,
+/// 1 ply less.
+fn reduction_table() -> [[u8; 64]; 64] {
+    let mut table = [[0u8; 64]; 64];
+    for (depth, row) in table.iter_mut().enumerate().skip(1) {
+        for (number, cell) in row.iter_mut().enumerate().skip(1) {
+            let plies = 0.75 + (depth as f64).ln() * (number as f64).ln() / 2.25;
+            *cell = plies as u8;
+        }
+    }
+    table
 }
 
 /// Moves the highest-scored move among `start..` into position `start`.
@@ -651,10 +911,19 @@ mod tests {
         for quiescence in [false, true] {
             for hash_table in [false, true] {
                 for move_ordering in [false, true] {
-                    sets.push(Features { quiescence, hash_table, move_ordering });
+                    sets.push(Features { quiescence, hash_table, move_ordering, ..Features::default() });
                 }
             }
         }
+        // Each newer technique on its own, then all of them together.
+        let base = Features::default();
+        sets.push(Features { null_move: true, ..base });
+        sets.push(Features { late_move_reductions: true, ..base });
+        sets.push(Features { late_move_reductions: true, reverse_futility: true, ..base });
+        sets.push(Features { aspiration: true, ..base });
+        sets.push(Features { see: true, ..base });
+        sets.push(Features { see: true, move_ordering: false, ..base });
+        sets.push(Features::all());
         sets
     }
 
