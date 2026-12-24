@@ -2,8 +2,9 @@
 
 This file explains every major part of Tal for someone who has never written
 a chess engine. Read it top to bottom once; each part builds on the one before.
-Words in **bold** are terms worth knowing. File names point to where the code
-lives, under `crates/tal-core/src/`.
+Words in **bold** are terms worth knowing, and most are listed again in the
+glossary at the end. File names point to where the code lives, under
+`crates/tal-core/src/` unless the name says otherwise.
 
 ## The big picture
 
@@ -14,14 +15,14 @@ A chess engine does three things, over and over:
 3. **Evaluate**: when it has to stop looking ahead, judge who is better.
 
 Everything else exists to make those three correct and fast. Tal currently
-has no learning in it at all. Every number it uses was typed in by hand.
+has no learning in it at all. Its chess values were typed in by hand.
 
 Tal is split into two parts:
 
-- `tal-core`: all the chess thinking. It is not allowed to touch files, the
-  network, threads or the clock. That restriction means the same code can
-  later be compiled to **WebAssembly** (a format web browsers can run) for a
-  "play Tal in your browser" page.
+- `tal-core`: all the chess thinking. It may not touch files, the internet
+  or the clock. That way the same code can later be turned into
+  **WebAssembly** (a format web browsers can run) for a "play Tal in your
+  browser" page.
 - `tal`: a small program wrapped around the core that talks to chess apps.
 
 ## 1. The board (`bitboard.rs`, `position.rs`)
@@ -33,27 +34,30 @@ pawns?" is one number with a 1 on each square that has a white pawn. That
 number is called a **bitboard**.
 
 Tal keeps eight bitboards: one per piece kind (pawn, knight, bishop, rook,
-queen, king) and one per colour. "White knights" is the knight bitboard
-combined with the white bitboard. Questions like "which of these squares hold
-an enemy piece?" become a single machine instruction, which is why nearly all
-serious engines work this way.
+queen, king) and one per colour. "White knights" means the squares marked on
+both the knight and the white bitboard. At the start: b1 and g1. The computer
+checks all 64 squares in one tiny step, so it is fast. Most chess engines
+work this way.
 
-A **position** is the bitboards plus the small print of chess: whose turn it
-is, which castling moves are still allowed, whether an en passant capture is
-possible, and two counters (moves since the last capture or pawn move, and
-the move number).
+A **position** is the bitboards, a plain list of what is on each square, and
+the small print: whose turn it is, castling rights, any en passant capture,
+the move number, and how many single turns have passed since the last capture
+or pawn move (for the 50-move rule).
 
-Positions are written as text in a standard format called **FEN**. The start
-position is `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`.
+A position can be written as one line of text called **FEN**. Capitals are
+White, small letters are Black, and digits count empty squares. It starts at
+the 8th rank. The start position is
+`rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`.
 
 ### Sliding pieces
 
 Knights and kings are easy: for each square, the squares they attack never
 change, so Tal works them out once and looks them up. Bishops, rooks and
 queens are harder, because other pieces block them. Tal stores, for every
-square and each of the 8 directions, the full **ray** to the edge of the
-board. To find where a rook attacks, it takes each of its 4 rays, finds the
-first piece in the way, and cuts the ray off just past it.
+square and each of the 8 directions, the full **ray**: all the squares from
+there to the edge of the board. Each of a rook's 4 rays is cut just past the
+first piece in the way. Rook on a1, pawn on a4: going up, it attacks a2, a3
+and a4.
 
 (Faster methods exist, such as "magic bitboards". Tal uses the simple one
 for now because it is easy to check by hand. Swapping it later is a
@@ -61,30 +65,34 @@ self-contained change whose speed-up can be measured.)
 
 ## 2. Generating moves (`movegen.rs`)
 
-Tal generates **pseudo-legal** moves: moves that follow how each piece moves,
-without yet checking whether they leave your own king in check. Then, to
-test one, it copies the position, plays the move on the copy, and asks "is my
+Tal first lists **pseudo-legal** moves: right for the piece, but maybe
+leaving your own king in check, like moving a pinned knight. Then, to test
+one, it copies the position, plays the move on the copy, and asks "is my
 king attacked now?". If yes, the move is thrown away. What survives is
 exactly the legal moves.
 
-Copying the whole position for every move sounds wasteful, but a position is
-only about 150 bytes, and it means there is no "undo a move" code to get
-wrong.
+Copying the whole position for every move sounds wasteful, but it is tiny:
+about as much data as two lines of text. And with no "undo a move" code,
+there is less to get wrong.
 
-The special rules all live here: castling (not out of, through, or into
+The special moves are listed here too: castling (not out of, through, or into
 check), en passant, and promotion to any of four pieces.
 
 ## 3. Proving the rules are right (`perft.rs`)
 
 How do you know a move generator has no mistakes? With **perft**: play every
-legal move, then every reply, and so on to a fixed depth, and count the
-positions at the end. The correct counts for famous test positions are
-published. From the start position, 5 half-moves deep, there are exactly
-4,865,609 positions. If Tal's count matches exactly, it handles every rule
-correctly. If it is off by one, there is a bug somewhere.
+legal move, then every reply, and so on to a fixed depth, and count the move
+sequences. Depth is counted in **half-moves**, also called **plies**: one
+**ply** is one player's single turn. White has 20 first moves and Black has
+20 replies, so 2 plies deep the count is 400. At 5 plies it is 4,865,609.
+
+The correct counts for famous test positions are published. If Tal's count
+is off by even one, there is a bug somewhere. Matching on several positions
+is strong evidence that the moves are right.
 
 Tal matches the published count on six positions, including ones built to
-stress castling, en passant, promotion and pins.
+stress castling, en passant, promotion and pins. Perft does not test the draw
+rules; those have their own tests.
 
 ## 4. Game rules that need history (`game.rs`, `zobrist.rs`)
 
@@ -92,16 +100,19 @@ Some rules depend on what happened earlier: the same position occurring
 three times is a draw. Comparing whole boards would be slow, so every
 position gets a **hash**: one 64-bit number that works as its fingerprint.
 
-The method is called **Zobrist hashing**. Every (colour, piece, square)
-combination gets its own fixed random number. A position's hash is all the
-numbers that apply to it, mixed together with an operation called XOR. XOR
-has a handy property: doing it twice undoes it. So when a knight moves, Tal
-mixes out the number for its old square and mixes in the number for its new
-one. Two quick steps instead of recomputing everything.
+The method is called **Zobrist hashing**. "White knight on g1" gets its own
+fixed, random-looking number. So does every other piece on every square, and
+so do the turn, the castling rights and en passant. The hash mixes together
+all the numbers that apply, using an operation called **XOR**. Mixing a
+number in twice with XOR removes it again. So for a quiet Nf3, Tal mixes out
+"knight on g1", mixes in "knight on f3" and flips the turn. There is no need
+to start over.
 
-`game.rs` keeps the list of past hashes and decides how a game stands:
-checkmate, stalemate, draw by repetition, draw by the 50-move rule, or draw
-because nobody has enough pieces left to give mate.
+`game.rs` keeps the past hashes and can spot checkmate, stalemate and the
+other draws: repetition, the 50-move rule, and too few pieces left to give
+mate. The search also checks for these itself. A mate scores huge, and a
+quicker mate scores higher. A draw scores 0. In the search, a single repeat
+already counts as a draw, because a side that can repeat once can do it again.
 
 ## 5. Evaluation (`eval.rs`)
 
@@ -111,26 +122,27 @@ evaluation has two ingredients:
 - **Material**: add up piece values. Pawn 100, knight 320, bishop 330,
   rook 500, queen 900. The unit is the **centipawn** (a hundredth of a pawn).
 - **Piece-square tables**: a small bonus or penalty for each piece on each
-  square. Knights get a bonus in the centre and a penalty in the corner.
-  Pawns get a bonus for advancing. That is all the "chess knowledge" Tal has.
+  square. A knight on e4 gets +22; on a1 it gets -50. Pawns mostly gain by
+  advancing. That is all the "chess knowledge" in the evaluation.
 
-The king needs two tables. In the middlegame it should hide behind its
-pawns. In the endgame it should march to the centre. Tal blends the two
-depending on how many pieces are left. This is called a **tapered**
-evaluation.
+Kings and pawns have two tables each. In the middlegame a white king scores
+best on g1 or b1; in the endgame, in the centre. (Tal cannot see whether
+pawns shelter the king.) Tal blends the two scores depending on how many
+pieces are left. This is called a **tapered** evaluation.
 
-The search does not know any of this. It only knows an **interface** (Rust
-calls it a **trait**): "give me a position, I give you a score". That is
-deliberate. Later, a small neural network can provide the score instead, and
-the search will not need to change.
+The search sees none of this. It only asks: "here is a position, what is the
+score?" An agreed question and answer like that is called an **interface**.
+It means the scorer can be swapped later, say for a small **neural network**
+(a scorer trained on examples), without changing the search.
 
 ## 6. Search (`search.rs`)
 
-This is where the strength comes from.
+This is the part that looks ahead.
 
-**Minimax.** Try a move, then the opponent's best reply, then your best reply
-to that, and so on. Assume both sides always choose what is best for them.
-The move that leads to the best outcome you can *force* is the one to play.
+**Minimax.** Qxb7 wins a pawn, but one reply traps your queen. Assume your
+opponent will find it. So judge each move by the best reply to it, judge each
+reply by your best answer, and so on. Play the move with the best outcome you
+can *force*.
 
 **Alpha-beta.** Minimax looks at far too many positions. Alpha-beta gives
 the same answer while skipping most of them. The idea: suppose you already
@@ -139,44 +151,50 @@ opponent has a reply that wins your queen. You can stop looking at that
 second move right there. It does not matter what else the opponent could
 do, because that one reply is already enough to make you reject it.
 
-**Iterative deepening.** Tal searches 1 half-move deep, then 2, then 3, and
-so on until time runs out. That sounds like repeated work, but each level
+**Iterative deepening.** Tal searches 1 ply deep, then 2, then 3, and so on
+until time runs out. That sounds like repeated work, but each level usually
 takes several times longer than the one before, so the earlier ones cost
 little. And it means there is always a finished answer ready.
 
 **Quiescence search.** If the search stopped at a fixed depth, it might stop
 right after "queen takes pawn" and think it won a pawn, without seeing that
-the queen gets taken back. So at the end of the normal search Tal keeps
-going, but only with captures, until the position is quiet. Then it
-evaluates.
+the queen gets taken back. So Tal keeps going with only captures and pawns
+becoming queens. Either side may stop and take the current score, because
+nobody is forced to capture. This stage does not notice checks or checkmates.
 
-**Transposition table** (`tt.rs`). The same position can be reached by
-different move orders. The table is a big array that remembers positions
-already searched: the score, how deep the search was, and the best move. The
-position's hash picks the slot. Tal uses 16 megabytes by default.
+**Transposition table** (`tt.rs`), also called the **hash table**.
+1.d4 Nf6 2.c4 and 1.c4 Nf6 2.d4 reach the same position. The table remembers
+positions already searched. It is a long row of slots, each holding a score,
+how deep the search was, and the best move if one was found. The position's
+hash picks the slot. A new position overwrites the old one there. The table
+uses 16 megabytes of memory by default.
 
 **Move ordering.** Alpha-beta skips the most when the best move is tried
-first. Tal tries, in order: the best move remembered from last time, then
-captures (biggest victim taken by smallest attacker first), then "killer
-moves" (quiet moves that just worked in a similar position), then everything
-else ranked by how often it has worked so far.
+first. Tal tries, in order: the best move remembered from last time; captures
+(pawn takes queen before queen takes pawn); promotions; "killer moves"; then
+the rest, ranked by how well they have worked so far. A **killer move** is a
+**quiet move** (not a capture or promotion) that just worked in a nearby line.
 
-Each of the last three can be switched off with a setting, so anyone can
-measure what it is worth. The results are in `RESULTS.md`.
+The last three have off switches, so anyone can measure what each is worth.
+In our tests (`RESULTS.md`), quiescence search and move ordering clearly
+helped. For the table the result was unclear: 60 games were too few to tell.
 
 ## 7. Time management (`timeman.rs`)
 
 In a timed game Tal has to decide how long to think. It plans for about 30
-more moves and sets two limits. The **soft limit** means "do not start a
-deeper search after this". The **hard limit** means "stop right now". The
-core cannot read a clock, so the outer program hands it one.
+more moves. With 60 seconds left and none added per move, that gives a
+**soft limit** of 2 seconds. Once half of that is used, Tal starts no deeper
+search. At the **hard limit**, here 8 seconds, it stops at once. If time is
+added after each move, Tal plans to use most of that too. The core cannot
+read a clock, so the outer program hands it one.
 
 ## 8. Talking to chess apps (`crates/tal/src/main.rs`)
 
 Chess apps and engines talk in a text language called **UCI** (Universal
-Chess Interface). The app sends lines like `position startpos moves e2e4`
-and `go wtime 60000 btime 60000`. The engine answers `bestmove e7e5`. Because
-Tal speaks UCI, it works in any chess app that supports it.
+Chess Interface). The app sends `position startpos moves e2e4`, then
+`go wtime 60000 btime 60000` (60 seconds each, in thousandths of a second).
+The engine answers `bestmove e7e5`. Tal should work in any chess app that
+supports UCI. So far only the referee program in section 9 has been tried.
 
 The search runs on a second **thread** (a second line of work happening at
 the same time), so the main one can keep listening for a "stop" command.
@@ -185,13 +203,15 @@ the same time), so the main one can keep listening for a "stop" command.
 
 Strength is measured by playing games, not by anything Tal says about
 itself. A referee program called **fastchess** makes two engines play.
-Every match has a settings file in `matches/` that is saved to git *before*
-the match starts, so settings cannot be adjusted after seeing results.
+Each match's settings (in `matches/`) are saved in **git**, a record of every
+change to the project, *before* the match starts. So nobody can quietly
+adjust them after seeing results.
 
 - Each opening is played twice, once with each colour, so neither side gets
   lucky with the opening.
 - Both engines get the same time and the same memory.
-- The openings come from a public set that is used for testing only.
+- The openings come from a public set that is used for testing only. The
+  referee plays them. Tal has no opening moves stored.
 - Every game is saved as a **PGN** file (the standard text format for chess
   games) in `results/`.
 
@@ -207,83 +227,156 @@ One caution: Stockfish's strength dial (`UCI_Elo`) is not a human rating.
 
 ## 10. The v0.2 candidates (`search.rs`, `see.rs`)
 
-Version 0.1.0 looks at far more positions than it needs to. These five
-techniques all do the same kind of thing: **spend less time on moves that
-almost certainly do not matter, so the same clock buys a deeper look at the
-ones that do.** Each has a switch and stays off until a match shows it helps.
+**Status: none of this is part of Tal yet.** The five techniques below are
+written, the code **compiles** (turns into a program the computer can run),
+and it passes its tests. But all five are switched OFF, and no match has
+tested whether any of them helps. Each will be switched on only if it passes
+its own match.
 
-First, one idea they all lean on. During a search Tal carries two numbers:
-**alpha**, the best score it is already sure of, and **beta**, the most the
-opponent will ever allow. A move scoring above beta is "too good": the
-opponent would have steered away earlier, so Tal can stop looking at that
-position. That stop is called a **cutoff**.
+Each one is meant to **spend less time on moves that probably do not
+matter**, to leave more time for the ones that do. Skipping lines without
+fully searching them is called **pruning**.
 
-**Null-move pruning.** Imagine Tal skips its turn and lets the opponent move
-twice. That is not legal, it is a thought experiment. If Tal's position is
-still above beta even after giving away a free move, a real move would
-surely do at least as well, so Tal stops there. The check is done with a
-much shallower search, so it is cheap. The danger is **zugzwang**: rare
-positions, almost always with only kings and pawns left, where every move
-makes things worse and passing would be best. So Tal never tries it with
-only king and pawns, never in check, and never twice in a row.
+First, two numbers they all lean on. Tal's search already uses these today.
+**Alpha** is the score you are already sure of. **Beta** is the most your
+opponent has to allow. Say your opponent has a line elsewhere that holds you
+to +1 pawn. Then beta is +1. If you find a move worth +3 here, they will
+avoid this position. So you can stop looking at it. That stop is called a
+**cutoff**.
 
-**Principal variation search and late-move reductions** (one switch). Tal
-sorts moves so the most promising come first. So after the first move, it
-only asks a cheap yes-or-no question about each later move: "does this beat
-the best so far?" Usually the answer is no, and that is quick to prove. Only
-on a yes does it search the move properly. That is principal variation
-search. Late-move reductions go further: moves far down the list are also
-searched less deeply. If one of them surprises Tal with a yes, it is
-searched again at full depth, so nothing is lost but a little time.
-Captures, promotions, checks and moves while in check are never reduced,
-because that is where tactics hide.
+**Null-move pruning.** Imagine skipping your turn and letting the opponent
+move twice. That is not legal; it is a thought experiment. If the position is
+still at or above beta after giving away a free move, a real move should do
+at least as well, so the search would stop there. A much shallower search
+does the check, so it is meant to be cheap. The danger is **zugzwang**:
+positions, mostly king-and-pawn endgames, where every move makes things
+worse. So the code never tries this with only king and pawns, in check, or
+twice in a row.
 
-**Reverse futility pruning.** Near the end of a search, if Tal's position is
-already far above beta without making any move at all, it stops. "Far" means
-one pawn for every ply (half-move) of depth left. Only used in yes-or-no
-searches, never in check.
+**Principal variation search and late-move reductions** (one switch). The
+"principal variation" is the best line found so far. Moves are sorted so the
+most promising come first. So for each move after the first, the search would
+ask a cheap yes-or-no question: "does this beat the best so far?" Usually the
+answer is no, and one strong reply proves it. Only on a yes would it search
+the move properly. Late-move reductions go further: moves far down the list
+would also be searched less deeply. A yes means searching again at full
+depth. But a good move that wrongly gets a no is missed. That is the risk,
+and it is why a match has to decide. Captures, promotions, checks, killer
+moves, the first three moves and replies to check are never reduced.
+
+**Reverse futility pruning.** With six plies or fewer left to search, this
+would stop if the evaluation is already far above beta before any move is
+made. "Far" means one pawn per ply left. It is never used in check. It needs
+the yes-or-no searches above and does almost nothing without them.
 
 **Aspiration windows.** Tal searches one ply deeper each pass, and the score
-rarely changes much between passes. So it guesses the next score will be
-within a quarter of a pawn of the last one and searches only that narrow
-range, which lets more moves be dismissed quickly. If the guess is wrong,
-it widens the range and tries again.
+often changes little between passes. With this on, it would guess that the
+score will stay within a quarter of a pawn. Last score +0.50? Search only
+from +0.25 to +0.75, which should let more moves be dismissed quickly. If the
+guess is wrong, it would widen the range and try again.
 
 **Static exchange evaluation (SEE).** "If I take here, and they take back,
-and I take back... who comes out ahead?" SEE answers that with arithmetic
-alone: it lists who can capture on the square, cheapest piece first, and
-lets each side stop when going on would lose material. Tal uses the answer
-to skip captures that simply lose material in quiescence search, and to try
-them last in the main search.
+and I take back... who comes out ahead?" SEE answers by counting, with no
+search. Queen takes a pawn, a pawn takes the queen: +1, then -9. Bad trade.
+The cheapest piece captures first, and either side may stop. It is an
+estimate; for example, it ignores pins. With the switch on, losing captures
+would be skipped in quiescence search and tried last in the main search.
 
 ### How each one is tested
 
 A plain 200-game match cannot see a gain of 20 Elo: its error margin is
 about 45. So these use a **sequential test** (SPRT, "sequential probability
-ratio test"). After every pair of games the referee asks: do the results so far look
-more like "no gain at all" or like "a gain of 20 Elo"? It keeps a running
-evidence score. When the score is strongly one way or the other, it stops.
-A big gain is confirmed in a couple of hundred games; a useless change is
-thrown out without wasting thousands.
+ratio test"). After every pair of games the referee asks: do the results so
+far look more like "no gain at all" or like "a gain of 20 Elo"? It keeps a
+running evidence score. The match stops when the evidence is strong either
+way, or at 4,000 games. No clear yes means the switch stays off. Even a clear
+verdict can be wrong: a change that does nothing would still pass about 1
+time in 20.
 
-Both sides are the same program with one switch different, so the switch is
-the only possible cause of a difference.
+Both sides are the same program with one switch different, so only that
+switch, or luck, can cause a difference.
 
 Two checks guard the test itself:
 
 - **`bench`.** Typing `bench` makes Tal search twelve fixed positions and
-  print how many positions it visited. With every new switch off, the count
-  must be exactly what v0.1.0 would visit. That shows the new code changes
-  nothing until it is switched on.
+  print how many positions it visited. With all five switches off, the count
+  is exactly the same as version 0.1.0's. This is evidence that the new code
+  changes nothing until it is switched on.
 - **Step 0.** The development build with all switches off plays v0.1.0 for
-  400 games. They should come out level. If not, the test setup is broken
-  and nothing measured with it can be trusted.
+  400 games. They should be level, within the error margin. If not, stop and
+  check the setup before going on.
 
 ## What Tal does not have yet
 
-Each of these is a known technique that would make it stronger. They are
-left out on purpose so that each can be added later and measured on its own:
-check extensions, a hash table with several entries per slot,
-pawn-structure and king-safety evaluation, faster slider attacks, and any
-form of learning. The five techniques in section 10 are written but count
-as "not in Tal" until their tests pass.
+These help other engines but are unproven for Tal. Each can be added later
+and measured on its own: looking deeper after a check, a hash table with
+several entries per slot, judging pawn structure and king safety, faster rook
+and bishop moves, using more than one processor core, an opening book (stored
+opening moves), and any form of learning. The five techniques in section 10
+are written but count as "not in Tal" until they pass their matches.
+
+## Words used in this guide
+
+**The board and the rules**
+
+- **Bit and byte**: a single 0 or 1; a group of eight of them. A megabyte is about a million bytes.
+- **Bitboard**: one 64-bit number that marks each square yes or no.
+- **FEN**: one line of text that describes a position.
+- **Half-move (ply)**: one player's single turn.
+- **Hash**: one number used as a position's fingerprint.
+- **Perft**: counting all move sequences to a fixed depth to test the rules.
+- **PGN**: the standard text format for a whole game.
+- **Position**: where the pieces stand, plus whose turn it is and the other small print.
+- **Pseudo-legal move**: right for the piece, but may leave your king in check.
+- **Ray**: all squares in one direction from a square to the board edge.
+- **XOR**: a way to mix numbers where doing it twice undoes it.
+- **Zobrist hashing**: building a hash by mixing one fixed number for each fact about the position.
+
+**Evaluation**
+
+- **Centipawn**: one hundredth of a pawn.
+- **Evaluation**: scoring a position without looking ahead.
+- **Material**: the total value of the pieces on the board.
+- **Neural network**: a scorer trained on examples (Tal has none).
+- **Piece-square table**: a bonus or penalty for a piece on each square.
+- **Tapered evaluation**: blending middlegame and endgame scores.
+
+**Search**
+
+- **Alpha and beta**: the score you are sure of; the most the opponent has to allow.
+- **Alpha-beta**: minimax that skips moves which cannot change the answer.
+- **Aspiration window**: a narrow range of scores to search, guessed from the last pass (switched off).
+- **Cutoff**: stopping early because the opponent would avoid this position.
+- **Depth**: how many half-moves ahead the search looks.
+- **Iterative deepening**: searching 1 deep, then 2, then 3, until time runs out.
+- **Killer move**: a quiet move that just worked in a nearby line.
+- **Late-move reduction**: a shallower look at moves far down the list (switched off).
+- **Minimax**: judging a move by the opponent's best reply.
+- **Move ordering**: trying the most promising moves first.
+- **Node**: one position visited during a search.
+- **Null move**: skipping a turn, as a thought experiment (switched off).
+- **Principal variation**: the best line found so far.
+- **Pruning**: skipping lines without fully searching them.
+- **Quiescence search**: following captures until the trades are over.
+- **Quiet move**: a move that is not a capture or promotion.
+- **Reverse futility pruning**: stopping when already far above beta (switched off).
+- **Soft limit and hard limit**: when to stop going deeper; when to stop at once.
+- **Static exchange evaluation (SEE)**: counting who wins a run of captures on one square (switched off).
+- **Transposition table (hash table)**: the search's memory of positions already seen.
+- **Zugzwang**: any move makes your position worse.
+
+**Programs and testing**
+
+- **Bench**: a fixed set of 12 searches whose position count acts as a fingerprint.
+- **Compile**: turn written code into a program the computer can run.
+- **Elo**: a strength difference worked out from match scores.
+- **Error margin (95% interval)**: the range the true value probably lies in.
+- **Fastchess**: the referee program that runs the matches.
+- **Git**: a record of every change to the project's files.
+- **Interface**: an agreed question and answer between two parts of a program.
+- **Opening book**: stored opening moves (Tal has none).
+- **SPRT (sequential test)**: a match that stops once the evidence is strong enough.
+- **Thread**: a second line of work running at the same time.
+- **Time control, such as 10+0.1**: seconds at the start plus seconds added per move.
+- **UCI**: the text language between chess apps and engines.
+- **WebAssembly**: a program format web browsers can run.
