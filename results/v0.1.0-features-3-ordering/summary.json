@@ -1,0 +1,18 @@
+{
+  "match": "v0.1.0-features-3-ordering",
+  "engine1": "Tal-full",
+  "engine2": "Tal-quiescence-hashtable",
+  "games_expected": 60,
+  "games_played": 60,
+  "games_unfinished": 0,
+  "wins": 58,
+  "draws": 2,
+  "losses": 0,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "score": 0.9833333333333333,
+  "elo": 708.3408046568582,
+  "elo_low": 554.9230166307856,
+  "elo_high": null,
+  "matches_referee_count": true
+}

@@ -1,0 +1,16 @@
+match:        v0.1.0-features-2-hashtable
+started:      2026-12-24 01:38:55 UTC
+settings:     matches/features-2-hashtable.conf at git commit 5e4a4de9edaea6d66dd06a104470524916bd0f49
+engine 1:     Tal-quiescence-hashtable
+  program:    builds/tal-v0.1.0
+  reports as: id name Tal 0.1.0
+  sha256:     32a1a45c7e8c80e196b2bddb4f7cf4654ac99bffe6de9695a4f030a368854c7b
+  built from: git commit ea4a79622b9e680d19e1fa26a2516c90d0352a9f
+engine 2:     Tal-quiescence
+  program:    builds/tal-v0.1.0
+  reports as: id name Tal 0.1.0
+  sha256:     32a1a45c7e8c80e196b2bddb4f7cf4654ac99bffe6de9695a4f030a368854c7b
+  built from: git commit ea4a79622b9e680d19e1fa26a2516c90d0352a9f
+referee:      fastchess alpha 1.8.3 20261107-d7b47e8
+openings:     openings/8moves_v3.pgn sha256 5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e
+computer:     Apple A18 Pro, macOS 27.2.1

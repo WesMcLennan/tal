@@ -1,0 +1,26 @@
+{
+  "match": "v0.1.0-trial-vs-sf19-elo1320",
+  "engine1": "Tal-0.1.0",
+  "engine2": "Stockfish19-Elo1320",
+  "games_expected": 20,
+  "games_played": 20,
+  "games_unfinished": 0,
+  "wins": 20,
+  "draws": 0,
+  "losses": 0,
+  "problems": [
+    {
+      "game": 19,
+      "round": "10",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1320",
+      "detail": "Black loses on time (41ms overrun)"
+    }
+  ],
+  "games_replayed_after_interruption": 0,
+  "score": 1.0,
+  "elo": null,
+  "elo_low": null,
+  "elo_high": null,
+  "matches_referee_count": true
+}
