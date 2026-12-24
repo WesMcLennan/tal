@@ -160,9 +160,8 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
   With --validation-files, whole batches are kept apart and put at the end. The
   report says which number tal-train then needs as --val.
 
-  FILE.manifest.txt says how the pool was made. This takes about 200 MB of
-  memory, plus 1 MB for every million records, plus the size of the batches
-  that are kept apart.
+  FILE.manifest.txt says how the pool was made. 30 million records take about
+  250 MB of memory. The batches that are kept apart need their size on top.
 
   BATCH...               the files, for example data/selfplay/*.bin
   --out FILE             the pool, for example data/selfplay-pool.bin

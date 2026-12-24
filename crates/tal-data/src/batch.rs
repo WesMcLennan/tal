@@ -44,13 +44,13 @@ pub struct Batch {
 pub struct Claims {
     pub records: u64,
     /// FNV-1a of the whole data file.
-    checksum: u64,
+    pub checksum: u64,
     /// The program and the seed of the games.
     pub made_by: String,
     /// Who gave the positions their scores.
     pub scored_by: String,
     /// The same as a number: the `source` of every record.
-    source: u8,
+    pub source: u8,
 }
 
 impl Batch {
@@ -176,9 +176,13 @@ struct Lines<'a>(Vec<(&'a str, &'a str)>);
 impl<'a> Lines<'a> {
     fn from_text(text: &'a str) -> Result<Lines<'a>, String> {
         let mut lines: Lines = Lines(Vec::new());
+        // In a name with a blank too many, for example, nobody would find a
+        // status that says INVALID.
+        let is_name = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
             let (name, value) = line
                 .split_once(" = ")
+                .filter(|(name, _)| is_name(name))
                 .ok_or_else(|| format!("the line '{line}' is not 'name = value', so tal-gen did not write this"))?;
             if lines.find(name).is_some() {
                 return Err(format!("there are two lines called '{name}'"));
@@ -346,6 +350,10 @@ data_checksum_fnv1a = 00000000000000ab
             ("# a remark", "status = INCOMPLETE", "the status is INCOMPLETE, not VALID"),
             ("# a remark", "status = valid", "the status is valid, not VALID"),
             ("# a remark", "[pool]", "the line '[pool]' is not 'name = value'"),
+            ("# a remark", "status: INVALID", "the line 'status: INVALID' is not"),
+            ("# a remark", "status  = INVALID", "the line 'status  = INVALID' is not"),
+            ("# a remark", " status = INVALID", "the line ' status = INVALID' is not"),
+            ("# a remark", "Status = INVALID", "the line 'Status = INVALID' is not"),
             ("# a remark", "seed = 1001", "two lines called 'seed'"),
             ("seed = 1001", "seed = ", "'seed = ' is not a whole number"),
             ("games = 3", "games = 4", "(3, not 4)"),

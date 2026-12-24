@@ -38,8 +38,12 @@
 //! positions of one game are often only a few moves apart. Judged by them,
 //! the network would look better than it is. So the first few batches can be
 //! kept apart as a whole. Their records come last in the pool, in a random
-//! order of their own. Because these batches are also the first ones in which
-//! repeats are looked for, no position is on both sides.
+//! order of their own.
+//!
+//! No position is on both sides, since repeats are dropped. And it is always
+//! the training part that loses them, because the batches kept apart come
+//! first. So the validation set stays the same when batches are added whose
+//! names come later.
 
 use std::collections::hash_map::{Entry, HashMap};
 use std::fs::{self, File};
@@ -172,14 +176,15 @@ fn deal(inputs: &mut [Input], blocklist: &BlockList, settings: &Settings) -> Res
     let mut noted = Vec::with_capacity(records as usize);
     let mut fingerprint = Fingerprint::default();
     let secret = rng_for(settings.seed, "choose a pile").next_u64();
-    for input in &mut *inputs {
+    for input in inputs.iter_mut() {
         let blocked = &mut input.blocked;
         input.sha256 = input.batch.read(|record, bytes| {
             if blocklist.contains_record(record) {
                 *blocked += 1;
                 noted.push(BLOCKED);
             } else {
-                // The first number of a generator that starts from this one.
+                // Every position has random numbers of its own. The first of
+                // them says which pile it is.
                 let mut rng = Rng::new(seen_by_the_network(record) ^ secret);
                 noted.push(rng.below(count) as u8);
                 fingerprint.add(bytes);
@@ -225,9 +230,11 @@ fn stack(
     let contents = Contents::of(path, blocklist)?;
 
     // Every record that was dealt has to be in the pool or among the repeats,
-    // once. This is not taken on trust, but checked with what is in the file.
+    // once, and none that is blocked. This is not taken on trust, but checked
+    // with what is in the file now.
     let kept: u64 = inputs.iter().map(|input| input.kept).sum();
-    if contents.records != kept || contents.fingerprint.and(repeats) != piles.fingerprint {
+    let complete = contents.records == kept && contents.fingerprint.and(repeats) == piles.fingerprint;
+    if !complete || contents.blocked > 0 {
         return Err("the pool does not hold what it should. Either a batch was changed while it was being read, or \
                     this program has a mistake"
             .to_string());
@@ -269,14 +276,16 @@ fn write_piles(
         let mut noted = piles.noted.iter();
         for (i, input) in inputs.iter_mut().enumerate() {
             let part = if i < settings.validation_files { &mut validation } else { &mut training };
+            let changed = || format!("{} was changed while it was being read", input.batch.path.display());
             let mut batch = RecordFile::open(&input.batch.path)?;
+            if batch.total() != input.batch.claims.records {
+                return Err(changed());
+            }
             while let Some(bytes) = batch.next_bytes()? {
                 if noted.next() != Some(&pile) {
                     continue;
                 }
-                let record = Record::from_bytes(&bytes).map_err(|e| {
-                    format!("{} was changed while it was being read: {e}", input.batch.path.display())
-                })?;
+                let record = Record::from_bytes(&bytes).map_err(|_| changed())?;
                 match first_scores.entry(seen_by_the_network(&record)) {
                     Entry::Vacant(place) => {
                         input.kept += 1;
@@ -301,6 +310,8 @@ fn write_piles(
 /// What is in a finished pool, counted in the file itself.
 struct Contents {
     records: u64,
+    /// How many of them show a position that is on the block-list.
+    blocked: u64,
     sha256: String,
     fingerprint: Fingerprint,
     /// How many records have each value of these fields.
@@ -310,16 +321,14 @@ struct Contents {
 }
 
 impl Contents {
-    /// Reads a pool and counts. A position on the block-list is an error.
     fn of(path: &Path, blocklist: &BlockList) -> Result<Contents, String> {
         let mut file = RecordFile::open(path)?;
+        let mut blocked = 0;
         let mut sha256 = Sha256::new();
         let mut fingerprint = Fingerprint::default();
         let (mut sources, mut results, mut sides) = ([0; 256], [0; 256], [0; 2]);
         while let Some(record) = file.next_record()? {
-            if blocklist.contains_record(&record) {
-                return Err("a position on the block-list has come into the pool. This program has a mistake".to_string());
-            }
+            blocked += u64::from(blocklist.contains_record(&record));
             let bytes = record.to_bytes();
             sha256.update(&bytes);
             fingerprint.add(&bytes);
@@ -327,18 +336,20 @@ impl Contents {
             results[usize::from(record.result)] += 1;
             sides[record.side_to_move().idx()] += 1;
         }
-        Ok(Contents { records: file.total(), sha256: sha256.finish(), fingerprint, sources, results, sides })
+        let (records, sha256) = (file.total(), sha256.finish());
+        Ok(Contents { records, blocked, sha256, fingerprint, sources, results, sides })
     }
 }
 
 /// The pool's manifest.
 ///
-/// tal-train reads three of its lines. The `status` has to be VALID, and
-/// `bytes` and `sha256` have to fit the pool. It would also read lines called
-/// `data_bytes` and `data_checksum_fnv1a`, the ones of tal-gen. So no line
-/// that tells of something else, such as a batch, may have one of these names.
-/// The whole manifest is copied into the public record of every training run,
-/// so no folder names may be in it.
+/// tal-train reads three of its lines: `status` has to be VALID, and `bytes`
+/// and `sha256` have to fit the pool. The names tal-gen has for the last two,
+/// `data_bytes` and `data_checksum_fnv1a`, mean the same to it. So no line
+/// about something else, such as a batch, may have one of these five names.
+///
+/// tal-train copies the whole manifest into the record of a training run,
+/// which will be public. So no folder names may be in it.
 fn describe(
     program: &Program,
     blocklist: &BlockList,
@@ -403,23 +414,20 @@ fn names(inputs: &[Input]) -> String {
 /// What the person who made the pool should know.
 fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
     let width = inputs.iter().map(|input| input.batch.name.chars().count()).max().unwrap_or(0).max(5);
-    let row = |cells: [String; 6]| {
-        let [name, numbers @ ..] = cells;
-        let numbers: String = numbers.iter().map(|number| format!("  {number:>10}")).collect();
-        format!("  {name:<width$}{numbers}\n")
+    let row = |name: &str, cells: [String; 5]| {
+        let cells: String = cells.iter().map(|cell| format!("  {cell:>10}")).collect();
+        format!("  {name:<width$}{cells}\n")
     };
-    let mut text = row(["batch", "records", "blocked", "repeats", "far apart", "kept"].map(String::from));
+    let mut text = row("batch", ["records", "blocked", "repeats", "far apart", "kept"].map(String::from));
     let mut all = [0; 5];
     for input in inputs {
         let numbers = [input.batch.claims.records, input.blocked, input.repeats, input.far_apart, input.kept];
         for (sum, number) in all.iter_mut().zip(numbers) {
             *sum += number;
         }
-        let [a, b, c, d, e] = numbers.map(with_commas);
-        text.push_str(&row([input.batch.name.clone(), a, b, c, d, e]));
+        text.push_str(&row(&input.batch.name, numbers.map(with_commas)));
     }
-    let [a, b, c, d, e] = all.map(with_commas);
-    text.push_str(&row(["all".to_string(), a, b, c, d, e]));
+    text.push_str(&row("all", all.map(with_commas)));
     let [records, _, repeats, far_apart, _] = all;
     text.push_str(&format!(
         "\n\
@@ -459,4 +467,83 @@ fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
         pool.contents.sha256
     ));
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::Claims;
+    use crate::blocklist::record_key;
+    use tal_core::nnue::checksum;
+    use tal_core::position::Position;
+
+    /// Nine records: a pawn on each square of the second rank, and the first
+    /// one of these boards once more.
+    fn nine_records() -> Vec<[u8; RECORD_BYTES]> {
+        let board = |file: usize| format!("4k3/8/8/8/8/8/{}P{}/4K3 w - - 0 1", "1".repeat(file), "1".repeat(7 - file));
+        [0, 1, 2, 3, 4, 5, 6, 7, 0]
+            .map(|file| Position::from_fen(&board(file)).unwrap())
+            .map(|pos| Record::from_position(&pos, 90, RESULT_WIN, 8, SOURCE_TAL_SELFPLAY).unwrap().to_bytes())
+            .to_vec()
+    }
+
+    /// Makes a pool from these records in the folder. But between the first
+    /// and the second reading, the batch and the block-list are changed.
+    fn make_with_change(
+        folder: &Path,
+        change: impl Fn(&mut Vec<[u8; RECORD_BYTES]>),
+        other_list: &BlockList,
+    ) -> Result<Pool, String> {
+        let mut records = nine_records();
+        let path = folder.join("batch.bin");
+        fs::write(&path, records.as_flattened()).unwrap();
+        let claims = Claims {
+            records: 9,
+            checksum: checksum(records.as_flattened()),
+            made_by: String::new(),
+            scored_by: String::new(),
+            source: SOURCE_TAL_SELFPLAY,
+        };
+        let batch = Batch { path: path.clone(), name: String::new(), claims, manifest_sha256: String::new() };
+        let mut inputs = [Input::new(batch)];
+        // Three piles.
+        let settings =
+            Settings { out: PathBuf::new(), seed: 1, blocklist: PathBuf::new(), validation_files: 0, pile_size: 3 };
+        let piles = deal(&mut inputs, &BlockList::empty(), &settings)?;
+        change(&mut records);
+        fs::write(&path, records.as_flattened()).unwrap();
+        let out = folder.join("pool.bin.part");
+        stack(&mut inputs, &piles, other_list, &settings, &mut File::create(&out).unwrap(), &out)
+    }
+
+    #[test]
+    fn a_batch_that_is_changed_while_it_is_read_spoils_the_pool() {
+        let folder = std::env::temp_dir().join(format!("tal-data-pool-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let no_list = BlockList::empty();
+        let changes: [(&str, fn(&mut Vec<[u8; RECORD_BYTES]>)); 8] = [
+            ("another score", |records| records[4][24] ^= 1),
+            ("another score of a repeat", |records| records[8][24] ^= 1),
+            ("one record less", |records| records.truncate(8)),
+            ("one record more", |records| records.push(records[3])),
+            ("one record twice in place of another", |records| records[4] = records[5]),
+            ("no longer a record", |records| records[2][8] |= 7),
+            ("half of it gone", |records| records.truncate(4)),
+            ("all gone", |records| records.clear()),
+        ];
+        let spoiled = changes.map(|(what, change)| (what, make_with_change(&folder, change, &no_list).err()));
+        let unchanged = make_with_change(&folder, |_| {}, &no_list);
+        // The finished pool is compared with the block-list once more. So even
+        // a blocked position that was dealt onto a pile by mistake is noticed.
+        let fifth = Record::from_bytes(&nine_records()[4]).unwrap();
+        let blocked = make_with_change(&folder, |_| {}, &BlockList::from_keys(vec![record_key(&fifth)]));
+        fs::remove_dir_all(&folder).unwrap();
+
+        for (what, problem) in spoiled {
+            assert!(problem.as_ref().is_some_and(|text| text.contains("changed while")), "{what}: {problem:?}");
+        }
+        let pool = unchanged.unwrap();
+        assert_eq!((pool.contents.records, pool.validation), (8, 0));
+        assert!(blocked.is_err());
+    }
 }
