@@ -87,38 +87,36 @@ fn read(path: &Path, home: Option<&str>) -> Result<Option<Manifest>, String> {
 }
 
 impl Manifest {
-    /// The values of all lines `name = value` (the style of `tal-gen` and of
-    /// this program) or `name: value` (the style of `tal-data`).
-    fn values<'a>(&'a self, name: &'a str) -> impl DoubleEndedIterator<Item = &'a str> {
+    /// The names and values of all lines `name = value` (the style of
+    /// `tal-gen` and of this program) or `name: value` (the style of
+    /// `tal-data`) with one of the given names.
+    fn lines<'a>(&'a self, names: &'a [&str]) -> impl DoubleEndedIterator<Item = (&'a str, &'a str)> {
         self.text
             .lines()
             .filter_map(|line| line.split_once([':', '=']))
-            .filter(move |(found, _)| found.trim() == name)
-            .map(|(_, value)| value.trim())
+            .map(|(name, value)| (name.trim(), value.trim()))
+            .filter(|(name, _)| names.contains(name))
     }
 
     /// Makes sure that this manifest belongs to `data`. Returns which checksum
     /// was compared, or `None` if the manifest has none. (The size is compared
     /// too, but it proves little.)
     ///
-    /// A manifest that was written in several steps may name the files of
-    /// earlier steps too. The last value is the one of the finished file.
+    /// The two tools have different names for the same things. And if data was
+    /// made in several steps, the manifest may quote those of the earlier
+    /// steps, in either style. The last size and the last checksum are the
+    /// ones of the finished file.
     pub fn compare(&self, data: &mut DataFile) -> Result<Option<&'static str>, String> {
-        if let Some(status) = self.values("status").find(|status| *status != "VALID") {
+        if let Some((_, status)) = self.lines(&["status"]).find(|(_, status)| *status != "VALID") {
             return Err(format!("{} says that this data must not be used: its status is {status}", self.name));
         }
         let mut compared = None;
-        for (key, what) in [
-            ("data_bytes", "size"),
-            ("bytes", "size"),
-            ("data_checksum_fnv1a", "FNV-1a checksum"),
-            ("sha256", "SHA-256 checksum"),
-        ] {
-            let Some(expected) = self.values(key).next_back() else { continue };
-            let found = match key {
-                "data_checksum_fnv1a" => fnv1a_of(data)?,
-                "sha256" => sha256_of(data)?,
-                _ => data.bytes().to_string(),
+        for names in [["data_bytes", "bytes"], ["data_checksum_fnv1a", "sha256"]] {
+            let Some((name, expected)) = self.lines(&names).next_back() else { continue };
+            let (what, found) = match name {
+                "data_checksum_fnv1a" => ("FNV-1a checksum", fnv1a_of(data)?),
+                "sha256" => ("SHA-256 checksum", sha256_of(data)?),
+                _ => ("size", data.bytes().to_string()),
             };
             if !found.eq_ignore_ascii_case(expected) {
                 return Err(format!(
@@ -192,6 +190,13 @@ mod tests {
              [shuffle]\nstatus: VALID\nbytes: 96\nsha256: {SHA}\n"
         );
         assert_eq!(compare(&by_data), Ok(Some("SHA-256 checksum")));
+        // One that quotes the manifest of an earlier step in the other style.
+        // Only the end is about this file.
+        let earlier_gen = by_gen.replace("= 96", "= 5").replace(FNV, "00");
+        let earlier_data = by_data.replace(": 96", ": 5").replace(SHA, "00");
+        assert_eq!(compare(&format!("{earlier_gen}\n{by_data}")), Ok(Some("SHA-256 checksum")));
+        assert_eq!(compare(&format!("{earlier_data}\n{by_gen}")), Ok(Some("FNV-1a checksum")));
+        assert!(compare(&format!("{by_data}\n{earlier_gen}")).unwrap_err().contains("size should be 5"));
 
         // Anything that does not fit is refused, and the message says what.
         for (text, message) in [
