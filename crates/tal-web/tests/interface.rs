@@ -4,7 +4,7 @@
 //! same way as the page's JavaScript calls them. Bytes go in through
 //! `tal_input`, answers in words come back through `tal_output`, and nothing
 //! else in the crate is touched. So these tests cover everything between the
-//! page and the engine, apart from the page itself.
+//! page and the engine, apart from the page itself. That is tested in `page.rs`.
 //!
 //! Every test runs in a thread of its own, and so has a Tal of its own.
 

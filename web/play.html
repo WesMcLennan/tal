@@ -10,6 +10,8 @@
 
   The page knows no chess rules. It draws the board and asks the engine for
   everything else: which moves are legal, whether it is checkmate, what Tal plays.
+
+  Its scripts are tested by crates/tal-web/tests/page.rs, without a browser.
 -->
 <html lang="en">
 <head>
@@ -205,6 +207,22 @@
   footer { border-top: 1px solid var(--line); padding-top: 12px; color: var(--quiet); font-size: 13.5px; }
   footer p { margin: 0 0 6px; }
 
+  /* ---- A low window, such as a phone held sideways ----
+     The board gets the whole height and stays in view. Everything else goes beside
+     it, with the line that says whose turn it is on top. (svh: the height that is
+     left when the browser shows all its own bars.) */
+  @media (max-height: 500px) and (min-width: 560px) {
+    .layout {
+      --board: max(240px, calc(100svh - 16px));
+      grid-template-columns: var(--board) minmax(0, 310px); gap: 8px 14px; padding: 8px;
+    }
+    header { display: none; }
+    .play { display: contents; }
+    .board { grid-column: 1; grid-row: 1 / span 3; align-self: start; position: sticky; top: 8px; }
+    .status, .tal-says, .panel { grid-column: 2; margin: 0; }
+    footer { grid-column: 1 / -1; }
+  }
+
   @media (prefers-reduced-motion: reduce) { .thinking-sign i { animation: none; opacity: .7; } }
 </style>
 </head>
@@ -304,6 +322,10 @@
 // How much memory Tal gets for positions it has already worked out.
 const HASH_MEGABYTES = 32;
 
+// At full strength Tal looks at no fewer positions than this in one go. A fast
+// computer needs about a hundredth of a second for them.
+const FEWEST_POSITIONS = 20000;
+
 /**
  * Starts the engine and returns it with functions that are pleasant to call.
  * The engine itself only understands whole numbers, so text and files go through
@@ -352,37 +374,67 @@ async function connectToTal(engineFile) {
   };
 }
 
-/** The engine, ready to think: with its network, its memory, and its speed measured. */
+/**
+ * The engine, ready to think: with its network, its memory, and its speed measured.
+ *
+ * The engine has no clock. It gets a number of positions to look at, and how many
+ * fit into the time depends on how fast this device is. So every search at full
+ * strength is timed, and the next one gets as many positions as fit at that speed.
+ */
 async function prepareToThink(engineFile, networkFile) {
   const tal = await connectToTal(engineFile);
   tal.loadNetwork(networkFile);
   tal.setMemory(HASH_MEGABYTES);
   const fullStrength = tal.levels().length - 1;
-  const speed = { positionsPerMs: 0 };
-  const search = (level, positions, seed) => {
+  let positionsPerMs = 0;  // how fast this device is, as far as that is known,
+  let measuredWith = 0;    // and how many positions Tal looked at to find out
+
+  /**
+   * Full strength: Tal's best move after thinking for about this long.
+   *
+   * The speed on record can be far too low. A phone may put the page to sleep in the
+   * middle of a search, and then that search seems to have taken minutes. But such a
+   * mistake shows: the next search is over much too soon. It has also measured the
+   * speed again, so Tal simply thinks on for the time that is left. (If the device
+   * has become slower, one move takes too long, and the next one is right again.)
+   */
+  function searchFor(ms) {
     const began = performance.now();
-    const found = tal.levelMove(level, positions, seed);
-    const ms = Math.max(performance.now() - began, 1);
-    // Short searches say little about the speed.
-    if (level === fullStrength && found.positions >= 100000) speed.positionsPerMs = found.positions / ms;
-    return { ...found, ms };
-  };
-  search(fullStrength, 200000, 0);
+    const used = () => performance.now() - began;
+    let positions = 0;
+    while (true) {
+      // As many positions as fit into the time that is left. But a short search says
+      // little about the speed, so never more than ten times as many as were measured.
+      // (4e9: the engine takes no bigger number.)
+      const fitting = Math.min((ms - used()) * positionsPerMs, 10 * measuredWith, 4e9);
+      const allowed = Math.max(Math.round(fitting), FEWEST_POSITIONS);
+      const before = used();
+      const found = tal.levelMove(fullStrength, allowed, 0);
+      positions += found.positions;
+      // Tal stops on its own if there is only one legal move, or a checkmate that
+      // nothing can prevent. Then there is no point in thinking on.
+      if (found.positions < allowed) return { ...found, positions };
+      positionsPerMs = found.positions / Math.max(used() - before, 1);
+      measuredWith = found.positions;
+      if (used() >= ms / 2) return { ...found, positions };
+    }
+  }
+  searchFor(100);  // so that the speed is known before the first move
 
   /**
    * Tal's move for one question. The whole game is in every question: the position
    * it began with and all moves since. So the page and this engine can never have
    * different positions in mind.
-   *
-   * The engine has no clock. It gets a number of positions to look at, and this
-   * computer's speed says how many fit into the time.
    */
   return function think(question) {
     if (question.moves.length < 2) tal.newGame();  // forget what it worked out in the last game
     tal.setPosition(question.start);
     for (const move of question.moves) tal.play(move);
-    const positions = Math.min(Math.round(question.ms * speed.positionsPerMs), 4e9);
-    return { number: question.number, ...search(question.level, positions, question.seed) };
+    const began = performance.now();
+    const found = question.level === fullStrength
+      ? searchFor(question.ms)
+      : tal.levelMove(question.level, 0, question.seed);
+    return { number: question.number, ...found, ms: performance.now() - began };
   };
 }
 </script>
@@ -419,9 +471,15 @@ onmessage = async ({ data }) => {
 // thinks, so it gets much less.
 const MS_IN_OWN_THREAD = 3000;
 const MS_IN_THE_PAGE = 400;
+// How long the page waits for the second thread before it gives up on it: until the
+// thread is ready, which takes well under a second, and until Tal has answered.
+const SECONDS_UNTIL_READY = 15;
+const SECONDS_UNTIL_ANSWERED = 30;
 // The weaker levels answer at once. A short pause makes it easier to see what
 // happened on the board.
 const SHORTEST_ANSWER_MS = 500;
+// The second click of a double click comes within this time.
+const DOUBLE_CLICK_MS = 400;
 const NORMAL_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 const element = (id) => document.getElementById(id);
@@ -434,6 +492,7 @@ let flipped = false;          // true: Black at the bottom
 let selected = null;          // the square the player has clicked, such as "e2"
 let legal = [];               // the legal moves in the position on the board
 let trouble = "";             // set if the engine has stopped working
+let askedForPieceAt = 0;      // when the box "Your pawn becomes a ..." appeared
 
 // The game. `moves` holds every move twice: { uci: "g1f3", san: "Nf3" }.
 let game = { start: NORMAL_START, playerIsBlack: false, moves: [] };
@@ -632,7 +691,9 @@ function drawTalSays(found) {
   if (found) {
     const moves = (count) => (count === 1 ? "1 move" : `${count} moves`);
     let view;
-    if (found.kind === "mate" && found.score > 0) view = `checkmate for Tal in ${moves(found.score)}`;
+    // When Tal gives checkmate, its count includes the move that it has just played.
+    if (found.kind === "mate" && found.score === 1) view = "checkmate";
+    else if (found.kind === "mate" && found.score > 1) view = `checkmate for Tal in ${moves(found.score - 1)}`;
     else if (found.kind === "mate") view = `checkmate for you in ${moves(-found.score)}`;
     else {
       const pawns = Math.abs(found.score / 100).toFixed(1);
@@ -699,6 +760,7 @@ function askForPromotion(choices) {
   const aside = board.left + board.width / 2 - document.documentElement.clientWidth / 2;
   element("promotion").style.transform = `translateX(${aside}px)`;
   element("promotion").showModal();  // nothing else can be clicked until it closes
+  askedForPieceAt = performance.now();
 }
 
 function newGame(playerIsBlack, start = NORMAL_START) {
@@ -767,13 +829,33 @@ function passOnQuestion() {
         if (question === asked) receive(thinkInPage({ ...asked, ms: MS_IN_THE_PAGE }));
       } catch (problem) {
         thinkInPage = null;
-        engineStopped(problem.message);
+        engineStopped(`The engine says: ${problem.message}.`);
       }
     }, 60);
     return;
   }
   if (!thread) startThread();
-  if (thread) thread.postMessage(question);
+  if (!thread) return;
+  thread.postMessage(question);
+  // A crash is reported. But if a thread ends without a word, only the time shows it.
+  const asked = question, mine = thread;
+  afterSecondsAwake(SECONDS_UNTIL_ANSWERED, () => {
+    if (question === asked && thread === mine) engineStopped(`It has not answered for ${SECONDS_UNTIL_ANSWERED} seconds.`);
+  });
+}
+
+/**
+ * Does something after this many seconds in which the page was awake. Phones put a
+ * page to sleep while another app is in front. An ordinary timer would go off right
+ * after that, and blame Tal for a time in which Tal was asleep as well.
+ */
+function afterSecondsAwake(seconds, action) {
+  const timer = setInterval(() => {
+    seconds--;
+    if (seconds > 0) return;
+    clearInterval(timer);
+    action();
+  }, 1000);
 }
 
 /** Tal's answer has arrived. */
@@ -811,7 +893,7 @@ function startThread() {
     const code = element("engine-code").textContent + element("thread-code").textContent;
     const address = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
     thread = new Worker(address);
-    setTimeout(() => URL.revokeObjectURL(address), 10000);
+    afterSecondsAwake(10, () => URL.revokeObjectURL(address));  // the thread has read it by then
   } catch {
     return threadIsNotAllowed();
   }
@@ -821,19 +903,18 @@ function startThread() {
     if (data.ready === false) return threadIsNotAllowed();  // Tal does not start there
     threadWorks = true;
     if (data.found) receive(data.found);
-    if (data.problem) engineStopped(data.problem);
+    if (data.problem) engineStopped(`The engine says: ${data.problem}.`);
   };
   thread.onerror = (event) => {
     event.preventDefault();
     if (thread !== mine) return;
-    if (threadWorks) engineStopped(event.message || "the second thread stopped");
+    if (threadWorks) engineStopped(`The engine says: ${event.message || "the second thread stopped"}.`);
     else threadIsNotAllowed();
   };
   thread.postMessage({ engineFile, networkFile });
-  // A browser could also forbid it without a word. Getting ready takes well under
-  // a second, so after this long nothing will come any more.
+  // A browser could also forbid it without a word.
   if (threadWorks === null) {
-    setTimeout(() => { if (thread === mine && threadWorks === null) threadIsNotAllowed(); }, 15000);
+    afterSecondsAwake(SECONDS_UNTIL_READY, () => { if (thread === mine && threadWorks === null) threadIsNotAllowed(); });
   }
 }
 
@@ -846,14 +927,14 @@ function threadIsNotAllowed() {
   if (question) passOnQuestion();
 }
 
-/** The engine crashed. Try once more with a fresh one, then say what happened. */
-function engineStopped(reason) {
+/** The engine crashed or is silent. Try once more with a fresh one, then say what happened. */
+function engineStopped(whatHappened) {
   if (thread) thread.terminate();
   thread = null;
   if (!question) return;  // nobody is waiting: the next question starts a new one
   if (attempts++ < 1) return passOnQuestion();
   question = null;
-  trouble = `The engine says: ${reason}. Start a new game to try again.`;
+  trouble = `${whatHappened} Reload the page to try again, or start a new game.`;
   drawEverything();
 }
 
@@ -890,17 +971,21 @@ function drawLevelWords() {
 // (Phones do that on their own. The game stays on this computer.)
 
 const SAVED = "tal-play";
+let keepsGame = true;  // false for a test position, see startFromAddress()
 
 function save() {
+  if (!keepsGame) return;
+  const text = JSON.stringify({ level, flipped, ...game, moves: game.moves.map((move) => move.uci) });
   try {
-    localStorage.setItem(SAVED, JSON.stringify({ level, flipped, ...game, moves: game.moves.map((move) => move.uci) }));
+    sessionStorage.setItem(SAVED, text);  // only this window sees it: two windows can hold two games
+    localStorage.setItem(SAVED, text);    // every window sees it: for when the page is opened again
   } catch { /* some browsers do not allow it; then the game is simply not kept */ }
 }
 
 /** Goes on with the game that was saved. False if there is none. */
 function goOnWithSavedGame() {
   try {
-    const saved = JSON.parse(localStorage.getItem(SAVED));
+    const saved = JSON.parse(sessionStorage.getItem(SAVED) || localStorage.getItem(SAVED));
     if (!saved) return false;
     if (Number.isInteger(saved.level) && levels[saved.level]) level = saved.level;
     referee.newGame();
@@ -935,12 +1020,22 @@ function listen() {
   board.addEventListener("pointerdown", (event) => {
     const button = event.target.closest(".square");
     if (!button || event.pointerType === "touch" || event.button !== 0) return;
+    if (event.ctrlKey) return;  // on a Mac, this opens a menu instead
+    endDrag(event, false);  // should an old one still be going on
     if (movesFrom(button.dataset.square).length) {
-      drag = { from: button.dataset.square, x: event.clientX, y: event.clientY, piece: null, button };
+      drag = { from: button.dataset.square, x: event.clientX, y: event.clientY, piece: null, button, givenUp: false };
     }
   });
   addEventListener("pointermove", (event) => {
-    if (!drag) return;
+    if (!drag || drag.givenUp) return;
+    // Is the left button (1) up already? Usually the browser reports that a moment
+    // later. If it does not, the button was let go where the page could not notice
+    // it, such as in a menu. Then the piece must not stick to the mouse.
+    if (!(event.buttons & 1)) {
+      const mine = drag;
+      setTimeout(() => { if (drag === mine) endDrag(event, false); }, 100);
+      return;
+    }
     const across = event.clientX - drag.x, down = event.clientY - drag.y;
     if (!drag.piece) {
       if (Math.hypot(across, down) < 6) return;  // still a click
@@ -967,9 +1062,10 @@ function listen() {
     const column = Math.floor(((event.clientX - area.left) / area.width) * 8);
     const row = Math.floor(((event.clientY - area.top) / area.height) * 8);
     const onBoard = column >= 0 && column < 8 && row >= 0 && row < 8;
+    if (!dropped) selected = null;  // so that the next click cannot play a move by accident
     if (!(dropped && onBoard && tryToMove(from, squareInCell(row * 8 + column), false))) drawBoard();
   };
-  addEventListener("pointerup", (event) => endDrag(event, true));
+  addEventListener("pointerup", (event) => endDrag(event, !drag?.givenUp));
   addEventListener("pointercancel", (event) => endDrag(event, false));
 
   board.addEventListener("keydown", (event) => {
@@ -985,13 +1081,18 @@ function listen() {
   });
   addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (drag) drag.givenUp = true;  // the piece goes back now, and letting go of it plays nothing
     selected = null;
     drawBoard();
   });
-  // A click beside the box closes it: the player has changed their mind.
+  // A click beside the box closes it: the player has changed their mind. But whoever
+  // double-clicks on the last square clicks once more when the box is already there.
+  // That click is not meant for the box, so it must neither close it nor choose a
+  // piece. ("true": this comes first, before the click gets to one of the pieces.)
   element("promotion").addEventListener("click", (event) => {
-    if (event.target === element("promotion")) element("promotion").close();
-  });
+    if (performance.now() - askedForPieceAt < DOUBLE_CLICK_MS) event.stopPropagation();
+    else if (event.target === element("promotion")) element("promotion").close();
+  }, true);
 
   element("undo").addEventListener("click", undo);
   element("flip").addEventListener("click", () => { flipped = !flipped; drawBoard(); save(); });
@@ -1031,14 +1132,17 @@ function embeddedFile(id) {
 /**
  * For testing: ...tal-play.html#fen=<position> starts from any position, with the
  * player to move. Spaces may be written as underscores. False if there is none.
+ * Such a game is not saved, so that it does not replace a real one.
  */
 function startFromAddress() {
   if (!location.hash.startsWith("#fen=")) return false;
   try {
     const position = decodeURIComponent(location.hash.slice(5)).replaceAll("_", " ");
+    keepsGame = false;
     newGame(position.split(" ")[1] === "b", position);
     return true;
   } catch (problem) {
+    keepsGame = true;
     console.warn("The position in the address is no good: " + problem.message);
     return false;
   }
@@ -1053,7 +1157,9 @@ async function start() {
     `the network (${element("network-file").dataset.name}) ${bytes(networkFile.length)}. ` +
     "This page loads nothing from the internet and sends nothing.";
   if (typeof WebAssembly !== "object" || !WebAssembly.validate(engineFile)) {
-    throw new Error("This browser is too old for Tal. It needs a Chrome, Edge, Firefox or Safari from summer 2023 or later (on an iPhone: iOS 16.4 or later).");
+    throw new Error("This browser cannot run Tal. Either it is too old: Tal needs a Chrome, Edge, Firefox or Safari " +
+      "from summer 2023 or later (on an iPhone: iOS 16.4 or later). Or WebAssembly, the format that Tal's engine " +
+      "comes in, is switched off, for example by Lockdown Mode.");
   }
   referee = await connectToTal(engineFile);
   levels = referee.levels();
