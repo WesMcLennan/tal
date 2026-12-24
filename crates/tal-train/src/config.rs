@@ -29,6 +29,8 @@ pub struct Start<'a> {
     pub origin: &'a str,
     /// What came of comparing the data with the block-list.
     pub blocklist: &'a str,
+    /// What came of comparing the validation part with the training part.
+    pub shared: &'a str,
     /// The notes about where the data came from, to be copied.
     pub manifests: &'a Manifests,
 }
@@ -137,6 +139,7 @@ fn starting_part(start: &Start) -> String {
     lines.push(("data_file", start.data_name.to_string()));
     lines.push(("manifest", start.origin.to_string()));
     lines.push(("block_list", start.blocklist.to_string()));
+    lines.push(("validation_positions_also_trained_on", start.shared.to_string()));
     section(&mut text, "How the run was started", &lines);
     for (manifest, about) in [
         (&start.manifests.own, "the notes on where the data file came from"),

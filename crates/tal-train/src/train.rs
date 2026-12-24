@@ -24,7 +24,7 @@ use tal_data::rng::Rng;
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
 use crate::config::{check_config, config_text, Start};
-use crate::data::{Batches, DataFile, PartSummary, Split};
+use crate::data::{Batches, Checked, DataFile, Split};
 use crate::log::{check_log, grouped, table_line, Log, Training, TABLE_HEADER};
 use crate::manifest::Manifests;
 use crate::optimizer::{learning_rate, AdamW};
@@ -63,7 +63,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     println!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let (origin_is_known, origin) = manifests.compare(&mut data)?;
     let blocklist = read_blocklist(options)?;
-    let (train, validation) = check_data(&mut data, &split, blocklist.as_ref())?;
+    let Checked { train, validation, shared } = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
 
     let mut rng = Rng::new(settings.seed);
     let mut state = Checkpoint {
@@ -92,6 +92,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
         data_name: data.name(),
         origin: &origin,
         blocklist: &blocklist.as_ref().map_or("not compared (--no-blocklist)".to_string(), Blocked::line),
+        shared: &format!("{shared} of {}", validation.examples),
         manifests: &manifests,
     };
     let config = config_text(&state, &start);
@@ -107,7 +108,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     log.line("# Training log of tal-train: one line for each pass over the training examples.")?;
     log.line("# The loss says how far the answers are from the teacher's: 0 is perfect, lower is better.")?;
     log.line("#   training_loss    average over the pass, taken while the weights were changing")?;
-    log.line("#   validation_loss  after the pass, on examples that are never trained on")?;
+    log.line("#   validation_loss  after the pass, on the examples set aside at the end of the data file")?;
     log.line("#   examples/s and seconds are for the training only, without the validation")?;
     log.line("#   learning_rate    at the last step of the pass")?;
     log.line(&format!("# {}", program.line()))?;
@@ -119,6 +120,16 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     }
     for note in notes_about_the_data(&state, &split) {
         log.line(&format!("# {note}"))?;
+    }
+    let share = shared as f64 / validation.examples as f64;
+    log.line(&format!(
+        "# Of the {} validation examples, {} ({:.1}%) show a position that is in the training part too",
+        grouped(validation.examples),
+        grouped(shared),
+        100.0 * share
+    ))?;
+    if share > SHARED_LIMIT {
+        log.warning(SHARED_WARNING)?;
     }
     log.line(&format!("# Manifest: {origin}"))?;
     log.line(&format!("# Block-list: {}", start.blocklist))?;
@@ -189,8 +200,8 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
     let split = Split::new(data.examples(), state.settings.train, state.settings.validation)?;
     println!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let blocklist = read_blocklist(options)?;
-    let (train, validation) = check_data(&mut data, &split, blocklist.as_ref())?;
-    if (train, validation) != (state.train, state.validation) {
+    let found = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
+    if (found.train, found.validation) != (state.train, state.validation) {
         return Err("the contents of the data file have changed since this run was started. A run has to go \
                     on with the data it was started with"
             .to_string());
@@ -333,6 +344,15 @@ const ORIGIN_WARNING: &str = "WARNING: no manifest proves where this data came f
 const BLOCKLIST_WARNING: &str = "WARNING: the data was not compared with the block-list, so positions from the test \
      openings may be in it. Test matches would then make the network look better than it is.";
 
+/// The largest share of validation examples whose positions may be in the
+/// training part too without a warning.
+const SHARED_LIMIT: f64 = 0.1;
+
+/// Logged above that share.
+const SHARED_WARNING: &str = "WARNING: many validation examples are not new to the network, because their positions \
+     are in the training part too. The validation loss then looks better than it should, and cannot show whether the \
+     network only memorises. Perhaps the same data was joined into this file twice.";
+
 /// The block-list, and what to call it in the records.
 struct Blocked {
     name: String,
@@ -357,19 +377,6 @@ fn read_blocklist(options: &Options) -> Result<Option<Blocked>, String> {
         return Err(format!("the block-list {} is empty, so comparing with it proves nothing", path.display()));
     }
     Ok(Some(Blocked { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), list }))
-}
-
-/// Reads both parts of the data from end to end, so that anything damaged is
-/// found now and not hours later. Refuses positions that are on the
-/// block-list, in either part: a network is chosen by its validation loss, so
-/// test positions must not play a part there either.
-fn check_data(
-    data: &mut DataFile,
-    split: &Split,
-    blocklist: Option<&Blocked>,
-) -> Result<(PartSummary, PartSummary), String> {
-    let list = blocklist.map(|blocked| &blocked.list);
-    Ok((data.check_part(split.train.clone(), list)?, data.check_part(split.validation.clone(), list)?))
 }
 
 /// What a reader of the log should know about the data.

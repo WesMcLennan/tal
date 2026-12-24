@@ -12,14 +12,19 @@
 //! they are never trained on, only used to see how well the network does on
 //! positions it has not been shown. If it did well on the training part and
 //! badly here, it would be memorising instead of finding patterns.
+//!
+//! That only works if the positions really are new. A few are always in both
+//! parts, because games begin alike, but if the same data was joined into the
+//! file twice, nearly all of them are. So `DataFile::check` counts them.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 
 use tal_core::types::PieceType;
-use tal_data::blocklist::BlockList;
+use tal_data::blocklist::{record_key, BlockList};
 use tal_data::record::{
     Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
     SOURCE_TAL_SELFPLAY,
@@ -46,11 +51,22 @@ pub const SOURCE_NAMES: [(u8, &str); SOURCES] = [
 /// How many examples are read at a time when the order does not matter.
 pub const READ_AT_ONCE: u64 = 1 << 16;
 
+/// How many examples share one checksum in `DataFile::pages` (128 kilobytes).
+const PAGE: u64 = 1 << 12;
+
 /// An open data file.
+///
+/// A training run reads its file again in every pass, for hours. If another
+/// program wrote into the file meanwhile, the rest of the run would use other
+/// data than its records describe, and nothing would show it. So the file is
+/// divided into pages, and a checksum of each page is kept from the first
+/// time it is read. If a page is different later, reading it is an error.
 pub struct DataFile {
     file: File,
     name: String,
     examples: u64,
+    /// The checksums of the pages that have been read so far.
+    pages: Vec<Option<u64>>,
 }
 
 impl DataFile {
@@ -77,7 +93,8 @@ impl DataFile {
             Some(name) => name.to_string_lossy().into_owned(),
             None => return Err(format!("{shown} is not the name of a file")),
         };
-        Ok(DataFile { file, name, examples: bytes / RECORD_BYTES as u64 })
+        let examples = bytes / RECORD_BYTES as u64;
+        Ok(DataFile { file, name, examples, pages: vec![None; examples.div_ceil(PAGE) as usize] })
     }
 
     /// The file's name, without the folders.
@@ -94,7 +111,8 @@ impl DataFile {
     }
 
     /// Reads the examples with these numbers (counted from 0) into `buffer`,
-    /// replacing what was in it.
+    /// replacing what was in it. Refuses a file that has changed since it was
+    /// first read.
     pub fn read(&mut self, range: Range<u64>, buffer: &mut Vec<RawRecord>) -> Result<(), String> {
         if range.start > range.end || range.end > self.examples {
             return Err(format!(
@@ -102,11 +120,30 @@ impl DataFile {
                 range.start, range.end, self.name, self.examples
             ));
         }
-        buffer.resize((range.end - range.start) as usize, [0; RECORD_BYTES]);
+        // Only whole pages can be compared, so the ones at both ends are read
+        // completely and cut to size afterwards.
+        let start = range.start / PAGE * PAGE;
+        let end = self.examples.min(range.end.next_multiple_of(PAGE));
+        buffer.resize((end - start) as usize, [0; RECORD_BYTES]);
         self.file
-            .seek(SeekFrom::Start(range.start * RECORD_BYTES as u64))
+            .seek(SeekFrom::Start(start * RECORD_BYTES as u64))
             .and_then(|_| self.file.read_exact(buffer.as_flattened_mut()))
-            .map_err(|e| format!("cannot read examples {} to {} of {}: {e}", range.start, range.end, self.name))
+            .map_err(|e| format!("cannot read examples {start} to {end} of {}: {e}", self.name))?;
+        for (page, examples) in (start / PAGE..).zip(buffer.chunks(PAGE as usize)) {
+            let sum = quick_checksum(examples);
+            if *self.pages[page as usize].get_or_insert(sum) != sum {
+                return Err(format!(
+                    "{} changed while the program was using it, somewhere in the examples {} to {} (counted from 0). \
+                     Put the file back as it was and start again. A training run can go on with --resume",
+                    self.name,
+                    page * PAGE,
+                    page * PAGE + examples.len() as u64 - 1
+                ));
+            }
+        }
+        buffer.truncate((range.end - start) as usize);
+        buffer.drain(..(range.start - start) as usize);
+        Ok(())
     }
 
     /// Goes through a part of the file in order, `READ_AT_ONCE` examples at a
@@ -178,10 +215,34 @@ impl DataFile {
         Ok(())
     }
 
-    /// Reads a part of the file from end to end, refuses anything damaged,
-    /// and reports what is in it. If a block-list is given, also refuses any
-    /// position that is on it.
-    pub fn check_part(&mut self, range: Range<u64>, blocked: Option<&BlockList>) -> Result<PartSummary, String> {
+    /// Reads both parts from end to end, so that anything damaged is found
+    /// now and not hours later, and reports what is in them. If a block-list
+    /// is given, also refuses any position that is on it. That goes for the
+    /// validation part too: networks are chosen by their loss there, so test
+    /// positions must not play a part in it.
+    pub fn check(&mut self, split: &Split, blocked: Option<&BlockList>) -> Result<Checked, String> {
+        // The positions of the validation part, each under a number that
+        // stands for it (the one used in block-lists), and how many examples
+        // show it. A position leaves the table when it turns up in the
+        // training part, so that no example is counted twice.
+        let mut waiting: HashMap<u64, u64> = HashMap::new();
+        let validation = self.check_part(split.validation.clone(), blocked, |key| {
+            *waiting.entry(key).or_default() += 1;
+        })?;
+        let mut shared = 0;
+        let train = self.check_part(split.train.clone(), blocked, |key| {
+            shared += waiting.remove(&key).unwrap_or(0);
+        })?;
+        Ok(Checked { train, validation, shared })
+    }
+
+    /// Checks one part. `visit` gets the number that stands for each position.
+    pub fn check_part(
+        &mut self,
+        range: Range<u64>,
+        blocked: Option<&BlockList>,
+        mut visit: impl FnMut(u64),
+    ) -> Result<PartSummary, String> {
         let name = self.name.clone();
         let mut summary = PartSummary {
             examples: range.end - range.start,
@@ -197,7 +258,8 @@ impl DataFile {
                     format!("{name}: example number {} (counted from 0) {what}", first + i as u64)
                 };
                 let record = check_example(raw).map_err(|e| problem(format!("is damaged: {e}")))?;
-                if blocked.is_some_and(|list| list.contains_record(&record)) {
+                let key = record_key(&record);
+                if blocked.is_some_and(|list| list.contains_key(key)) {
                     return Err(problem(format!(
                         "is on the block-list of test positions, which must never be trained on: {}",
                         record.to_fen()
@@ -205,12 +267,23 @@ impl DataFile {
                 }
                 summary.sources[usize::from(record.source)] += 1;
                 summary.unknown_results += u64::from(record.result == RESULT_UNKNOWN);
+                visit(key);
             }
             Ok(())
         })?;
         summary.checksum = checksum.value();
         Ok(summary)
     }
+}
+
+/// What the check of a data file found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub train: PartSummary,
+    pub validation: PartSummary,
+    /// How many validation examples show a position that is in the training
+    /// part too, so that it is not new to the network.
+    pub shared: u64,
 }
 
 /// What a part of the data file holds.
@@ -313,6 +386,21 @@ impl Batches {
     }
 }
 
+/// A checksum that takes eight bytes at a time, so it costs next to nothing
+/// even if the whole file goes through it in every pass. It is only compared
+/// with itself and never written down.
+///
+/// Every step can be undone: nothing is lost by the xor, by multiplying with
+/// an odd number, or by mixing the upper half into the lower one. So a change
+/// in one group of eight bytes always changes the result.
+fn quick_checksum(examples: &[RawRecord]) -> u64 {
+    let (words, _) = examples.as_flattened().as_chunks::<8>();
+    words.iter().fold(1, |sum, word| {
+        let mixed = (sum ^ u64::from_le_bytes(*word)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed ^ (mixed >> 32)
+    })
+}
+
 /// The same checksum as `tal_core::nnue::checksum` (FNV-1a, 64 bits), for
 /// data that arrives in portions.
 pub struct RunningChecksum(u64);
@@ -346,7 +434,6 @@ mod tests {
     use std::fs;
     use tal_core::nnue::checksum;
     use tal_core::position::Position;
-    use tal_data::blocklist::record_key;
 
     /// An example that carries its own number, in the move counter.
     fn numbered(number: u16) -> Record {
@@ -391,6 +478,41 @@ mod tests {
         data.read(0..2, &mut buffer).unwrap();
         assert_eq!(buffer.iter().map(number_of).collect::<Vec<_>>(), [0, 1]);
         assert!(data.read(99..101, &mut buffer).is_err());
+    }
+
+    #[test]
+    fn a_file_that_changes_after_it_was_read_is_noticed() {
+        let folder = TempFolder::new("data-changed");
+        let examples = 3 * PAGE + 100;
+        let records: Vec<Record> = (0..examples as u16).map(numbered).collect();
+        let mut data = write(&folder, &records);
+        let mut buffer = Vec::new();
+        // Read for the first time in odd portions, and again in others.
+        for range in [0..1, 1..5000, 5000..examples, 0..examples, 8191..8193] {
+            data.read(range.clone(), &mut buffer).unwrap();
+            let numbers: Vec<u64> = buffer.iter().map(|raw| u64::from(number_of(raw))).collect();
+            assert_eq!(numbers, range.collect::<Vec<_>>());
+        }
+        // One bit is changed, at the start, inside or at the end of the
+        // second page, or in the short last one.
+        let good = fs::read(folder.path("data.bin")).unwrap();
+        for (number, byte, page) in [(4096, 0, 1), (6000, 24, 1), (8191, 31, 1), (examples - 1, 17, 3)] {
+            let mut changed = good.clone();
+            changed[number as usize * RECORD_BYTES + byte] ^= 1;
+            fs::write(folder.path("data.bin"), &changed).unwrap();
+            let on_page = page * PAGE..examples.min((page + 1) * PAGE);
+            for range in [0..1, 4095..4096, 4096..4097, 4000..6000, 8192..8193, 12_000..examples, 0..examples] {
+                let touches_it = range.start < on_page.end && range.end > on_page.start;
+                let result = data.read(range.clone(), &mut buffer);
+                assert_eq!(result.is_err(), touches_it, "example {number} changed, {range:?} read");
+                if let Err(error) = result {
+                    let place = format!("examples {} to {}", on_page.start, on_page.end - 1);
+                    assert!(error.contains("changed while") && error.contains(&place), "{error}");
+                }
+            }
+            fs::write(folder.path("data.bin"), &good).unwrap();
+            data.read(0..examples, &mut buffer).unwrap();
+        }
     }
 
     #[test]
@@ -528,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn a_part_is_counted_by_source_and_result() {
+    fn each_part_is_counted_by_source_and_result() {
         let folder = TempFolder::new("data-count");
         let mut records: Vec<Record> = (0..10).map(numbered).collect();
         for (i, source) in [0, 1, 1, 2, 2, 2, 3, 3, 3, 3].into_iter().enumerate() {
@@ -537,28 +659,70 @@ mod tests {
         records[4].result = 2;
         records[9].result = 0;
         let mut data = write(&folder, &records);
+        let bytes = fs::read(folder.path("data.bin")).unwrap();
 
-        let all = data.check_part(0..10, None).unwrap();
-        assert_eq!((all.examples, all.sources, all.unknown_results), (10, [1, 2, 3, 4], 8));
-        assert_eq!(all.checksum, checksum(&fs::read(folder.path("data.bin")).unwrap()));
+        // Example 6 is in neither part.
+        let found = data.check(&Split { train: 0..6, validation: 7..10 }, None).unwrap();
+        assert_eq!((found.train.examples, found.train.sources, found.train.unknown_results), (6, [1, 2, 3, 0], 5));
+        assert_eq!(found.train.checksum, checksum(&bytes[..6 * RECORD_BYTES]));
+        let part = found.validation;
+        assert_eq!((part.examples, part.sources, part.unknown_results), (3, [0, 0, 0, 3], 2));
+        assert_eq!(part.checksum, checksum(&bytes[7 * RECORD_BYTES..]));
+    }
 
-        let part = data.check_part(3..7, None).unwrap();
-        assert_eq!((part.examples, part.sources, part.unknown_results), (4, [0, 0, 3, 1], 3));
-        assert_ne!(part.checksum, all.checksum);
+    #[test]
+    fn positions_in_both_parts_are_counted() {
+        let folder = TempFolder::new("data-shared");
+        let place = |fen: &str| {
+            Record::from_position(&Position::from_fen(fen).unwrap(), 0, RESULT_UNKNOWN, 0, 1).unwrap()
+        };
+        let [a, b, c, d] = [
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/3P4/4K3 w - - 0 1",
+            // The first one with Black to move is another position.
+            "4k3/8/8/8/8/8/4P3/4K3 b - - 0 1",
+            "4k3/8/8/8/8/8/2P5/4K3 w - - 0 1",
+        ]
+        .map(place);
+        // The training part, one example that is not used (d), and the
+        // validation part. Move counter and score are different every time,
+        // because the network does not see them.
+        let shared = |train: &[Record], validation: &[Record]| {
+            let mut records = [train, &[d], validation].concat();
+            for (i, record) in records.iter_mut().enumerate() {
+                record.fullmove = i as u16;
+                record.score = -(i as i16);
+            }
+            let end = train.len() as u64;
+            let split = Split { train: 0..end, validation: end + 1..records.len() as u64 };
+            write(&folder, &records).check(&split, None).unwrap().shared
+        };
+        assert_eq!(shared(&[a, b], &[c]), 0);
+        assert_eq!(shared(&[a, b], &[a, c]), 1);
+        assert_eq!(shared(&[a, a, a], &[a, c]), 1, "one example, however often it was trained on");
+        assert_eq!(shared(&[a, b], &[a, a, b, c, a]), 4, "every validation example counts");
+        assert_eq!(shared(&[a, b], &[d, c]), 0, "examples that are not used do not count");
     }
 
     #[test]
     fn damaged_examples_are_found_and_named() {
         let folder = TempFolder::new("data-damaged");
         let good: Vec<Record> = (0..20).map(numbered).collect();
+        // The same damage once in the training part (0 to 14) and once in
+        // the validation part (15 to 19).
         let error_with = |change: &dyn Fn(&mut RawRecord)| {
-            let mut raw: Vec<RawRecord> = good.iter().map(Record::to_bytes).collect();
-            change(&mut raw[13]);
-            let path = folder.path("damaged.bin");
-            fs::write(&path, raw.as_flattened()).unwrap();
-            let error = DataFile::open(&path).unwrap().check_part(0..20, None).unwrap_err();
-            assert!(error.contains("example number 13 "), "{error}");
-            error
+            let [first, second] = [13, 17].map(|number| {
+                let mut raw: Vec<RawRecord> = good.iter().map(Record::to_bytes).collect();
+                change(&mut raw[number]);
+                let path = folder.path("damaged.bin");
+                fs::write(&path, raw.as_flattened()).unwrap();
+                let split = Split { train: 0..15, validation: 15..20 };
+                let error = DataFile::open(&path).unwrap().check(&split, None).unwrap_err();
+                assert!(error.contains(&format!("example number {number} ")), "{error}");
+                error.replace(&format!("number {number} "), "number N ")
+            });
+            assert_eq!(first, second);
+            first
         };
         // The board is: white king e1 (4), pawn e2 (12), black king e8 (60).
         assert!(error_with(&|raw| raw[8] = 0x07).contains("piece kind"));
@@ -571,18 +735,25 @@ mod tests {
     }
 
     #[test]
-    fn positions_on_the_block_list_are_refused() {
+    fn positions_on_the_block_list_are_refused_in_both_parts() {
         let folder = TempFolder::new("data-blocked");
-        let mut records: Vec<Record> = (0..20).map(numbered).collect();
         let secret = Position::from_fen("4k3/8/8/8/8/8/3P4/4K3 w - - 0 1").unwrap();
-        records[17] = Record::from_position(&secret, 0, RESULT_UNKNOWN, 0, SOURCE_LICHESS_EVALS).unwrap();
-        let mut data = write(&folder, &records);
-
-        let list = BlockList::from_keys(vec![record_key(&records[17])]);
-        assert!(data.check_part(0..17, Some(&list)).is_ok());
-        let error = data.check_part(0..20, Some(&list)).unwrap_err();
-        assert!(error.contains("example number 17 ") && error.contains("block-list"), "{error}");
-        assert!(data.check_part(0..20, Some(&BlockList::empty())).is_ok());
+        let secret = Record::from_position(&secret, 0, RESULT_UNKNOWN, 0, SOURCE_LICHESS_EVALS).unwrap();
+        let list = BlockList::from_keys(vec![record_key(&secret)]);
+        let whole = Split { train: 0..15, validation: 15..20 };
+        for (number, without) in [
+            (3, Split { train: 4..15, validation: 15..20 }),
+            (17, Split { train: 0..15, validation: 18..20 }),
+        ] {
+            let mut records: Vec<Record> = (0..20).map(numbered).collect();
+            records[number] = secret;
+            let mut data = write(&folder, &records);
+            let error = data.check(&whole, Some(&list)).unwrap_err();
+            let place = format!("example number {number} ");
+            assert!(error.contains(&place) && error.contains("block-list"), "{error}");
+            assert!(data.check(&without, Some(&list)).is_ok(), "parts that leave it out are fine");
+            assert!(data.check(&whole, Some(&BlockList::empty())).is_ok(), "it is not on this list");
+        }
     }
 
     #[test]

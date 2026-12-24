@@ -118,7 +118,7 @@ pub fn write_file(path: &Path, count: u64, seed: u64) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::DataFile;
+    use crate::data::{DataFile, Split};
     use crate::testing::TempFolder;
     use tal_core::nnue::checksum;
 
@@ -176,8 +176,10 @@ mod tests {
         assert!(text.contains(&format!("{:016x}", checksum(&bytes))));
         let expected: Vec<u8> = collect(500, 9).iter().flat_map(|r| r.to_bytes()).collect();
         assert_eq!(bytes, expected);
-        let summary = DataFile::open(&path).unwrap().check_part(0..500, None).unwrap();
-        assert_eq!(summary.sources, [500, 0, 0, 0]);
+        // The trainer accepts the file and knows it for what it is.
+        let split = Split { train: 0..400, validation: 400..500 };
+        let found = DataFile::open(&path).unwrap().check(&split, None).unwrap();
+        assert_eq!((found.train.sources, found.validation.sources), ([400, 0, 0, 0], [100, 0, 0, 0]));
 
         assert!(write_file(&path, 10, 1).unwrap_err().contains("already exists"));
         fs::remove_file(&path).unwrap();

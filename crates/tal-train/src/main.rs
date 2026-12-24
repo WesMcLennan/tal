@@ -233,7 +233,8 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
     // trained on, and its loss would look better than it is.
     let mut data = DataFile::open(data)?;
     let split = Split::new(data.examples(), state.settings.train, state.settings.validation)?;
-    if data.bytes() != state.data_bytes || data.check_part(split.validation.clone(), None)? != state.validation {
+    let part = data.check_part(split.validation.clone(), None, |_| ())?;
+    if data.bytes() != state.data_bytes || part != state.validation {
         return Err(format!("{} is not the data this network was trained with", data.name()));
     }
 
@@ -285,7 +286,7 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
     let baseline = || -> Result<(), String> {
         let mut data = DataFile::open(&data)?;
         let split = Split::new(data.examples(), settings.train, settings.validation)?;
-        let part = data.check_part(split.validation.clone(), None)?;
+        let part = data.check_part(split.validation.clone(), None, |_| ())?;
         let baselines = Baselines::measure(&mut data, split.validation, settings.lambda, threads)?;
         println!(
             "Validation loss on the last {} examples of {} (lambda {}):",

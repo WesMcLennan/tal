@@ -8,6 +8,7 @@
 //! All data here is artificial (see `artificial.rs`).
 
 use std::fs;
+use std::io::{Seek, SeekFrom, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -351,6 +352,89 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains(&format!("\n# Going on after pass {} ", newest.passes_done)), "{text}");
     assert!(text.trim_end().ends_with("# Finished after 30 passes"), "{text}");
+}
+
+#[test]
+fn data_that_changes_during_a_run_stops_it() {
+    // Some other program writes into the data file while the run is going.
+    // Without a check every pass that follows would use other data than the
+    // one the records describe.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("changed-data");
+    make_data(&folder, 40_500);
+    let settings =
+        "--data data.bin --seed 3 --val 500 --batch 500 --block 10000 --passes 30 --threads 2 --no-blocklist";
+    succeeds(&folder, &format!("train --run whole {settings}"));
+
+    let good = fs::read(folder.path("data.bin")).unwrap();
+    // One score in the training part, one in the validation part.
+    for (run, example) in [("training", 12_345), ("validation", 40_400)] {
+        let mut program = command(&folder, &format!("train --run {run} {settings}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let second = folder.path(run).join(checkpoint::file_name(2));
+        let started = Instant::now();
+        while !second.exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the second pass never finished");
+            assert!(program.try_wait().unwrap().is_none(), "the program ended by itself");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut file = fs::OpenOptions::new().write(true).open(folder.path("data.bin")).unwrap();
+        file.seek(SeekFrom::Start(example * RECORD_BYTES as u64 + 24)).unwrap();
+        file.write_all(&[!good[example as usize * RECORD_BYTES + 24]]).unwrap();
+        drop(file);
+        let outcome = program.wait_with_output().unwrap();
+        let error = String::from_utf8(outcome.stderr).unwrap();
+        assert_eq!(outcome.status.code(), Some(1), "{run}: {error}");
+        assert!(error.contains("changed while the program was using it"), "{run}: {error}");
+        let newest = Checkpoint::load(&checkpoint::newest(&folder.path(run)).unwrap()).unwrap();
+        assert!((2..30).contains(&newest.passes_done), "{run}: stopped after {} passes", newest.passes_done);
+
+        // With the right data back in place the run goes on, and ends as if
+        // nothing had happened.
+        fs::write(folder.path("data.bin"), &good).unwrap();
+        succeeds(&folder, &format!("train --run {run} --data data.bin --resume --threads 2"));
+        assert_same_checkpoints(&folder, "whole", run, 30);
+    }
+}
+
+#[test]
+fn validation_positions_that_are_also_trained_on_are_counted() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("shared");
+    make_data(&folder, 2800);
+    let all = read_records(&folder, "data.bin");
+    // The training part is 0..2300, the validation part 2300..2800. By nature
+    // they have no position in common here (looked up the slow way).
+    let key = |record: &Record| (record.occupied, record.pieces, record.black_to_move);
+    assert!(!all[2300..].iter().any(|v| all[..2300].iter().any(|t| key(t) == key(v))), "a poor example");
+
+    // Copies of training positions, as if the same data had been joined into
+    // the file twice. Another score does not make it another position. Up to
+    // a tenth is taken for natural, more gets a warning.
+    let warning = "are not new to the network";
+    for (copies, share, is_warned) in [(0, "0.0", false), (50, "10.0", false), (51, "10.2", true), (500, "100.0", true)]
+    {
+        let mut records = all.clone();
+        for i in 0..copies {
+            records[2300 + i] = Record { score: 1, ..records[4 * i] };
+        }
+        write_records(&folder, "data.bin", &records);
+        let name = format!("copies-{copies}");
+        let outcome = run(&folder, &format!("train --run {name} {}", QUICK.replace("--passes 4", "--passes 1")));
+        assert_eq!(outcome.code, Some(0), "{}", outcome.err);
+        let read = |file: &str| fs::read_to_string(folder.path(&name).join(file)).unwrap();
+        let (config, log) = (read("config.txt"), read("log.txt"));
+        let line = format!("\nvalidation_positions_also_trained_on = {copies} of 500\n");
+        assert!(config.contains(&line), "{config}");
+        let line = format!(
+            "\n# Of the 500 validation examples, {copies} ({share}%) show a position that is in the training part too\n"
+        );
+        assert!(log.contains(&line), "{log}");
+        assert_eq!((outcome.err.contains(warning), log.contains(warning)), (is_warned, is_warned), "{copies} copies");
+    }
 }
 
 #[test]
