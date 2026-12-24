@@ -25,7 +25,7 @@ use tal_core::types::PieceType;
 use tal_data::blocklist::BlockList;
 use tal_data::record::{
     Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
-    SOURCE_TAL_SELFPLAY,
+    SOURCE_TAL_SELFPLAY, SOURCE_TEST_DATA,
 };
 use tal_data::rng::Rng;
 
@@ -33,11 +33,6 @@ use crate::overlap::{Comparison, Overlap};
 
 /// One example exactly as it is stored in the file.
 pub type RawRecord = [u8; RECORD_BYTES];
-
-/// The `source` value of artificial data made by `tal-train make-test-data`.
-/// Such data is for testing the trainer. It must never be used for a network
-/// that will play.
-pub const SOURCE_TEST_DATA: u8 = 0;
 
 /// How many different `source` values there are, and what they mean.
 pub const SOURCES: usize = 4;

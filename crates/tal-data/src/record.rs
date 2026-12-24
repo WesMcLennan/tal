@@ -35,7 +35,10 @@ pub const RESULT_DRAW: u8 = 1;
 pub const RESULT_WIN: u8 = 2;
 pub const RESULT_UNKNOWN: u8 = 255;
 
-/// Values for `Record::source`.
+/// Values for `Record::source`. The first one marks artificial test data, which a
+/// program made up to test the trainer (`tal-train make-test-data`). It must never
+/// be used for a network that will play.
+pub const SOURCE_TEST_DATA: u8 = 0;
 pub const SOURCE_LICHESS_EVALS: u8 = 1;
 pub const SOURCE_TAL_SELFPLAY: u8 = 2;
 pub const SOURCE_STOCKFISH_LABELLED: u8 = 3;

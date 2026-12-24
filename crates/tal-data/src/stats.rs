@@ -20,7 +20,7 @@ use crate::blocklist::BlockList;
 use crate::pretty::{percent, with_commas};
 use crate::record::{
     RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
-    SOURCE_TAL_SELFPLAY,
+    SOURCE_TAL_SELFPLAY, SOURCE_TEST_DATA,
 };
 use crate::record_file::RecordFile;
 use crate::stream::Report;
@@ -135,6 +135,7 @@ pub fn stats(path: &Path, blocklist: Option<&BlockList>) -> Result<Report, Strin
     }));
     text.push_str(&table("Side to move", &sides, |side| ["White", "Black"][side].to_string()));
     text.push_str(&table("Source", &sources, |source| match source as u8 {
+        SOURCE_TEST_DATA => "artificial data".to_string(),
         SOURCE_LICHESS_EVALS => "Lichess file".to_string(),
         SOURCE_TAL_SELFPLAY => "Tal self-play".to_string(),
         SOURCE_STOCKFISH_LABELLED => "Stockfish labels".to_string(),

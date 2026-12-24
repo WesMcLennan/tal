@@ -382,6 +382,17 @@ fn stats_counts_everything() {
 }
 
 #[test]
+fn stats_names_every_source() {
+    let folder = Folder::new("stats-sources");
+    let from = |source| Record::from_position(&Position::startpos(), 35, RESULT_UNKNOWN, 36, source).unwrap();
+    folder.write("five.bin", [0, 1, 2, 3, 4].map(|source| from(source).to_bytes()).as_flattened());
+    let out = tal_data(&["stats", &folder.arg("five.bin")], b"").ok().out;
+    let table = out.lines().skip_while(|line| *line != "Source").skip(1).take_while(|line| !line.is_empty());
+    let names: Vec<&str> = table.map(|line| line.split("  ").find(|part| !part.is_empty()).unwrap().trim()).collect();
+    assert_eq!(names, ["artificial data", "Lichess file", "Tal self-play", "Stockfish labels", "not defined: 4"]);
+}
+
+#[test]
 fn stats_finds_positions_that_are_on_the_block_list() {
     let folder = Folder::new("stats-blocked");
     folder.write("four.bin", four_records());

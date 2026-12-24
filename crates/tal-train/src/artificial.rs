@@ -20,10 +20,10 @@ use std::path::Path;
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::movegen::legal_moves;
 use tal_core::position::Position;
-use tal_data::record::{Record, RECORD_BYTES, RESULT_UNKNOWN};
+use tal_data::record::{Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_TEST_DATA};
 use tal_data::rng::Rng;
 
-use crate::data::{RunningChecksum, SOURCE_TEST_DATA};
+use crate::data::RunningChecksum;
 use crate::manifest;
 
 /// Shown and logged whenever artificial data is involved.
