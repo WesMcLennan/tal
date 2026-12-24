@@ -75,7 +75,7 @@ impl Totals {
     ///
     /// The sums run over the same lists of reasons that the manifest prints,
     /// so a reason missing from a list would be noticed here.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(self) -> Result<CheckedTotals, String> {
         let ended: u64 = EndReason::ALL.iter().map(|reason| count(&self.endings, *reason)).sum();
         let results = self.white_wins + self.black_wins + self.draws;
         if ended != self.games || results != self.games {
@@ -93,7 +93,21 @@ impl Totals {
                 self.saved
             ));
         }
-        Ok(())
+        Ok(CheckedTotals(self))
+    }
+}
+
+/// Totals that are known to add up.
+///
+/// The only way to get one is `Totals::check`, and the manifest accepts
+/// nothing else. So a run cannot be declared a success without the check: a
+/// program that leaves it out does not compile.
+#[derive(Debug)]
+pub struct CheckedTotals(Totals);
+
+impl CheckedTotals {
+    pub fn numbers(&self) -> &Totals {
+        &self.0
     }
 }
 
@@ -144,7 +158,7 @@ mod tests {
         assert_eq!(count(&totals.endings, EndReason::Stalemate), 0);
         assert_eq!(count(&totals.dropped, DropReason::InCheck), 2);
         assert_eq!(count(&totals.refused_openings, Refusal::BeyondLimit), 8);
-        totals.check().unwrap();
+        assert_eq!(totals.clone().check().unwrap().numbers(), &totals);
     }
 
     #[test]

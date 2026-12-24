@@ -62,12 +62,11 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let mut output = Output::create(paths.clone())?;
 
     let started = Instant::now();
-    let totals = play_all(&plan, workers, &mut output).map_err(|problem| {
+    let totals = play_all(&plan, workers, &mut output).and_then(Totals::check).map_err(|problem| {
         format!("{problem}\nThe run was stopped. {} is unfinished: do not train on it", paths.part.display())
     })?;
     let seconds = started.elapsed().as_secs_f64();
 
-    totals.check()?;
     let manifest = Manifest {
         settings,
         evaluation: plan.evaluation.description(),
@@ -78,7 +77,7 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
         data_checksum: output.checksum(),
     };
     output.finish(&manifest.text())?;
-    Ok(summary(settings, &totals, threads, seconds))
+    Ok(summary(settings, totals.numbers(), threads, seconds))
 }
 
 /// Reads the block-list. `None` means the user said `--no-blocklist`.

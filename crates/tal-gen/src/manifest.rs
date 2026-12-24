@@ -18,7 +18,7 @@ use crate::game::{DropReason, EndReason, MAX_HALF_MOVES, SCORE_LIMIT};
 use crate::label::{LABEL_HASH_MB, LABEL_THREADS};
 use crate::opening::{Refusal, OPENING_HALF_MOVES, OPENING_LIMIT};
 use crate::player::search_switches;
-use crate::totals::{count, Totals};
+use crate::totals::{count, CheckedTotals};
 
 /// Everything the manifest talks about.
 pub struct Manifest<'a> {
@@ -28,7 +28,7 @@ pub struct Manifest<'a> {
     pub blocklist: &'a BlockList,
     /// The line in which the label engine gave its name, if one was used.
     pub label_name_line: Option<String>,
-    pub totals: &'a Totals,
+    pub totals: &'a CheckedTotals,
     pub data_bytes: u64,
     pub data_checksum: u64,
 }
@@ -36,7 +36,7 @@ pub struct Manifest<'a> {
 impl Manifest<'_> {
     pub fn text(&self) -> String {
         let settings = self.settings;
-        let totals = self.totals;
+        let totals = self.totals.numbers();
         let mut page = Page::default();
 
         page.remark("How this file of training positions was made. Written by tal-gen.");
@@ -149,6 +149,7 @@ impl Page {
 mod tests {
     use super::*;
     use crate::args::LabelSettings;
+    use crate::totals::Totals;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -166,8 +167,8 @@ mod tests {
         }
     }
 
-    fn totals() -> Totals {
-        Totals {
+    fn totals() -> CheckedTotals {
+        let totals = Totals {
             games: 2,
             white_wins: 1,
             black_wins: 0,
@@ -177,10 +178,11 @@ mod tests {
             endings: BTreeMap::from([(EndReason::Checkmate, 1), (EndReason::Stalemate, 1)]),
             dropped: BTreeMap::from([(DropReason::InCheck, 20), (DropReason::MateScore, 5)]),
             refused_openings: BTreeMap::from([(Refusal::BeyondLimit, 3)]),
-        }
+        };
+        totals.check().unwrap()
     }
 
-    fn values(settings: &Settings, totals: &Totals, blocklist: &BlockList) -> BTreeMap<String, String> {
+    fn values(settings: &Settings, totals: &CheckedTotals, blocklist: &BlockList) -> BTreeMap<String, String> {
         let manifest = Manifest {
             settings,
             evaluation: String::from("some evaluation"),
