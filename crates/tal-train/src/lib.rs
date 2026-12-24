@@ -24,7 +24,6 @@
 //! * `checkpoint` - saving a run after every pass, so it can go on later
 //! * `overlap`  - are the validation positions really new to the network?
 //! * `data`     - the data file: splitting, checking, reading in random order
-//! * `sha256`   - the checksum that names a data file
 //! * `manifest` - the notes on where a data file came from
 //! * `validation` - measuring how well something predicts the teacher
 //! * `export`   - rounding the weights and writing the engine's network file
@@ -53,7 +52,6 @@ pub mod overlap;
 pub mod parallel;
 pub mod recipe;
 pub mod settings;
-pub mod sha256;
 pub mod train;
 pub mod trainer;
 pub mod validation;

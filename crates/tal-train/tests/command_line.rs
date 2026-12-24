@@ -20,10 +20,10 @@ use tal_core::position::Position;
 use tal_data::blocklist::{record_key, BlockList};
 use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
 use tal_data::rng::Rng;
+use tal_data::sha256::sha256;
 use tal_train::checkpoint::{self, Checkpoint};
 use tal_train::data::DataFile;
 use tal_train::recipe;
-use tal_train::sha256::Sha256;
 use tal_train::validation::{average_loss, decimal_answer};
 
 #[path = "../src/testing.rs"]
@@ -213,9 +213,7 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     let bytes = fs::read(folder.path("ARTIFICIAL-run.talnet")).unwrap();
     let network = Network::from_bytes(&bytes).unwrap();
     assert!(export.contains(&format!("{:016x}", network.file_checksum())), "{export}");
-    let mut sum = Sha256::new();
-    sum.add(&bytes);
-    assert!(export.contains(&sum.finish()), "{export}");
+    assert!(export.contains(&sha256(&bytes)), "{export}");
 
     // The three-way check: the numbers it prints must be plausible.
     let check = succeeds(&folder, "check-net --run run --net ARTIFICIAL-run.talnet --data data.bin --threads 2");
@@ -1185,9 +1183,7 @@ fn data_has_to_fit_its_manifest() {
     assert!(out.contains("Manifest: data.bin.manifest.txt gives the same FNV-1a checksum as "), "{out}");
 
     // The style of `tal-data`, which uses another checksum.
-    let mut sum = Sha256::new();
-    sum.add(&good);
-    let manifest = format!("[shuffle]\nstatus: VALID\nbytes: 96000\nsha256: {}\n", sum.finish());
+    let manifest = format!("[shuffle]\nstatus: VALID\nbytes: 96000\nsha256: {}\n", sha256(&good));
     let path = folder.path("data.bin.manifest.txt");
     fs::write(&path, &manifest).unwrap();
     succeeds(&folder, &train("by-data"));

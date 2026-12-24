@@ -20,9 +20,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use tal_core::nnue::RunningChecksum;
+use tal_data::sha256::Sha256;
 
 use crate::data::DataFile;
-use crate::sha256::Sha256;
 
 /// The name of the notes about a whole folder.
 const ABOUT_THE_FOLDER: &str = "MANIFEST.txt";
@@ -152,7 +152,7 @@ fn sha256_of(data: &mut DataFile) -> Result<String, String> {
     let mut sum = Sha256::new();
     let everything = 0..data.examples();
     data.for_each_chunk(everything, |_, examples| {
-        sum.add(examples.as_flattened());
+        sum.update(examples.as_flattened());
         Ok(())
     })?;
     Ok(sum.finish())

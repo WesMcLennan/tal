@@ -143,14 +143,28 @@ mod tests {
 
     #[test]
     fn cutting_the_data_differently_changes_nothing() {
+        // The method works on blocks of 64 bytes and puts 9 bytes of its own at
+        // the end, so these lengths are the ones where mistakes would show. The
+        // expected values come from Python's hashlib.
         let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 251) as u8).collect();
-        let whole = sha256(&data);
-        for size in [1, 3, 55, 56, 63, 64, 65, 999] {
-            let mut hasher = Sha256::new();
-            for piece in data.chunks(size) {
-                hasher.update(piece);
+        for (length, expected) in [
+            (55, "8af594de0e003fdee5c8bb088216c824349b4137070f559574f4a4bddd27b714"),
+            (56, "db81bc2bfd43620591df192139062da77d4c376f1888ea3d2190bd07c8d901f9"),
+            (63, "bd535b38bf0d0d1a09d370b7e34b2696cea3767801a45d5611a4aaa6954e8527"),
+            (64, "292be91abe8c0909fe3d26575af5755eee74d23816dc68c3ba41765136967654"),
+            (65, "ba65aedf7884642499a59ae124894611d986cf429e69f569488048af3a99e25a"),
+            (119, "d367ab298e74477421127b0b448667c37c006c636f5738f081c39388756e5fad"),
+            (120, "be7beb9c82089eb08da8fe6eb30c13b9d56869014e228a8c3eb0fdfe832efab2"),
+            (128, "cb5311e1d7aa8e11d6af7081f3ffc3e4efa008c7483a1a791fe170bf37546ba7"),
+            (1000, "59425e4412e296fc74736673ce067027f384203f59c0d2c3e6be7b13347b3ffc"),
+        ] {
+            for size in [1, 3, 55, 56, 63, 64, 65, 200, 999, 1000] {
+                let mut hasher = Sha256::new();
+                for piece in data[..length].chunks(size) {
+                    hasher.update(piece);
+                }
+                assert_eq!(hasher.finish(), expected, "{length} bytes in pieces of {size}");
             }
-            assert_eq!(hasher.finish(), whole, "pieces of {size}");
         }
     }
 }
