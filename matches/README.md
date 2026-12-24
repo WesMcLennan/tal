@@ -310,6 +310,85 @@ ladder, step 3, step 5, the slow match that the v0.1.0 plan still owes, then
 step 4. The order is not a match setting: every match uses its own frozen
 builds, its own seed and the same test openings.
 
+## The plan for Phase 2, round 2: is a new network better than the kept one?
+
+Fixed on 24 December 2026 at about 19:40, before any network of round 2 was
+trained. Round 1's results were known (attempt 1 is kept). None of the games
+of the plan above had been played.
+
+**What is compared.** One frozen program playing itself: with the new network
+as its evaluation, against the same program with the **kept network** (today
+that is attempt 1, `nets/tal-r1-a1.talnet`). The search is the same on both
+sides: that of the candidate in the plan above, which is the program
+`builds/tal-p2r1` with the two joined techniques on if the join passed, and
+nothing else. So the join is played first. The network is the only
+difference, and a gain is labelled **training**.
+
+**Where a new network comes from**, decided now:
+
+- The same shape and the same trainer as attempt 1: `(768 -> 128) x 2 -> 1`,
+  trained on Stockfish's scores alone (supervised learning).
+- More positions: every finished batch of Tal's own games that is on the
+  laptop when training starts, scored by Stockfish 19 at depth 6 or 8. Up to
+  24 December 19:21 the games in those batches were played with the
+  hand-typed evaluation; from then on Tal plays them with the kept network
+  (files `sf6-net-seed*.bin`). Stockfish gives the scores in both. The test
+  openings stay out by the block-list, as before.
+- The same two batches as in round 1 (`sf8-seed1014`, `sf8-seed1015`) are
+  kept out of training to measure the validation loss, so the figure can be
+  put beside attempt 1's.
+- Three training runs, which differ only in this: (1) attempt 1's settings,
+  20 passes with batch 4,096; (2) 30 passes with batch 4,096; (3) 20 passes
+  with batch 8,192. The run with the lowest validation loss plays as the
+  next attempt. The other two do not play. This is chosen before any game
+  and written into `nets/README.md` with all three figures.
+
+**The matches of attempt N** (N from 2 up) are those of round 1, with the
+kept network where round 1 had the hand-typed evaluation:
+
+1. **Trial** (`net-aN-trial`): 20 games. Its score decides nothing. With a
+   crash, an illegal move, or a loss on time by the side with the new
+   network: stop and find the cause.
+2. **Test** (`net-aN-sprt`): sequential test,
+   `elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games.
+3. **Only after a PASS:**
+   - **Confirmation** (`net-aN-confirm`): 400 games against the kept
+     network. This gives the Elo figure. We say "the new network made Tal
+     stronger" only if the whole 95% interval is above zero (the more
+     cautious interval where two are printed).
+   - **Outside check** (`net-aN-vs-sf19-eloL-fast`): 200 games against
+     Stockfish 19 at the level L where the candidate's ladder stopped, with
+     that match's settings, seed and openings. The candidate's result at L
+     and this one then differ only in the network.
+
+All at 10 seconds + 0.1 per move, under the rules at the top of this file.
+Seeds as in round 1: `1000*N + 1`, `+ 2`, `+ 3`; the outside check uses the
+ladder's seed.
+
+**Keep or discard:** the rules of round 1, word for word, with "the kept
+network stays" where they say that the hand-typed evaluation stays. A new
+network that is kept becomes the kept network: later attempts play against
+it. Every attempt is listed in `nets/README.md`, and a PASS is never
+reported without the number of attempts.
+
+**What this does not change.** The search steps of the plan above name
+attempt 1's network and are played with it on both sides, whether or not a
+newer network has been kept by then. They test search techniques, not
+networks.
+
+**Honest limits**, besides those of round 1: the new positions come from
+games Tal played with its own network, but the scores are still
+Stockfish's. That is still supervised learning. It is not yet Tal improving
+from the results of its own games. And if a second network passes, we will
+not know how much of the gain comes from more positions and how much from
+who played the games: both changed together.
+
+**Order of play from the evening of 24 December 2026:** the join, the
+candidate's ladder, the matches of attempt 2 if its network is ready, step
+3, step 5, the slow match that the v0.1.0 plan still owes, step 4. This
+replaces the order given at the end of the plan above. The order is not a
+match setting.
+
 ## Matches with a neural network
 
 An engine plays with a neural network if its options contain
