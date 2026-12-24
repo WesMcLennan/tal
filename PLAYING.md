@@ -46,10 +46,15 @@ scripts/build-release.sh play-1
 That makes the file `builds/tal-play-1`. This is the engine. The name `play-1`
 is up to you, but each name works only once. For a newer Tal, take a new name.
 
-On the laptop where Tal is developed you can skip this step. Two engines are
-there already: `builds/tal-p2r1`, which played our matches with the neural
-network (section 5), and `builds/tal-v0.1.0`, the last finished version, which
-knows no networks.
+On the laptop where Tal is developed you can skip this step. Three engines are
+there already. **Take the first one:**
+
+- `builds/tal-p2r1`: the development version that played our matches with the
+  neural network (section 5).
+- `builds/tal-v0.1.0`: the last finished version. It knows no neural networks.
+- `builds/tal-v0.2-dev`: a development version from before the networks. It
+  calls itself "Tal 0.2.0-dev", just as `tal-p2r1` does, but it knows no neural
+  networks.
 
 ## 3. Add Tal to En Croissant (once)
 
@@ -63,7 +68,8 @@ knows no networks.
    `Library` is), press **Cmd + Shift + G**, paste the full path to the file,
    and press Return.
 6. The **Name** box fills in by itself with the name Tal gives, for example "Tal
-   0.2.0-dev". ("dev" means: in development, not a finished version.)
+   0.2.0-dev". ("dev" means: in development, not a finished version.) Different
+   builds can give the same name. What tells them apart is the file you picked.
 7. Click **Add**.
 
 En Croissant remembers where the file is. It does not make its own copy. If
@@ -92,14 +98,17 @@ also use a small **neural network**: a scorer whose numbers come from training.
 
 **With the network Tal is clearly stronger.** In 400 games against the same
 program without it, at 10 seconds + 0.1 per move, it scored 90.2% (+387 Elo, 95%
-interval +342 to +442). The program that played has 569,840 bytes and the
-network 197,420. `RESULTS.md` says what that does and does not show.
+interval +342 to +442). This gain comes from training, not from a change to the
+program. The program that played has 569,840 bytes and the network 197,420.
+`RESULTS.md` says what the match does and does not show.
 
 The network is the file `nets/tal-r1-a1.talnet` in the project folder. To use
 it:
 
-1. Take a Tal that is newer than version 0.1.0. Step 2 gives you one. Version
-   0.1.0 does not know neural networks and ignores the setting without a word.
+1. Take a Tal that knows neural networks: the one you built in section 2, or
+   `builds/tal-p2r1` on the laptop where Tal is developed. The two others there,
+   `builds/tal-v0.1.0` and `builds/tal-v0.2-dev`, do not know them. They ignore
+   the setting without a word and go on with the typed-in values.
 2. Find out the full path of the network file. In the Terminal, in the project
    folder, this line prints it:
 
@@ -108,20 +117,23 @@ it:
    ```
 
 3. In the app, look for the engine's setting **EvalFile** and paste the path
-   there, without quotation marks. Spaces in the path do no harm. A short path
+   there, without quotation marks. (An engine that knows no networks does not
+   offer this setting.) Spaces in the path do no harm. A short path
    such as `nets/tal-r1-a1.talnet` works only if Tal was started in the project
    folder, and a chess app usually does not do that. (We have not tried this in
    En Croissant yet, so we cannot name the buttons.)
 4. To go back to the typed-in values, leave **EvalFile** empty.
 
-If the file is missing or damaged, Tal stops with an error message. In a chess
-app that looks like a crash. It is on purpose: otherwise you might play against
-the wrong evaluation and never notice.
+If the file is missing or damaged, a Tal that knows networks stops with an error
+message. In a chess app that looks like a crash. It is on purpose: otherwise you
+might play against the wrong evaluation and never notice.
 
-To check a network file without an app, type this in the project folder:
+**Check it once without the app.** Type this in the project folder. It has to be
+the same engine file that you added to the app, so if yours is not
+`builds/tal-play-1`, change the name:
 
 ```bash
-./target/release/tal "setoption name EvalFile value nets/tal-r1-a1.talnet" "position startpos" "eval"
+builds/tal-play-1 "setoption name EvalFile value nets/tal-r1-a1.talnet" "position startpos" "eval"
 ```
 
 The last line should begin like this:
@@ -130,14 +142,14 @@ The last line should begin like this:
 static evaluation (network nets/tal-r1-a1.talnet
 ```
 
-If it says `material + piece-square tables` there, Tal is using the typed-in
-values.
+If it says `material + piece-square tables` there, this engine plays with the
+typed-in values. Then it is most likely one that knows no networks (step 1).
 
 To see how fast Tal is with the network, use `bench`, which searches twelve
-fixed positions:
+fixed positions (again with the name of your own engine file):
 
 ```bash
-./target/release/tal bench 6 --net nets/tal-r1-a1.talnet
+builds/tal-play-1 bench 6 --net nets/tal-r1-a1.talnet
 ```
 
 **Always give a small depth, such as the 6 here.** With Tal's first network it

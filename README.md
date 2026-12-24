@@ -36,24 +36,26 @@ human rating.
 | 0.1.0 | 495,088, no network | 1600 | 200 | 171 / 6 / 23 | 87.0% | +330 (95% interval +269 to +413) |
 | 0.1.0 | 495,088, no network | 1320, its lowest | 200 | 198 / 0 / 2 | 99.0% | +798 (95% interval +645 to beyond measuring) |
 
-All five matches were played on 23 and 24 December 2026 on one laptop, at 10
-seconds + 0.1 per move. Each engine had one processor thread and 32 MB of memory
+All five matches were played on 23 and 24 December 2026 on one laptop. The
+**time control** (how much thinking time each side gets) was 10 seconds for the
+game + 0.1 per move. Each engine had one processor thread and 32 MB of memory
 for its hash table (what it remembers of positions already seen). Elo is the
 usual scale for strength in chess. The Elo difference is Tal's distance from
-that setting at that speed, nothing more. The 95% interval is the error margin:
-the range the true gap probably lies in. The gap at 1320 is too large for the
-match to measure well. Stockfish lost two games on time at 1320 and one at 1600;
-these count as Tal wins. No other game was lost on time.
+that setting at that time control, nothing more. The 95% interval is the error
+margin: the range the true gap probably lies in. The gap at 1320 is too large
+for the match to measure well. Stockfish lost two games on time at 1320 and one
+at 1600; these count as Tal wins. No other game was lost on time.
 
 **This is not a rating for Tal.** The gap measured from 1600 and the gap
 measured from 2000 do not point at the same place on Stockfish's dial, so the
-dial is not a ruler at this speed. Where Tal would score 50% was not measured.
+dial is not a ruler at this time control. Where Tal would score 50% was not
+measured.
 
 **What the network changed (training).** Tal with the network also played 400
-games against the same program without it, at the same speed: 569,840 bytes on
-each side, plus the network's 197,420 on one. The network side scored 90.2% (342
-wins, 38 draws, 20 losses), an Elo difference of +387 (95% interval +342 to
-+442). Nothing else differed, so this gain comes from **training**. Two
+games against the same program without it, at the same time control: 569,840
+bytes on each side, plus the network's 197,420 on one. The network side scored
+90.2% (342 wins, 38 draws, 20 losses), an Elo difference of +387 (95% interval
++342 to +442). Nothing else differed, so this gain comes from **training**. Two
 cautions. A gap measured against oneself usually shrinks against other engines.
 And Stockfish 19 was also the network's teacher, so it is not a wholly
 independent judge.
@@ -72,8 +74,9 @@ One slow confirmation match at that level is still to be played. An earlier
 match at 1600 was disturbed by our own helper programs and does not count. The
 four that count were not played under the same conditions either: Tal searched
 about 5.1 million positions a second in the one at 1600, and 6.7 million in the
-one at 2000. [RESULTS.md](RESULTS.md) has every match, how each was played and
-what went wrong.
+one at 2000. And ten games of the 1800 match were played the evening before the
+rest, four of them on a busy laptop. [RESULTS.md](RESULTS.md) has every match,
+how each was played and what went wrong.
 
 **Size.** The bytes are in the table because strength per byte is one of this
 project's goals. To play with the network Tal needs both files, 767,260 bytes
@@ -95,8 +98,10 @@ copying a teacher's answers. An engine that gets better by playing itself would
 be something else. Tal does not do that yet.
 
 Matches decided whether the network is used, under [rules](matches/README.md)
-fixed before it was trained. It was the first attempt, and so far the only one.
-Every attempt is listed in [nets/README.md](nets/README.md), failures included.
+fixed before it was trained. It was the first attempt, and it passed. A second
+network has been trained since, on more positions. It has not played yet (as of
+the afternoon of 24 December 2026), so nobody knows whether it is better. Every
+attempt is listed in [nets/README.md](nets/README.md), failures included.
 
 ## Built with AI tools
 
@@ -122,7 +127,7 @@ used ones published by Tomasz Michniewski.
 | `scripts/` | Building, checking and running matches. |
 | `matches/` | Settings for every test match, saved before the match is played. |
 | `results/` | The games (PGN), settings and summary of every recorded match. |
-| `nets/` | The trained networks, with a list of every attempt, failures included. One so far. |
+| `nets/` | The trained networks, with a list of every attempt, failures included. |
 | `training/` | The settings and the log of every training run a network was chosen from. |
 
 [LEARNING.md](LEARNING.md) explains how every part works in plain words.

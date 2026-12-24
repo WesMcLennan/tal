@@ -155,8 +155,9 @@ agents" is not the same as "quiet".
 nothing else does. The ladder was paused ten games into the 1800 match (the referee saves its place and replays the
 unfinished pair on resume). Every match now gets a speed check from its own
 saved games before its result is written up. (Corrected on 24 December: this
-said eleven games. The saved file held eleven, but one of them had been cut off
-by the pause before and was played again, so it does not count.)
+said eleven games. The saved file held eleven, but one of them belonged to a
+pair that the pause before had cut in two. The referee played the whole pair
+again, and only the replay counts.)
 
 ## 2026-12-23 to 24, the night: the tools for the first network
 
@@ -222,8 +223,9 @@ scripts, another through the data. The scripts had holes:
   attempt used the old result, even a PASS, for the new network.
 - A finished match could be played again in a fresh copy of the project.
 - The script for the night set two switches that no other script read.
-- The program that makes training data had run next to the rehearsal for five
-  minutes, although a match needs the laptop to itself.
+- The program that makes training data had run next to the trial of the
+  rehearsal, and then for five minutes next to its test, although a match needs
+  the laptop to itself.
 - An old program could be frozen under a new name.
 
 All of this was fixed before the first network played. No rule of the
@@ -250,10 +252,11 @@ it stays.
 
 **A near miss, and the rule held.** The matches ran by themselves,
 one after the other. Tal 0.1.0 (495,088 bytes, no network) scored 75.5% against
-Stockfish 19 set to 1800, then 69.5% against 2000 (200 games each, at 10+0.1). To
-pass a level it needs more than 70%. It was one and a half points out of 200
-short. The rule was fixed before the first game so that a near miss is not argued
-away, and 2000 is where the ladder stopped.
+Stockfish 19 set to 1800, then 69.5% against 2000. Those were 200 games each at
+10+0.1, which means 10 seconds + 0.1 per move for each side. To pass a level it
+needs more than 70%. It was one and a half points out of 200 short. The rule was
+fixed before the first game so that a near miss is not argued away, and 2000 is
+where the ladder stopped.
 
 **Two search techniques passed quickly.** Null-move pruning needed 144 games and
 late-move reductions 120, of at most 4,000 each. Both are code changes. Such a
@@ -264,17 +267,17 @@ and our script agreed.
 **The surprise: how much the network brought.** Our own research had guessed +50
 to +170 Elo for a first network, and 3 chances in 4 that it passes its test at
 all. The test could have taken 4,000 games. It was over after 208, in 42
-minutes. A match of 400 games then gave +387 Elo (95% interval +342 to +442)
-against the same program with the typed-in evaluation. Against Stockfish 19 set
-to 2000 Tal scored 90.5% in 200 games, where version 0.1.0 had scored 69.5%. The
-program had 569,840 bytes and the network 197,420. So the first trained network
-made Tal stronger, and that gain comes from **training**, not from a code
-change.
+minutes. A match of 400 games, also at 10+0.1, then gave +387 Elo (95% interval
++342 to +442) against the same program with the typed-in evaluation. Against
+Stockfish 19 set to 2000, at the same time control, Tal scored 90.5% in 200
+games, where version 0.1.0 had scored 69.5%. The program had 569,840 bytes and
+the network 197,420. So the first trained network made Tal stronger, and that
+gain comes from **training**, not from a code change.
 
 Why it is so much more than the guess, nobody has measured. Two things are
-known. A match against oneself flatters. Against Stockfish the Elo difference
-went from +143 (95% interval +94 to +198) to +392 (+324 to +490), so there the
-step is roughly 250, and its own error margin was not worked out. And the
+known. A match against oneself flatters. Against Stockfish 19 set to 2000 (200
+games each, at 10+0.1) the Elo difference went from +143 (95% interval +94 to
++198) to +392 (+324 to +490). That is a step of +248 (+162 to +358). And the
 typed-in evaluation was a simple one to beat. It looks at every piece by itself.
 
 **Not explained yet.** About once a game the referee complains that Tal's move
@@ -303,3 +306,29 @@ measurement.
 
 **A new goal.** Since this morning size counts as well. Every strength figure is
 to stand next to the bytes of the program and of the network that played.
+
+## 2026-12-24, the afternoon: a second look at the documents
+
+An AI agent that had not written these documents checked them against the saved
+games, the code and the programs. It had 13 findings. None was a wrong result.
+But some sentences were wrong, and some figures came from no script of ours. The
+ones to remember:
+
+- **The game that was not cut off.** `RESULTS.md` and this journal said that the
+  first pause of 23 December had cut off a game against Stockfish at 1800. The
+  saved games show that it had ended in checkmate, and that Tal had won it. What
+  the pause cut in two was the pair. The referee played both games of the pair
+  again, and Tal won both.
+- **A figure without an error margin.** Against Stockfish 19 set to 2000 the step
+  from Tal 0.1.0 to Tal with the network was given as "roughly 250" Elo. It is
+  +248 (95% interval +162 to +358). That compares 200 games of the one (495,088
+  bytes) with 200 games of the other (569,840 bytes and a network of 197,420),
+  all at 10+0.1. The new script `scripts/compare-matches.py` puts matches side
+  by side and works this out.
+- **Two programs with one name.** `builds/` holds three frozen programs, and
+  `PLAYING.md` named only two. The third, `tal-v0.2-dev`, calls itself "Tal
+  0.2.0-dev", just like the one that plays with the network. But it knows no
+  networks, and it says nothing when it is given one.
+- **A test that our checks never ran.** `scripts/report-match.py` can test
+  itself, but `scripts/check.sh` did not ask it to. Now it does, and it checks
+  the +248 and its margin against the saved games as well.

@@ -313,9 +313,10 @@ Two checks guard the test itself:
   is exactly the same as version 0.1.0's. This is evidence that the new code
   changes nothing until it is switched on.
 - **Step 0.** The development build with all switches off plays v0.1.0 for 400
-  games. They should be level, within the error margin. If not, stop and check
-  the setup before going on. They were level: 137 wins, 131 draws and 132 losses
-  (50.6%, +4 Elo, error margin -24 to +32).
+  games, at 8 seconds + 0.08 per move. They should be level, within the error
+  margin. If not, stop and check the setup before going on. They were level: 137
+  wins, 131 draws and 132 losses (50.6%, +4 Elo, error margin -24 to +32). The
+  two programs have 513,824 and 495,088 bytes. Neither has a network.
 
 ### What came out so far
 
@@ -327,10 +328,16 @@ the typed-in values of section 5 on both sides. They could have gone on for
 convinced tends to stop on a lucky run, so its Elo figure would flatter. The
 size is measured later, in matches of a fixed length.
 
-Neither has played together with the neural network of section 11. That is the
-next match. It is needed because the network's scores are on another scale than
-the typed-in ones, and some of these techniques compare scores with fixed
-limits.
+Neither has played together with the neural network of section 11 yet. That is
+the next match. It is needed because both passed with the typed-in values only,
+and the network judges positions differently. What is safe to skip with one
+evaluation need not be safe with the other.
+
+If they pass with it too, the other three are tested, with the network from the
+start. Two of these, reverse futility pruning and aspiration windows, compare
+scores with fixed limits: one pawn per ply left, and a quarter of a pawn. Those
+limits were chosen for the typed-in scores, and the network's scores are on
+another scale.
 
 ## 11. The neural network (`nnue.rs`, `net_eval.rs`)
 
@@ -489,9 +496,10 @@ is honest.
 The validation loss is also used to choose between settings, and between several
 trained networks. That is fair, because it happens before any match game. Three
 networks were trained in the first round, one with batches of 4,096 positions
-and two with batches of 16,384. Their validation losses were 0.00583, 0.00633
-and 0.00659. The typed-in values had 0.01516 on the same positions. The network
-with the lowest loss was chosen. The other two have never played.
+and two with batches of 16,384. The third one also had fewer positions to train
+on, 4,462,665 instead of 6,921,668. Their validation losses were 0.00583,
+0.00633 and 0.00659. The typed-in values had 0.01516 on the same positions. The
+network with the lowest loss was chosen. The other two have never played.
 
 **Into the engine.** During training the weights are decimals. The engine
 calculates with whole numbers, which is faster and gives the same score on every
@@ -539,10 +547,11 @@ What this does not show:
 
 - **It is no rating.** The 2000 is a number on Stockfish's dial (section 9).
 - **The +387 flatters.** It was measured against Tal itself, and two versions of
-  one engine share blind spots. Against Stockfish set to 2000, in 200 games
-  each, the Elo difference was +143 without the network (error margin +94 to
-  +198) and +392 with it (+324 to +490). So there the step is roughly 250.
-  Nobody has worked out the error margin of that step.
+  one engine share blind spots. Against Stockfish set to 2000, in 200 games each
+  at the same 10 seconds + 0.1 per move, the Elo difference was +143 without the
+  network (error margin +94 to +198) and +392 with it (+324 to +490). So there
+  the step is +248, with an error margin of +162 to +358. That margin is wider
+  than the other two, because the luck of both matches is in it.
 - **The outside judge is not independent.** Stockfish 19 was also the network's
   teacher.
 - **It is one network from one training run.** Another one could do better or
@@ -551,8 +560,9 @@ What this does not show:
 Every network that plays a match is listed in `nets/README.md`, failures
 included. That matters, because a useless network would still pass about 1 time
 in 20, by luck. Whoever tries twenty of them can expect to see one pass. So a
-success is always reported together with the number of tries. This network was
-the first try, and so far the only one.
+success is always reported together with the number of tries. This network passed
+on the first try. A second one has been trained since, on more positions. It has
+not played yet (as of the afternoon of 24 December 2026).
 
 ## 15. The grandmaster exam (`crates/tal-exam`)
 
