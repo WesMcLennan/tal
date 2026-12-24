@@ -30,6 +30,8 @@
 //! in the chess (an illegal move) the reader already stands at the next game,
 //! so a caller with a million games may count the bad one and carry on.
 //! After a mistake in the text itself it does not know where it is any more.
+//! A caller that wants to lose only the damaged game has to cut the file into
+//! games itself, and give each piece a reader of its own (`PgnReader::for_a_piece`).
 //!
 //! The file is read piece by piece, so its size does not matter.
 
@@ -219,7 +221,14 @@ pub struct PgnReader<R: BufRead> {
 
 impl<R: BufRead> PgnReader<R> {
     pub fn new(input: R) -> PgnReader<R> {
-        PgnReader { input, line: 1, at_line_start: true, games: 0 }
+        PgnReader::for_a_piece(input, 0, 1)
+    }
+
+    /// A reader for a piece of a file. `games_before` says how many games come
+    /// before the piece and `line` on which line of the file it starts, so that
+    /// error messages name the right place.
+    pub fn for_a_piece(input: R, games_before: u64, line: u64) -> PgnReader<R> {
+        PgnReader { input, line, at_line_start: true, games: games_before }
     }
 
     /// The next game of the file, or `None` after the last one.
@@ -258,7 +267,7 @@ impl<R: BufRead> PgnReader<R> {
         let mut number: Option<(u32, u32)> = None;
         loop {
             let Some(byte) = self.peek()? else {
-                return Err("the file ends before the game has a result; it may be cut short".to_string());
+                return Err("the text ends before the game has a result; it may be cut short".to_string());
             };
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => self.step(byte),
@@ -621,6 +630,16 @@ mod tests {
             [(1, 1, 1, Outcome::WhiteWins), (2, 5, 0, Outcome::Draw), (3, 10, 2, Outcome::Unknown)]
         );
         assert!(PgnReader::new(&b" \n\n"[..]).next_game().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_reader_for_a_piece_knows_which_piece_it_is() {
+        // Line 901 of some file, after 40 games.
+        let mut reader = PgnReader::for_a_piece(&b"\n1. e4 1-0\n\n1. d4 ) 1-0"[..], 40, 901);
+        let good = reader.next_game().unwrap().unwrap();
+        assert_eq!((good.number, good.line), (41, 902));
+        let problem = reader.next_game().unwrap_err();
+        assert_eq!(problem, "game 42 (starts on line 904): line 904: unexpected character ')'");
     }
 
     #[test]

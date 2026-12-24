@@ -6,8 +6,8 @@
 //! lost because of a line about how far it is. Worse, a job that had finished,
 //! with its file in place, would look like a failure.
 //!
-//! So everything that `tal-data`, `tal-gen` and `tal-train` say goes through
-//! this file. If a message cannot be delivered, the message is given up and
+//! So everything that `tal-data`, `tal-gen`, `tal-train` and `tal-exam` say goes
+//! through this file. If a message cannot be delivered, the message is given up and
 //! not the job. This hides no failure: the exit code still says whether the
 //! job went well. (Only `tal-data`, whose reports are results, prints them in
 //! a way of its own: it fails if a report cannot be saved.)
@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn nothing_in_the_tools_prints_in_a_way_that_can_crash() {
-        for tool in ["tal-data", "tal-gen", "tal-train"] {
+        for tool in ["tal-data", "tal-gen", "tal-train", "tal-exam"] {
             let mut files = 0;
             let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(tool).join("src");
             for entry in fs::read_dir(folder).unwrap() {

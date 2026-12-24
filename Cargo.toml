@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tal-core", "crates/tal", "crates/tal-data", "crates/tal-train", "crates/tal-gen"]
+members = ["crates/tal-core", "crates/tal", "crates/tal-data", "crates/tal-train", "crates/tal-gen", "crates/tal-exam"]
 
 [workspace.package]
 version = "0.2.0-dev"

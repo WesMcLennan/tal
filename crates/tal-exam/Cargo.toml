@@ -1,0 +1,16 @@
+[package]
+name = "tal-exam"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "../build-commit.rs"
+description = "Compares the moves of the Tal chess engine with those of grandmasters. A tool, not part of the engine."
+
+# The standard library and Tal's own crates only. No outside libraries.
+[dependencies]
+tal-core = { path = "../tal-core" }
+tal-data = { path = "../tal-data" }
+# For two things it already does well: letting Tal search without a clock, and
+# talking to another engine. No training data is made here.
+tal-gen = { path = "../tal-gen" }

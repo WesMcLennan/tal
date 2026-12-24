@@ -22,6 +22,7 @@ pub struct EvalChoice {
     /// Never used for scoring. Every game gets a fresh copy of it.
     original: AnyEval,
     description: String,
+    network_checksum: Option<u64>,
 }
 
 impl EvalChoice {
@@ -32,14 +33,15 @@ impl EvalChoice {
         let Some(file) = net_file else {
             let eval = PstEval::new();
             let description = format!("hand-typed ({})", eval.name());
-            return Ok(EvalChoice { original: AnyEval::Pst(eval), description });
+            return Ok(EvalChoice { original: AnyEval::Pst(eval), description, network_checksum: None });
         };
         let unusable = |problem| format!("cannot use the network {}: {problem}", file.display());
         let bytes = fs::read(file).map_err(|e| format!("cannot read the network {}: {e}", file.display()))?;
         let net = Network::from_bytes(&bytes).map_err(unusable)?;
-        let description = format!("network {}, checksum {:016x}", file.display(), net.file_checksum());
+        let checksum = net.file_checksum();
+        let description = format!("network {}, checksum {checksum:016x}", file.display());
         let eval = NetEval::new(net).map_err(unusable)?;
-        Ok(EvalChoice { original: AnyEval::Net(Box::new(eval)), description })
+        Ok(EvalChoice { original: AnyEval::Net(Box::new(eval)), description, network_checksum: Some(checksum) })
     }
 
     /// An evaluator that remembers nothing. Every game gets its own.
@@ -50,6 +52,12 @@ impl EvalChoice {
     /// One line for the manifest that says exactly which evaluation was used.
     pub fn description(&self) -> &str {
         &self.description
+    }
+
+    /// The checksum of the network's file, which tells it apart from every
+    /// other network. `None` for the hand-typed evaluation.
+    pub fn network_checksum(&self) -> Option<u64> {
+        self.network_checksum
     }
 }
 
@@ -88,6 +96,7 @@ mod tests {
         // Black's own pawn on e7 is the mirror image of White's on e2.
         assert_eq!(eval.evaluate(&pos("4k3/4p3/8/8/8/8/8/4K3 b - - 0 1")), 400);
         assert!(choice.description().contains(&file.display().to_string()));
+        assert_eq!(choice.network_checksum(), Some(pawn_network().file_checksum()));
     }
 
     #[test]
@@ -98,6 +107,7 @@ mod tests {
             assert_eq!(eval.evaluate(&pos(fen)), PstEval::new().evaluate(&pos(fen)));
         }
         assert_eq!(choice.description(), "hand-typed (material + piece-square tables)");
+        assert_eq!(choice.network_checksum(), None);
     }
 
     #[test]
