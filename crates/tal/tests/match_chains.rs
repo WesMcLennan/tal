@@ -119,3 +119,45 @@ fn the_ladder_is_played_in_order_and_its_log_stays_short() {
     assert_eq!(matches_played(&project), ["ladder-sf1320-fast", "slow-sf1320"]);
     assert!(run.out.contains("Score is not above 0.70, so the ladder stops at 1320."), "{}", run.out);
 }
+
+#[test]
+fn a_network_is_tested_only_with_a_build_that_searches_like_v0_1_0() {
+    // Without a network, the build must be the engine that was measured before.
+    // `bench` visits a fixed number of positions, and any change to the search
+    // changes that number.
+    for (bench, complaint) in [
+        ("echo 'total 236965678 nodes'", "It gave 'total 236965678 nodes'."),
+        // The right digits are in these, but it is not the right number.
+        ("echo 'total 2369656770 nodes'", "It gave 'total 2369656770 nodes'."),
+        ("echo 'total 236965677 nodes in depth 7'", "It gave 'total 236965677 nodes in depth 7'."),
+        ("echo 'subtotal 236965677 nodes'", "It gave ''."),
+        ("true", "It gave ''."),
+        // The right number, but then it breaks.
+        ("echo 'total 236965677 nodes'; echo 'out of memory' >&2; exit 1", "bench failed. It said: total 236965677 nodes\nout of memory\n"),
+    ] {
+        let project = ready_for_an_experiment(bench);
+        let run = project.run("run-net-experiment.sh", &EXPERIMENT, "");
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{bench}: {}", run.out);
+        assert!(run.out.contains("Refusing to run: ") && run.out.contains(complaint), "{bench}: {}", run.out);
+        assert!(!project.exists("matches/net-a1-trial.conf"), "{bench}: it wrote settings all the same");
+        assert_eq!(matches_played(&project), [""; 0], "{bench}");
+    }
+
+    // The right build gets as far as the first match.
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3");
+    assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
+    assert_eq!(matches_played(&project), ["net-a1-trial"]);
+}
+
+#[test]
+fn the_build_is_not_checked_while_a_match_is_being_played() {
+    // `bench` keeps the processor busy for half a minute, which would spoil the
+    // other match.
+    let project = ready_for_an_experiment("touch tools/bench-was-run");
+    project.write_program("tools/bin/pgrep", b"#!/bin/bash\nexit 0\n");
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    assert!(run.out.contains("another match (fastchess) is already running"), "{}", run.out);
+    assert!(!project.exists("tools/bench-was-run"));
+}

@@ -52,6 +52,17 @@ if ! git diff --quiet HEAD -- nets/README.md || ! grep -q "$NET_SHA" nets/README
     stop "Refusing to run: nets/README.md (committed) must list this network's sha256 $NET_SHA first."
 fi
 
+# The program must search exactly like v0.1.0 when no network is loaded (the plan
+# says so). How many positions `bench` visits is the fingerprint of the search.
+# This takes about half a minute, so not while a match is being played.
+if pgrep -x fastchess >/dev/null; then
+    stop "Refusing to run: another match (fastchess) is already running."
+fi
+bench="$("$BUILD" bench 2>&1)" || stop "Refusing to run: $BUILD bench failed. It said: $(tail -3 <<<"$bench")"
+if ! grep -qx "total 236965677 nodes" <<<"$bench"; then
+    stop "Refusing to run: without a network, $BUILD bench must give 'total 236965677 nodes', the number of v0.1.0. It gave '$(grep '^total ' <<<"$bench")'."
+fi
+
 # One network, one attempt. A network that has already played under another
 # attempt number may not be tested again.
 for other in results/net-a*/versions.txt; do
