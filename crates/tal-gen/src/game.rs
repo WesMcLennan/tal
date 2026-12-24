@@ -6,7 +6,7 @@
 use tal_core::game::{Game, GameStatus};
 use tal_core::position::Position;
 use tal_core::search::Score;
-use tal_core::types::Color;
+use tal_core::types::{Color, Move};
 use tal_data::blocklist::BlockList;
 use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_WIN};
 
@@ -86,11 +86,16 @@ pub enum DropReason {
     LabelMateScore,
     /// The label engine's score is beyond `SCORE_LIMIT`.
     LabelScoreBeyondLimit,
+    /// The label engine's best move takes a piece or promotes a pawn. Tal
+    /// preferred a quiet move here, or the position would not have come this
+    /// far. But the score that would be stored is the label engine's, and it
+    /// belongs to the position after the exchange.
+    LabelCaptureOrPromotion,
 }
 
 impl DropReason {
     /// In the order the rules are checked.
-    pub const ALL: [DropReason; 8] = [
+    pub const ALL: [DropReason; 9] = [
         DropReason::InCheck,
         DropReason::CaptureOrPromotion,
         DropReason::SearchTooShort,
@@ -99,6 +104,7 @@ impl DropReason {
         DropReason::BlockList,
         DropReason::LabelMateScore,
         DropReason::LabelScoreBeyondLimit,
+        DropReason::LabelCaptureOrPromotion,
     ];
 
     /// The name used in the manifest.
@@ -112,6 +118,7 @@ impl DropReason {
             DropReason::BlockList => "blocklist",
             DropReason::LabelMateScore => "label_mate_score",
             DropReason::LabelScoreBeyondLimit => "label_score_beyond_limit",
+            DropReason::LabelCaptureOrPromotion => "label_capture_or_promotion",
         }
     }
 }
@@ -196,7 +203,7 @@ fn judge(pos: &Position, thought: &Thought, blocklist: &BlockList) -> Result<Ver
     if pos.in_check() {
         return drop(DropReason::InCheck);
     }
-    if thought.mv.is_capture() || thought.mv.is_promotion() {
+    if changes_material(thought.mv) {
         return drop(DropReason::CaptureOrPromotion);
     }
     if thought.depth == 0 {
@@ -214,6 +221,11 @@ fn judge(pos: &Position, thought: &Thought, blocklist: &BlockList) -> Result<Ver
     // A stored depth of 255 means "255 or more".
     let depth = thought.depth.min(255) as u8;
     Ok(Verdict::Save(Candidate { pos: *pos, score, depth }))
+}
+
+/// True if a move takes a piece or promotes a pawn.
+pub fn changes_material(mv: Move) -> bool {
+    mv.is_capture() || mv.is_promotion()
 }
 
 /// True if a score is not too one-sided to save. Exactly the limit is fine.
@@ -245,7 +257,7 @@ pub fn to_record(candidate: &Candidate, winner: Option<Color>, source: u8) -> Re
 mod tests {
     use super::*;
     use tal_core::movegen::{legal_moves, parse_uci_move};
-    use tal_core::types::{Move, PieceType};
+    use tal_core::types::PieceType;
     use tal_data::blocklist::position_key;
     use tal_data::record::SOURCE_TAL_SELFPLAY;
 

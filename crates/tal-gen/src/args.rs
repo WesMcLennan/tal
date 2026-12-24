@@ -246,11 +246,13 @@ SCORES FROM ANOTHER ENGINE (called a label engine)
                         saved position again, and store its score and depth
                         instead of Tal's. It does not choose any moves.
                         Positions it scores as a forced checkmate or beyond
-                        {SCORE_LIMIT} centipawns are dropped. One copy is started per
-                        thread. It is spoken to in UCI, told to use one thread
-                        and {LABEL_HASH_MB} MB of memory, and to forget everything before
-                        each game. Its name and version go into the manifest,
-                        because another version gives other scores.
+                        {SCORE_LIMIT} centipawns are dropped, and so are those where
+                        its own best move is a capture or a promotion.
+                        One copy is started per thread. It is spoken to in
+                        UCI, told to use one thread and {LABEL_HASH_MB} MB of memory, and
+                        to forget everything before each game. Its name and
+                        version go into the manifest, because another version
+                        gives other scores.
   --label-depth <number>
                         How many half-moves ahead it searches each position.
                         Must be given with --label-engine.

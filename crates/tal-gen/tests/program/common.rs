@@ -87,11 +87,11 @@ pub fn fake_engine() -> PathBuf {
     let program = programs.join("examples").join(format!("fake_engine{EXE_SUFFIX}"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/fake_engine.rs");
     let changed = |file: &Path| fs::metadata(file).and_then(|about| about.modified()).ok();
-    // Cargo builds it for "cargo test", but not when only one kind of test is
-    // asked for ("cargo test --test program").
+    // Cargo builds it for "cargo test", but not when only some of the tests
+    // are asked for, by "--test" or by name. A name after "--" is fine.
     assert!(
         changed(&program) >= changed(&source),
-        "{} is missing or out of date. Run 'cargo test -p tal-gen' without --test",
+        "{} is missing or out of date. Run 'cargo test -p tal-gen', or 'cargo test -p tal-gen -- <part of a name>'",
         program.display()
     );
     program

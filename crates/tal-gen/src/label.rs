@@ -23,6 +23,13 @@
 //! No other option is ever set. In particular none of those that make an
 //! engine play worse on purpose: a teacher should do its best.
 //!
+//! # Which answers are used
+//!
+//! The rules for Tal's own scores (`game.rs`) are there because of what a
+//! score means, so they hold for the label engine's too. A position is dropped
+//! if the engine sees a forced checkmate, if its score is beyond the limit, or
+//! if its best move takes a piece or promotes a pawn.
+//!
 //! # The same scores every time
 //!
 //! An engine remembers what it has searched, so its score for a position
@@ -48,9 +55,10 @@ use std::time::Duration;
 use tal_core::movegen::parse_uci_move;
 use tal_core::position::Position;
 use tal_core::search::Score;
+use tal_core::types::Move;
 
 use crate::args::LabelSettings;
-use crate::game::{within_score_limit, Candidate, DropReason};
+use crate::game::{changes_material, within_score_limit, Candidate, DropReason};
 
 /// The label engine always uses one thread, because with more than one its
 /// answers change from run to run.
@@ -129,17 +137,12 @@ impl LabelEngine {
         self.wait_until_ready()?;
         let mut kept = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let score = self
-                .score(&candidate.pos)
+            let (score, best_move) = self
+                .ask_about(&candidate.pos)
                 .map_err(|problem| format!("{problem} (asked about {})", candidate.pos.to_fen()))?;
-            match score {
-                Score::Mate(_) => dropped.push(DropReason::LabelMateScore),
-                Score::Centipawns(cp) if !within_score_limit(cp) => {
-                    dropped.push(DropReason::LabelScoreBeyondLimit)
-                }
-                Score::Centipawns(cp) => {
-                    kept.push(Candidate { pos: candidate.pos, score: cp, depth: self.depth })
-                }
+            match usable_score(score, best_move) {
+                Ok(score) => kept.push(Candidate { pos: candidate.pos, score, depth: self.depth }),
+                Err(reason) => dropped.push(reason),
             }
         }
         Ok(kept)
@@ -191,10 +194,11 @@ impl LabelEngine {
         }
     }
 
-    /// The engine's score for one position, from the point of view of the
-    /// side to move. That is how UCI scores are always given, and also how
-    /// training records store them, so nothing is turned round.
-    fn score(&mut self, pos: &Position) -> Result<Score, String> {
+    /// The engine's score for one position and its best move there. The score
+    /// is from the point of view of the side to move. That is how UCI scores
+    /// are always given, and also how training records store them, so nothing
+    /// is turned round.
+    fn ask_about(&mut self, pos: &Position) -> Result<(Score, Move), String> {
         self.say(&format!("position fen {}", pos.to_fen()))?;
         self.say(&format!("go depth {}", self.depth))?;
         let mut last_score = None;
@@ -210,16 +214,16 @@ impl LabelEngine {
                 last_score = Some(found);
             }
         };
-        if parse_uci_move(pos, &best_move).is_none() {
+        let Some(mv) = parse_uci_move(pos, &best_move) else {
             return Err(self.problem(&format!(
                 "its best move '{best_move}' is not legal, so it is not looking at the position it was given"
             )));
-        }
+        };
         match last_score {
             // A mate score may come early: some engines stop once they have
             // found one. The position is dropped anyway.
-            Some((_, Score::Mate(moves))) => Ok(Score::Mate(moves)),
-            Some((depth, score)) if depth == u32::from(self.depth) => Ok(score),
+            Some((_, Score::Mate(moves))) => Ok((Score::Mate(moves), mv)),
+            Some((depth, score)) if depth == u32::from(self.depth) => Ok((score, mv)),
             Some((depth, _)) => {
                 Err(self.problem(&format!("its last score was for depth {depth}, not depth {}", self.depth)))
             }
@@ -310,6 +314,22 @@ impl Drop for LabelEngine {
     }
 }
 
+/// The label engine's score in centipawns, if the position may be saved with
+/// it. Otherwise the reason why not. The rules are checked in the order of
+/// `DropReason::ALL`, and only the first one broken is counted.
+fn usable_score(score: Score, best_move: Move) -> Result<i32, DropReason> {
+    let Score::Centipawns(cp) = score else {
+        return Err(DropReason::LabelMateScore);
+    };
+    if !within_score_limit(cp) {
+        return Err(DropReason::LabelScoreBeyondLimit);
+    }
+    if changes_material(best_move) {
+        return Err(DropReason::LabelCaptureOrPromotion);
+    }
+    Ok(cp)
+}
+
 /// Reads the engine's answers on a thread of their own and passes them on.
 ///
 /// Reading a line means waiting until there is one, however long that takes.
@@ -385,7 +405,31 @@ mod tests {
     use super::*;
 
     // The conversation with a running engine is tested in
-    // tests/program/label_engine.rs. Here: reading a single line.
+    // tests/program/label_engine.rs. Here: reading a single line, and
+    // deciding what to do with the answer.
+
+    #[test]
+    fn an_answer_is_used_only_if_all_three_rules_allow_it() {
+        // White can castle, capture a rook, capture en passant, or promote on
+        // b8 (with or without a capture).
+        let fen = "r3k2r/1P4pp/8/3pP3/8/8/6PP/R3K2R w KQkq d6 0 9";
+        let pos = Position::from_fen(fen).unwrap();
+        let answer = |score, mv| usable_score(score, parse_uci_move(&pos, mv).expect("a legal move"));
+        let cp = Score::Centipawns;
+        for quiet in ["h2h3", "a1d1", "e1g1", "e1c1"] {
+            assert_eq!(answer(cp(-31), quiet), Ok(-31), "{quiet}");
+        }
+        for loud in ["a1a8", "e5d6", "b7b8q", "b7b8n", "b7a8q"] {
+            assert_eq!(answer(cp(-31), loud), Err(DropReason::LabelCaptureOrPromotion), "{loud}");
+        }
+        for (score, usable) in [(2_000, true), (-2_000, true), (2_001, false), (-2_001, false)] {
+            assert_eq!(answer(cp(score), "h2h3").is_ok(), usable, "{score}");
+        }
+        // Only the first rule broken counts.
+        assert_eq!(answer(Score::Mate(-3), "h2h3"), Err(DropReason::LabelMateScore));
+        assert_eq!(answer(Score::Mate(3), "a1a8"), Err(DropReason::LabelMateScore));
+        assert_eq!(answer(cp(2_001), "a1a8"), Err(DropReason::LabelScoreBeyondLimit));
+    }
 
     #[test]
     fn scores_are_read_from_real_stockfish_lines() {

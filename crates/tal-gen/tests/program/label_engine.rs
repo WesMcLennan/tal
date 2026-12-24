@@ -9,6 +9,8 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use tal_core::eval::PstEval;
+use tal_core::movegen::legal_moves;
+use tal_core::position::Position;
 use tal_data::record::Record;
 
 use crate::common::{fail, fake_engine, succeed, Folder};
@@ -72,6 +74,7 @@ fn its_score_and_depth_replace_tals() {
     assert_eq!(manifest["label_depth"], "6");
     assert_eq!(manifest["dropped_label_mate_score"], "0");
     assert_eq!(manifest["dropped_label_score_beyond_limit"], "0");
+    assert_eq!(manifest["dropped_label_capture_or_promotion"], "0");
     assert!(folder.manifest("own.bin")["label_engine"].starts_with("none"));
 }
 
@@ -103,6 +106,30 @@ fn positions_it_scores_as_mate_or_out_of_range_are_dropped() {
     let manifest = folder.manifest("a.bin");
     assert_eq!(manifest["dropped_label_mate_score"], mates.to_string());
     assert_eq!(manifest["dropped_label_score_beyond_limit"], beyond.to_string());
+}
+
+#[test]
+fn positions_in_which_it_would_capture_or_promote_are_dropped() {
+    // This engine takes something or promotes whenever it can. Tal preferred
+    // a quiet move in all of these positions, or they would not be here.
+    let folder = Folder::new("grabs");
+    succeed(labelled_run(&folder, "a.bin", "grabs"));
+
+    let mut expected = Vec::new();
+    let mut dropped = 0;
+    for game in retell(PstEval::new, SEED, GAMES, NODES) {
+        for (record, fen) in game.records.iter().zip(&game.fens) {
+            let moves = legal_moves(&Position::from_fen(fen).unwrap());
+            if moves.iter().any(|mv| mv.is_capture() || mv.is_promotion()) {
+                dropped += 1;
+            } else {
+                expected.push(relabelled(record));
+            }
+        }
+    }
+    assert!(dropped > 20 && expected.len() > 20, "{dropped} dropped, {} saved", expected.len());
+    assert_eq!(folder.records("a.bin"), expected);
+    assert_eq!(folder.manifest("a.bin")["dropped_label_capture_or_promotion"], dropped.to_string());
 }
 
 #[test]

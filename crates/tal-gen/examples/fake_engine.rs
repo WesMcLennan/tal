@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use tal_core::movegen::legal_moves;
 use tal_core::position::Position;
-use tal_core::types::Color;
+use tal_core::types::{Color, Move};
 
 fn main() {
     let behaviour = std::env::var("FAKE_ENGINE").expect("FAKE_ENGINE must say how to behave");
@@ -126,11 +126,21 @@ fn score_for(behaviour: &str, pos: &Position, asked: i32) -> String {
     format!("cp {centipawns}")
 }
 
+/// The move it recommends: the first quiet one. The one that "grabs" takes a
+/// piece or promotes a pawn instead, whenever that is possible.
+fn choose(behaviour: &str, pos: &Position) -> Move {
+    let moves = legal_moves(pos);
+    let is_quiet = |mv: &Move| !mv.is_capture() && !mv.is_promotion();
+    let wants_quiet = behaviour != "grabs";
+    let choice = moves.iter().find(|mv| is_quiet(mv) == wants_quiet);
+    choice.unwrap_or(moves.get(0))
+}
+
 /// The answer to "go depth". Like a real engine it says a lot more than the
 /// one line that matters. The wrong scores are 7777, so that they are easy to
 /// spot. Those who misbehave do so at the third position.
 fn answer(behaviour: &str, pos: &Position, depth: u32, asked: i32) {
-    let mv = legal_moves(pos).get(0);
+    let mv = choose(behaviour, pos);
     let score = score_for(behaviour, pos, asked);
     let trouble = if asked == 3 { behaviour } else { "none" };
 
