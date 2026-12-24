@@ -137,6 +137,7 @@ impl Project {
             "run-ladder.sh",
             "run-match.sh",
             "run-net-experiment.sh",
+            "run-net-round2.sh",
             "run-overnight.sh",
             "run-v02-net.sh",
             "run-v02-steps.sh",

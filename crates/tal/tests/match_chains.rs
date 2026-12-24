@@ -1,6 +1,6 @@
 //! Tests for the scripts that play several matches in a row: `run-ladder.sh`,
 //! `run-overnight.sh`, `run-v02-steps.sh`, `run-net-experiment.sh`,
-//! `run-v02-net.sh` and `run-evening-queue.sh`.
+//! `run-v02-net.sh`, `run-net-round2.sh` and `run-evening-queue.sh`.
 //!
 //! They run for hours with nobody watching. What they print is saved in a log,
 //! and that is all anybody will know about the night. So when one of them stops,
@@ -1664,6 +1664,686 @@ fn settings_that_cannot_be_saved_in_git_are_not_played() {
     assert_eq!(project.read("tools/naps.txt"), "5\n".repeat(5));
     assert_eq!(matches_played(&project), [JOIN]);
     assert_eq!(shell(&project, "git status --short matches"), "");
+}
+
+// ---- Round 2, a new network against the kept one: `run-net-round2.sh`.
+//
+// What these tests expect is written down from the plan (matches/README.md, "The
+// plan for Phase 2, round 2"), not from the script. Where the plan says "as in
+// round 1", it is taken from the settings files that round 1 was played with.
+
+/// The network of attempt 2, where `train-round2.sh` writes it.
+const NEW_NETWORK: &str = "nets/tal-r2-a2.talnet";
+
+/// A row in the list of networks: attempt, file, fingerprint, validation loss.
+type Row<'a> = (u32, &'a str, &'a str, &'a str);
+const KEPT_ROW: Row = (1, PLANNED_NETWORK, PLANNED_NETWORK_SHA256, "0.00584 / 0.01516");
+/// The loss of a new network has to be lower than that of attempt 1. This is.
+const NEW_ROW: Row = (2, NEW_NETWORK, MATERIAL_SHA256, "0.00550 / 0.01500");
+
+/// Writes and commits the list of networks, with the columns of the real one.
+fn list_networks(project: &Project, rows: &[Row]) {
+    let real = fs::read_to_string(in_real_project("nets/README.md")).unwrap();
+    let title = real.lines().find(|line| line.starts_with("| Attempt |")).unwrap();
+    let mut text = format!("{title}\n|---|---|---|---|---|---|---|---|\n");
+    for (number, file, sha256, loss) in rows {
+        text += &format!("| {number} | {file} | {sha256} | 6,921,668 positions | learning rate 0.001, seed 1 | {loss} | not played yet | |\n");
+    }
+    project.write("nets/README.md", text.as_bytes());
+    project.commit("nets");
+}
+
+/// Adds the network of attempt 2 and its row in the list, both in git.
+fn add_the_new_network(project: &Project) {
+    project.write(NEW_NETWORK, &material_network().to_bytes());
+    list_networks(project, &[KEPT_ROW, NEW_ROW]);
+}
+
+/// The outside check of attempt 2 at this level.
+fn outside_match(level: u32) -> String {
+    format!("net-a2-vs-sf19-elo{level}-fast")
+}
+
+/// Makes up the matches of attempt 2: it passes, and plays its outside check at
+/// this level.
+fn make_up_attempt_2(project: &Project, level: u32) {
+    make_up(project, "net-a2-trial", "WDL", 20, 0, None);
+    make_up_test(project, "net-a2-sprt", End::Pass);
+    make_up(project, "net-a2-confirm", "WWDL", 400, 0, None);
+    make_up_score(project, &outside_match(level), 110, 0);
+}
+
+/// A project in which the join ended in this way and attempt 2 can play. Its
+/// matches are made up, with an outside check at 2200.
+fn ready_for_attempt_2(join: End) -> Project {
+    let project = after_the_join(join);
+    add_the_new_network(&project);
+    make_up_attempt_2(&project, 2200);
+    project
+}
+
+/// The settings of a match of attempt 2 against the kept network by the plan:
+/// those of the same match of round 1, but for the names, the seed, the kept
+/// network on the other side, and the switches of the candidate on both sides.
+fn attempt_2_settings(kind: &str, seed: &str, on: &[&str]) -> BTreeMap<String, String> {
+    let round_1 = fs::read_to_string(in_real_project(&format!("matches/net-a1-{kind}.conf"))).unwrap();
+    with(
+        settings_in(&round_1),
+        &[
+            ("MATCH_ID", &format!("net-a2-{kind}")),
+            ("ENGINE1_NAME", "Tal-net-a2"),
+            ("ENGINE1_OPTIONS", &options_with(NEW_NETWORK, on)),
+            ("ENGINE2_NAME", "Tal-net-a1"),
+            ("ENGINE2_OPTIONS", &options_with(PLANNED_NETWORK, on)),
+            ("SEED", seed),
+        ],
+    )
+}
+
+/// The settings of its outside check by the plan: those of the candidate's ladder
+/// at this level, but for the name and the network.
+fn outside_settings(level: u32, on: &[&str]) -> BTreeMap<String, String> {
+    with(
+        ladder_settings(level, on),
+        &[("MATCH_ID", &outside_match(level)), ("ENGINE1_NAME", "Tal-net-a2"), ("ENGINE1_OPTIONS", &options_with(NEW_NETWORK, on))],
+    )
+}
+
+/// Runs `run-net-round2.sh`. It has to end with this code. Returns the log.
+fn play_attempt(project: &Project, args: &[&str], code: i32) -> String {
+    let run = project.run("run-net-round2.sh", args, AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(code), ""), "{args:?}: {}", run.out);
+    run.out
+}
+
+/// The same, and checks that no game is played, that neither settings nor a
+/// verdict are written, and that the log says why.
+fn expect_no_attempt(project: &Project, args: &[&str], code: i32, complaint: &str) {
+    let state = || (matches_played(project), files_in(project, "matches"), files_in(project, "results"));
+    let before = state();
+    let log = play_attempt(project, args, code);
+    assert!(log.contains(complaint), "{args:?}, {complaint}: {log}");
+    assert!(state() == before, "{args:?}, {complaint}: it played or wrote something all the same. {log}");
+}
+
+fn verdict_of_attempt_2(project: &Project) -> String {
+    project.read("results/net-a2-verdict.txt")
+}
+
+#[test]
+fn a_new_network_plays_the_kept_one_as_the_plan_says() {
+    let project = ready_for_attempt_2(End::Pass);
+    make_up_level(&project, 2200, 180, 0);
+    make_up_level(&project, 2400, 100, 0);
+    play_parts(&project, &["ladder"]);
+    make_up_attempt_2(&project, 2400);
+    // The side with the kept network loses on time. That is a loss like any other,
+    // and is written down.
+    lose_by(&project, "net-a2-trial", 2, "time forfeit", 1);
+    lose_by(&project, "net-a2-sprt", 2, "time forfeit", 2);
+    let log = play_attempt(&project, &["2"], 0);
+
+    // The four matches, with the settings of the plan, saved before the first game.
+    let outside = &outside_match(2400);
+    let ids = ["net-a2-trial", "net-a2-sprt", "net-a2-confirm", outside];
+    assert_eq!(matches_played(&project)[3..], ids);
+    for (kind, seed) in [("trial", "2001"), ("sprt", "2002"), ("confirm", "2003")] {
+        let name = &format!("net-a2-{kind}");
+        assert_eq!(settings_of(&project, name), attempt_2_settings(kind, seed, &JOINED));
+        expect_saved_before_the_match(&project, name);
+        let text = project.read(&format!("matches/{name}.conf"));
+        for named in [PLANNED_BUILD_SHA256, PLANNED_NETWORK_SHA256, MATERIAL_SHA256] {
+            assert!(text.contains(named), "{text}");
+        }
+    }
+    assert_eq!(settings_of(&project, "net-a2-vs-sf2400-fast"), outside_settings(2400, &JOINED));
+    expect_saved_before_the_match(&project, outside);
+
+    // Who really played, by what the engines said in both "games" of each match:
+    // engine 1 had the new network, and engine 2 the kept one.
+    let used = project.evaluations_used();
+    let (new, kept) = (checksum_in(&material_network().to_bytes()), checksum_in(&constant_network().to_bytes()));
+    for (id, number, checksum) in
+        ids[..3].iter().flat_map(|id| [(id, 1, &new), (id, 2, &kept)]).chain([(&outside.as_str(), 1, &new)])
+    {
+        let said = format!("static evaluation (network results/{id}/network-{number}.talnet, checksum {checksum}):");
+        assert_eq!(used.iter().filter(|line| line.starts_with(&said)).count(), 2, "{said}\n{used:#?}");
+    }
+
+    let at_2400 = candidate_match(2400);
+    let measured = format!(
+        "scored 0.55 against Stockfish 19 set to 2400 (200 of 200 games); the candidate, with the network of attempt 1, \
+         scored 0.5 in the same match ({at_2400}). {CLEAN}"
+    );
+    let claim = "The confirmation match allows the sentence 'the new network made Tal stronger': the whole 95% interval is \
+                 above zero (the more cautious one in its summary, ours or the referee's, begins at +59.19).";
+    let expected = [
+        "Attempt 2: nets/tal-r2-a2.talnet against the kept network, nets/tal-r1-a1.talnet (attempt 1).",
+        "Both sides have the search of the candidate. Switches that are on: UseNullMove UseLateMoveReductions.",
+        "trial finished: 20 of 20 games, crashes or illegal moves: 0, losses on time: 1 (1 by Tal-net-a1), count agrees with referee: True",
+        "test finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 2 (2 by Tal-net-a1), \
+         count agrees with referee: True",
+        "Kept: attempt 2 of 2 listed in nets/README.md. Playing the two confirmation matches.",
+        &format!("confirmation finished: 400 of 400 games, score 0.625, Elo +88.7 (95% interval +59.2 to +119.6), {CLEAN}"),
+        claim,
+        &format!("outside check finished: scored 0.55 in 200 games, {CLEAN}"),
+        &format!("outside check: {measured}"),
+        "network attempt 2 complete",
+    ];
+    assert_eq!(without_times(&log), expected);
+    // The verdict, in the words of round 1.
+    let verdict = format!(
+        "KEPT: the test said PASS and was clean (attempt 2 of 2 listed in nets/README.md; at a 5% error rate about one useless \
+         network in twenty passes). Losses on time by the other side, which counted as wins: 2.\n\
+         CONFIRMATION: Elo +88.7 (95% interval +59.2 to +119.6), 400 of 400 games. {claim}\n\
+         OUTSIDE CHECK: {measured}\n"
+    );
+    assert_eq!(verdict_of_attempt_2(&project), verdict);
+
+    // Asked again, it plays nothing and says the same. That still holds after the
+    // new network has played somewhere else.
+    project.settle("later", "builds/tal", &format!("option.EvalFile={NEW_NETWORK}"), "");
+    assert_eq!(project.play("later", "").code, Some(0));
+    assert_eq!(without_times(&play_attempt(&project, &["2"], 0)), without_times(&log));
+    assert_eq!((matches_played(&project).len(), verdict_of_attempt_2(&project)), (8, verdict));
+}
+
+/// The candidate is then the network alone, and that holds for both sides of
+/// round 2. Its ladder went up to the last level that there is.
+#[test]
+fn after_a_failed_join_both_networks_play_without_the_techniques() {
+    let project = ready_for_attempt_2(End::Fail);
+    let levels = [2200, 2400, 2600, 2800, 3000];
+    for level in levels {
+        make_up_level(&project, level, 150, 0);
+    }
+    play_parts(&project, &["ladder"]);
+    make_up_attempt_2(&project, 3000);
+    let log = play_attempt(&project, &["2"], 0);
+    assert_eq!(matches_played(&project)[6..], ["net-a2-trial", "net-a2-sprt", "net-a2-confirm", &outside_match(3000)]);
+    for (kind, seed) in [("trial", "2001"), ("sprt", "2002"), ("confirm", "2003")] {
+        assert_eq!(settings_of(&project, &format!("net-a2-{kind}")), attempt_2_settings(kind, seed, &[]));
+    }
+    assert_eq!(settings_of(&project, "net-a2-vs-sf3000-fast"), outside_settings(3000, &[]));
+    assert!(log.contains("Switches that are on: none."), "{log}");
+
+    // The same if the join passed nothing for another reason. (The trial goes
+    // wrong here, only to end the attempt early.)
+    for end in [End::NoDecision, End::Crash] {
+        let project = ready_for_attempt_2(end);
+        lose_by(&project, "net-a2-trial", 1, "abandoned", 1);
+        play_attempt(&project, &["2"], 1);
+        assert_eq!(settings_of(&project, "net-a2-trial"), attempt_2_settings("trial", "2001", &[]), "{end:?}");
+    }
+}
+
+#[test]
+fn without_a_network_there_is_nothing_to_play() {
+    // It was not trained, or it was and does not fit the teacher better than
+    // attempt 1's: then its file is not in nets/.
+    let project = after_the_join(End::Pass);
+    let nothing = "Attempt 2 has no network (there is no nets/tal-r2-a2.talnet): it was not trained, or it does not play by the \
+                   loss rule. Nothing to play.";
+    for args in [&["2"][..], &["2", "check"]] {
+        expect_no_attempt(&project, args, 0, nothing);
+        assert_eq!(without_times(&play_attempt(&project, args, 0)), [nothing]);
+    }
+
+    // If the file is there although its loss is not lower, no game is spent on it.
+    // The figure of attempt 1 is 0.00584.
+    add_the_new_network(&project);
+    for (loss, plays) in [("0.00583 / 0.01516", true), ("**0.00584** / 0.01516", false), ("0.0061 / 0.01516", false)] {
+        list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, loss)]);
+        for args in [&["2"][..], &["2", "check"]] {
+            if !plays {
+                expect_no_attempt(&project, args, 0, "Attempt 2 does not play by the loss rule: by nets/README.md its validation loss is");
+            } else if args.len() == 2 {
+                expect_no_attempt(&project, args, 0, "attempt 2 has everything it needs");
+            }
+        }
+    }
+
+    // If the row gives no figure, nobody can compare it, and the log says so.
+    list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, "see below")]);
+    let unknown = "The row of attempt 2 in nets/README.md gives no validation loss that can be read, so the loss rule was not checked here.";
+    expect_no_attempt(&project, &["2", "check"], 0, unknown);
+
+    // If the file has only gone missing, the log does not say that it was never
+    // there.
+    fs::remove_file(project.root.join(NEW_NETWORK)).unwrap();
+    expect_no_attempt(&project, &["2"], 0, "the file is in git, but it is gone from this folder");
+
+    // Attempt 1 was round 1. A wrong word is noticed at once.
+    for args in [&[][..], &["1"], &["0"], &["02"], &["two"], &["2", "chek"], &["check", "2"], &["2", ""], &["2", "check", "3"]] {
+        let run = project.run("run-net-round2.sh", args, AS_MADE_UP);
+        assert_eq!((run.code, run.out.as_str()), (Some(2), ""), "{args:?}: {}", run.err);
+        assert!(run.err.contains("usage: scripts/run-net-round2.sh <attempt number, 2 or more> [check]"), "{args:?}: {}", run.err);
+    }
+    assert_eq!(matches_played(&project), [JOIN]);
+}
+
+/// Nobody knows the search of the candidate before the join has a result.
+#[test]
+fn a_new_network_waits_for_the_join() {
+    let project = ready_for_the_steps();
+    add_the_new_network(&project);
+    make_up_attempt_2(&project, 2200);
+    expect_no_attempt(&project, &["2"], 1, "The join has no result yet, so the candidate is not known.");
+    // The check at the beginning of the evening comes before the join.
+    expect_no_attempt(&project, &["2", "check"], 0, "attempt 2 has everything it needs");
+
+    make_up_test(&project, JOIN, End::WrongCount);
+    play_parts(&project, &["join"]);
+    expect_no_attempt(&project, &["2"], 1, "The join says: HELD (count of games disagrees). Until somebody has looked at that match,");
+    make_up_test(&project, JOIN, End::TooEarly);
+    fs::remove_dir_all(project.root.join("results").join(JOIN)).unwrap();
+    assert_eq!(project.run("run-v02-net.sh", &["join"], AS_MADE_UP).code, Some(1));
+    expect_no_attempt(&project, &["2"], 1, "The join says: ENDED TOO EARLY. Until somebody has looked at that match,");
+}
+
+/// The score of the trial decides nothing, but it has to run cleanly.
+#[test]
+fn the_trial_of_a_new_network_stops_when_something_goes_wrong() {
+    let ready = ready_for_attempt_2(End::Pass);
+    let trial = "net-a2-trial";
+    let (new, kept) = (1, 2);
+    let losing = |engine, ending| move |project: &Project| lose_by(project, trial, engine, ending, 1);
+    let cases: [(&dyn Fn(&Project), &str); 7] = [
+        (&losing(new, "abandoned"), "crashes or illegal moves: 1 (1 by Tal-net-a2)"),
+        (&losing(new, "illegal move"), "crashes or illegal moves: 1 (1 by Tal-net-a2)"),
+        (&losing(new, "time forfeit"), "losses on time: 1 (1 by Tal-net-a2)"),
+        (&losing(kept, "abandoned"), "crashes or illegal moves: 1 (1 by Tal-net-a1)"),
+        (&losing(kept, "illegal move"), "crashes or illegal moves: 1 (1 by Tal-net-a1)"),
+        (&|project| make_up(project, trial, "WDL", 6, 0, None), "trial finished: 6 of 20 games"),
+        (
+            &|project| {
+                let report = project.read(&format!("tools/{trial}.txt")).replace("Wins: 7", "Wins: 6");
+                project.write(&format!("tools/{trial}.txt"), report.as_bytes());
+            },
+            "count agrees with referee: False",
+        ),
+    ];
+    for (change, reason) in cases {
+        let project = ready.copy();
+        change(&project);
+        // The test and all the rest are made up. They would be played now.
+        for _ in 0..2 {
+            let log = play_attempt(&project, &["2"], 1);
+            assert!(log.contains(reason) && log.contains("The trial was not clean."), "{reason}: {log}");
+            assert_eq!(matches_played(&project), [JOIN, trial], "{reason}");
+            assert_eq!(verdict_of_attempt_2(&project), "STOPPED AFTER TRIAL: the trial was not clean. Find the cause before any test.\n");
+        }
+    }
+}
+
+/// Neither the confirmation nor the outside check is played without a PASS.
+#[test]
+fn a_new_network_that_is_not_shown_to_be_better_is_not_kept() {
+    let ready = ready_for_attempt_2(End::Pass);
+    for (end, verdict) in [
+        (End::Fail, "NOT KEPT: the test said FAIL. The kept network stays.\n"),
+        (End::NoDecision, "NOT KEPT: the test said NO DECISION, not shown to be better. The kept network stays.\n"),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, "net-a2-sprt", end);
+        let log = play_attempt(&project, &["2"], 0);
+        assert_eq!(matches_played(&project), [JOIN, "net-a2-trial", "net-a2-sprt"], "{log}");
+        assert_eq!(verdict_of_attempt_2(&project), verdict);
+        assert!(!project.exists("matches/net-a2-confirm.conf"));
+    }
+}
+
+/// A pass has to be clean: the plan does not count it otherwise. And a test that
+/// ended too early has no result at all. Both need a look, so the exit code says
+/// that there is a reason not to go on.
+#[test]
+fn a_pass_of_a_new_network_that_was_not_clean_is_held() {
+    let ready = ready_for_attempt_2(End::Pass);
+    let test = "net-a2-sprt";
+    let because = "The test passed on the evidence score but is HELD,";
+    for (end, on_time, words, log_says) in [
+        (End::Crash, 0, "crashes or illegal moves: 1 (1 by Tal-net-a1)", "not kept: there was a crash or an illegal move."),
+        (End::IllegalMove, 0, "crashes or illegal moves: 1 (1 by Tal-net-a2)", "not kept: there was a crash or an illegal move."),
+        (End::Pass, 1, "losses on time: 1 (1 by Tal-net-a2)", "not kept: the side with the new network lost on time."),
+        (End::WrongCount, 0, "count agrees with referee: False", "neither kept nor discarded: our count of the games does not agree"),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, test, end);
+        lose_by(&project, test, 1, "time forfeit", on_time);
+        for _ in 0..2 {
+            let log = play_attempt(&project, &["2"], 1);
+            assert!(log.contains(&format!("{because} {log_says}")), "{end:?}: {log}");
+            let verdict = verdict_of_attempt_2(&project);
+            let held = "HELD: the test said PASS but was not clean (attempt 2 of 2 listed in nets/README.md). Nothing is switched on \
+                        until the cause is found.";
+            assert!(verdict.starts_with(held) && verdict.contains(words) && verdict.lines().count() == 1, "{end:?}: {verdict}");
+            assert_eq!(matches_played(&project), [JOIN, "net-a2-trial", test], "{end:?}");
+        }
+    }
+
+    let project = ready.copy();
+    make_up_test(&project, test, End::TooEarly);
+    let log = play_attempt(&project, &["2"], 1);
+    assert!(log.contains("The test ended without a decision, but not all its games were played. That is no result."), "{log}");
+    let verdict = "NO VERDICT: the test ended after 300 of at most 4000 games without a decision. Find the cause.\n";
+    assert_eq!(verdict_of_attempt_2(&project), verdict);
+    assert_eq!(matches_played(&project), [JOIN, "net-a2-trial", test]);
+}
+
+/// "The new network made Tal stronger" may be said only if the whole 95% interval
+/// of the confirmation is above zero, and of the two intervals that are printed
+/// the more cautious one counts.
+#[test]
+fn the_confirmation_says_what_may_be_said() {
+    let ready = ready_for_attempt_2(End::Pass);
+    make_up(&ready, "net-a2-confirm", "", 0, 0, None);
+    fs::remove_file(ready.root.join("tools/net-a2-confirm.txt")).unwrap();
+    assert!(play_attempt(&ready, &["2"], 4).contains("could not play matches/net-a2-confirm.conf to the end"));
+
+    let (clear, unclear) = ("WWDL", "WDLWDLWDLWDLWDLWDLWLWLWLW");
+    for (games, referee, crashes, allowed, begins) in [
+        // Ours is +59.2 to +119.6 here.
+        (clear, "88.74 +/- 60.00", 0, true, "begins at +28.74"),
+        (clear, "88.74 +/- 88.74", 0, false, "begins at +0.00"),
+        (clear, "88.74 +/- 20.00", 1, true, "begins at +59.19"),
+        // And -15.8 to +43.8 here.
+        (unclear, "13.90 +/- 10.00", 0, false, "begins at -15.77"),
+        // The referee's words when every game was won.
+        ("W", "inf +/- nan", 0, true, "cannot be measured"),
+    ] {
+        let project = ready.copy();
+        make_up(&project, "net-a2-confirm", games, 400, crashes, None);
+        let report = format!("Results of Tal-net-a2 vs Tal-net-a1:\nElo: {referee}, nElo: {referee}\n");
+        let report = report + &project.read("tools/net-a2-confirm.txt");
+        project.write("tools/net-a2-confirm.txt", report.as_bytes());
+        // The ladder has not been played, so the outside check has to wait.
+        let log = play_attempt(&project, &["2"], 1);
+        let verdict = verdict_of_attempt_2(&project);
+        let line = verdict.lines().find(|line| line.starts_with("CONFIRMATION: ")).unwrap_or_else(|| panic!("{log}"));
+        let sentence = "the sentence 'the new network made Tal stronger'";
+        assert_eq!(line.contains(&format!("does NOT allow {sentence}")), !allowed, "{games}, {referee}: {line}");
+        assert_eq!(line.contains(&format!("match allows {sentence}")), allowed, "{games}, {referee}: {line}");
+        assert!(line.contains(&format!("(the more cautious one in its summary, ours or the referee's, {begins}).")), "{referee}: {line}");
+        assert_eq!(line.ends_with("But the match was not clean. Find the cause before anybody uses its result."), crashes > 0, "{line}");
+        // It is kept all the same: the test decides that.
+        assert!(verdict.starts_with("KEPT: "), "{verdict}");
+    }
+}
+
+/// The outside check is played at the last level of the candidate's ladder. That
+/// is the first one where it did not score above 70%. Until the ladder has one,
+/// the outside check waits, and everything before it has been played.
+#[test]
+fn the_outside_check_waits_for_the_last_level_of_the_ladder() {
+    let project = ready_for_attempt_2(End::Pass);
+    let (id, replay, next) = (&candidate_match(2200), &format!("{}-replay", candidate_match(2200)), &candidate_match(2400));
+    let before = [JOIN, "net-a2-trial", "net-a2-sprt", "net-a2-confirm"];
+    let expect_waiting = |project: &Project, why: &str| {
+        let played = matches_played(project);
+        let log = play_attempt(project, &["2"], 1);
+        let waits = format!("The outside check waits, because the candidate's ladder has no last level yet: {why}.");
+        assert!(log.contains(&waits), "{why}: {log}");
+        let verdict = verdict_of_attempt_2(project);
+        let line = format!("OUTSIDE CHECK: not played yet, because the candidate's ladder has no last level yet: {why}.");
+        assert_eq!(verdict.lines().nth(2), Some(line.as_str()), "{verdict}");
+        assert!(verdict.starts_with("KEPT: "), "{verdict}");
+        assert!(!files_in(project, "matches").keys().any(|file| file.to_str().unwrap().contains("net-a2-vs-")), "{why}");
+        played
+    };
+
+    // The ladder has not been played.
+    expect_waiting(&project, &format!("{id} has not been played to the end"));
+    assert_eq!(matches_played(&project), before);
+
+    // Its first match was disturbed, and the replay breaks off.
+    make_up_level(&project, 2200, 180, 0);
+    lose_by(&project, id, 2, "time forfeit", 5);
+    let run = project.run("run-v02-net.sh", &["ladder"], AS_MADE_UP);
+    assert_eq!(run.code, Some(4), "{}", run.out);
+    expect_waiting(&project, &format!("{id} was disturbed, and its replay has not been played to the end"));
+
+    // The replay is disturbed as well.
+    let twice = project.copy();
+    make_up_score(&twice, replay, 100, 0);
+    lose_by(&twice, replay, 2, "abandoned", 1);
+    assert_eq!(twice.run("run-v02-net.sh", &["ladder"], AS_MADE_UP).code, Some(1));
+    let both = format!("{id} was disturbed, and so was its replay. Neither decides anything, and the cause has to be found");
+    expect_waiting(&twice, &both);
+
+    // The replay says that the ladder goes up, and the next match breaks off.
+    let up = project.copy();
+    make_up_score(&up, replay, 180, 0);
+    assert_eq!(up.run("run-v02-net.sh", &["ladder"], AS_MADE_UP).code, Some(4));
+    expect_waiting(&up, &format!("{next} has not been played to the end"));
+    // It is played, but somebody has to look at it.
+    make_up(&up, next, "WWD", 150, 0, None);
+    assert_eq!(up.run("run-v02-net.sh", &["ladder"], AS_MADE_UP).code, Some(1));
+    expect_waiting(
+        &up,
+        &format!(
+            "not all games of {next} were played, or our count of them does not agree with the referee's. Its score decides \
+             nothing until somebody has looked"
+        ),
+    );
+
+    // The replay says that the ladder ends here. So this is the level, and the
+    // replay is what the outside check is compared with. Only that is played now.
+    make_up_score(&project, replay, 100, 0);
+    play_parts(&project, &["ladder"]);
+    assert_eq!(project.referee_calls().last().unwrap()[1], "-config", "the replay did not go on where it was");
+    let played = matches_played(&project).len();
+    shell(&project, "cp -p tools/bin/stockfish tools/saved; echo '# another version' >>tools/bin/stockfish");
+    let other = format!("tools/bin/stockfish is not the one that results/{replay} was played with");
+    assert!(play_attempt(&project, &["2"], 1).contains(&other));
+    assert_eq!(matches_played(&project).len(), played);
+    shell(&project, "mv tools/saved tools/bin/stockfish");
+    let log = play_attempt(&project, &["2"], 0);
+    assert_eq!(matches_played(&project)[played..], [outside_match(2200)]);
+    assert_eq!(settings_of(&project, "net-a2-vs-sf2200-fast"), outside_settings(2200, &JOINED));
+    assert!(log.contains(&format!("the candidate, with the network of attempt 1, scored 0.5 in the same match ({replay}).")), "{log}");
+}
+
+/// The rule for disturbed matches holds for the outside check as well.
+#[test]
+fn a_disturbed_outside_check_is_played_once_more() {
+    let ready = ready_for_attempt_2(End::Pass);
+    make_up_level(&ready, 2200, 100, 0);
+    play_parts(&ready, &["ladder"]);
+    let (outside, replay) = (&outside_match(2200), &format!("{}-replay", outside_match(2200)));
+    lose_by(&ready, outside, 2, "time forfeit", 5);
+    make_up_score(&ready, replay, 60, 0);
+
+    let twice = ready.copy();
+    let log = play_attempt(&ready, &["2"], 0);
+    assert_eq!(matches_played(&ready)[5..], [outside.clone(), replay.clone()]);
+    assert_eq!(
+        settings_of(&ready, "net-a2-vs-sf2200-fast-replay"),
+        with(outside_settings(2200, &JOINED), &[("MATCH_ID", replay)])
+    );
+    assert!(log.contains(&format!("DISTURBED: {outside}. Stockfish lost 5 games on time (more than 4).")), "{log}");
+    let verdict = verdict_of_attempt_2(&ready);
+    let line = verdict.lines().last().unwrap();
+    assert!(line.starts_with("OUTSIDE CHECK: scored 0.3 against Stockfish 19 set to 2200 (200 of 200 games);"), "{line}");
+    let end = format!("This is the replay, {replay}. The first match was disturbed: its score of 0.55 decides nothing");
+    assert!(line.ends_with(&end), "{line}");
+
+    // If that one is disturbed too, there is no outside check in the verdict.
+    lose_by(&twice, replay, 2, "abandoned", 1);
+    let log = play_attempt(&twice, &["2"], 1);
+    assert!(log.contains("Neither decides anything, and the cause has to be found."), "{log}");
+    assert_eq!(verdict_of_attempt_2(&twice).lines().count(), 2);
+}
+
+#[test]
+fn a_new_network_plays_only_if_everything_is_as_it_is_on_record() {
+    let ready = ready_for_the_steps();
+    add_the_new_network(&ready);
+    make_up_attempt_2(&ready, 2200);
+    let row = "must have a row for attempt 2 that names tal-r2-a2.talnet and its sha256";
+    let kept_row = "must have a row for attempt 1 that names tal-r1-a1.talnet and its sha256";
+    let list = "nets/README.md, the list of networks, must be in git, unchanged";
+    let commit = "git add nets; git commit -qm changed";
+    let another = "sed -i.old -e";
+    for (change, complaint) in [
+        // The new network and its row.
+        (format!("cp nets/constant.talnet {NEW_NETWORK}"), format!("{NEW_NETWORK} must be in git, unchanged")),
+        (format!("git rm -q --cached {NEW_NETWORK}; git commit -qm removed"), format!("{NEW_NETWORK} must be in git, unchanged")),
+        (format!("cp nets/constant.talnet {NEW_NETWORK}; {commit}"), format!("{row} {PLANNED_NETWORK_SHA256}")),
+        (format!("{another} '/^[|] 2 /d' nets/README.md; {commit}"), row.to_string()),
+        (format!("{another} 's/^[|] 2 /| 3 /' nets/README.md; {commit}"), row.to_string()),
+        (format!("{another} 's/tal-r2-a2/tal-r2-a2x/' nets/README.md; {commit}"), row.to_string()),
+        (format!("{another} 's/{MATERIAL_SHA256}/{MATERIAL_SHA256}0/' nets/README.md; {commit}"), row.to_string()),
+        ("echo >>nets/README.md".to_string(), list.to_string()),
+        ("git rm -q --cached nets/README.md; git commit -qm removed".to_string(), list.to_string()),
+        // The kept network, its row and its verdict.
+        (format!("cp nets/constant.talnet {PLANNED_NETWORK}; echo >>{PLANNED_NETWORK}; {commit}"), "is not the network of attempt 1".to_string()),
+        (format!("{another} '/^[|] 1 /d' nets/README.md; {commit}"), kept_row.to_string()),
+        (
+            "echo 'NOT KEPT: the test said FAIL.' >results/net-a1-verdict.txt".to_string(),
+            "no attempt before 2 has a verdict (results/net-a<number>-verdict.txt) that says its network was kept".to_string(),
+        ),
+        // The program, and the laptop.
+        (format!("echo >>{PLANNED_BUILD}"), "is not the frozen program that the plan names".to_string()),
+        ("printf '#!/bin/bash\\nexit 0\\n' >tools/bin/pgrep".to_string(), "another match (fastchess) is already running".to_string()),
+        // The same network is never tested twice, whatever it was called before.
+        (
+            format!("mkdir results/a-quick-look; echo 'x sha256 {MATERIAL_SHA256}' >results/a-quick-look/versions.txt"),
+            "this network already played, see results/a-quick-look/versions.txt".to_string(),
+        ),
+        (
+            format!("echo '# Network sha256: {MATERIAL_SHA256}' >matches/net-a9-trial.conf"),
+            "this network already played, see matches/net-a9-trial.conf".to_string(),
+        ),
+    ] {
+        let project = ready.copy();
+        shell(&project, &change);
+        for args in [&["2"][..], &["2", "check"]] {
+            expect_no_attempt(&project, args, 1, &complaint);
+        }
+    }
+
+    // The check at the beginning of the evening also looks at what is needed only
+    // at the end: the referee, Stockfish and the openings of the ladder. And at
+    // whether the program can read the networks.
+    let damaged = format!("head -c 5000 nets/material.talnet >{NEW_NETWORK}");
+    let its_row = format!("{another} \"s/{MATERIAL_SHA256}/$(shasum -a 256 {NEW_NETWORK} | cut -d' ' -f1)/\" nets/README.md");
+    for (change, complaint) in [
+        ("rm tools/fastchess".to_string(), "/tools/fastchess, the referee."),
+        ("echo '# another version' >>tools/bin/stockfish".to_string(), "tools/bin/stockfish is not the one that"),
+        (format!("rm {OPENINGS}"), "Not found: openings/8moves_v3.pgn"),
+        (format!("{damaged}; {its_row}; {commit}"), "builds/tal-p2r1 does not use the network nets/tal-r2-a2.talnet."),
+    ] {
+        let project = ready.copy();
+        shell(&project, &change);
+        expect_no_attempt(&project, &["2", "check"], 1, complaint);
+    }
+    expect_no_attempt(&ready, &["2", "check"], 0, "attempt 2 has everything it needs");
+}
+
+#[test]
+fn a_network_that_changes_during_the_attempt_does_not_play_on() {
+    let ready = ready_for_attempt_2(End::Pass);
+    for file in [NEW_NETWORK, PLANNED_NETWORK, PLANNED_BUILD] {
+        let project = ready.copy();
+        // It happens while the trial is being played.
+        let change = format!("cp builds/old {file}; git commit -qam changed");
+        let run = project.run("run-net-round2.sh", &["2"], &format!("{change}; {AS_MADE_UP}"));
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{file}: {}", run.out);
+        let complaint = format!(
+            "Stopping before matches/net-a2-sprt.conf: {NEW_NETWORK} or {PLANNED_NETWORK} or {PLANNED_BUILD} has changed since this script started."
+        );
+        assert!(run.out.contains(&complaint), "{file}: {}", run.out);
+        assert_eq!(matches_played(&project), [JOIN, "net-a2-trial"], "{file}");
+    }
+
+    // The record of a match has to name the program, and the right network on the
+    // right side.
+    let project = ready.copy();
+    fs::remove_file(project.root.join("tools/net-a2-sprt.txt")).unwrap();
+    assert!(play_attempt(&project, &["2"], 4).contains("could not play matches/net-a2-sprt.conf to the end"));
+    let record = "results/net-a2-trial/versions.txt";
+    let right = project.read(record);
+    let played = matches_played(&project);
+    for (old, new, complaint) in [
+        (PLANNED_BUILD_SHA256, CONSTANT_SHA256, "that match was not played by builds/tal-p2r1"),
+        (MATERIAL_SHA256, CONSTANT_SHA256, "with nets/tal-r2-a2.talnet"),
+        (PLANNED_NETWORK_SHA256, CONSTANT_SHA256, "the second engine did not play with nets/tal-r1-a1.talnet"),
+    ] {
+        assert!(right.contains(old), "{right}");
+        project.write(record, right.replace(old, new).as_bytes());
+        let log = play_attempt(&project, &["2"], 1);
+        assert!(log.contains(complaint) && log.contains(&format!("by {record}")), "{complaint}: {log}");
+        assert_eq!(matches_played(&project), played, "{complaint}");
+    }
+}
+
+/// The exit codes are for the evening queue. It asks again after 3 and 4 only.
+#[test]
+fn the_exit_code_of_an_attempt_says_whether_asking_again_can_help() {
+    let project = ready_for_attempt_2(End::Pass);
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    // git cannot save the settings.
+    let hook = ".git/hooks/pre-commit";
+    project.write_program(hook, b"#!/bin/bash\nexit 1\n");
+    let run = project.run("run-net-round2.sh", &["2"], AS_MADE_UP);
+    assert_eq!(run.code, Some(3), "{}{}", run.out, run.err);
+    assert!(run.out.contains("could not commit matches/net-a2-trial.conf"), "{}", run.out);
+    assert_eq!(matches_played(&project), [JOIN]);
+    fs::remove_file(project.root.join(hook)).unwrap();
+
+    // The referee breaks off. The next time the match goes on where it was.
+    let run = project.run("run-net-round2.sh", &["2"], "exit 1");
+    assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{}", run.out);
+    make_up_test(&project, "net-a2-sprt", End::Fail);
+    play_attempt(&project, &["2"], 0);
+    assert_eq!(matches_played(&project), [JOIN, "net-a2-trial", "net-a2-trial", "net-a2-sprt"]);
+    assert_eq!(project.referee_calls()[2][1], "-config");
+}
+
+/// Not for tonight, but it must not go wrong later without anybody noticing.
+#[test]
+fn a_later_attempt_plays_against_the_newest_network_that_was_kept() {
+    let project = after_the_join(End::Pass);
+    let third = "nets/tal-r2-a3.talnet";
+    let mut network = material_network();
+    network.output_bias = 100;
+    project.write(third, &network.to_bytes());
+    let sha256 = fingerprint(&project.root.join(third));
+    add_the_new_network(&project);
+    list_networks(&project, &[KEPT_ROW, NEW_ROW, (3, third, &sha256, "0.00550 / 0.01516")]);
+
+    let verdict = "results/net-a2-verdict.txt";
+    let against = |network: &str, attempt: u32| format!("Attempt 3: {third} against the kept network, {network} (attempt {attempt}).");
+    for (words, kept) in [
+        ("NOT KEPT: the test said FAIL. The kept network stays.", against(PLANNED_NETWORK, 1)),
+        ("STOPPED AFTER TRIAL: the trial was not clean.", against(PLANNED_NETWORK, 1)),
+        ("KEPT: the test said PASS and was clean.", against(NEW_NETWORK, 2)),
+    ] {
+        project.write(verdict, format!("{words}\n").as_bytes());
+        expect_no_attempt(&project, &["3", "check"], 0, &kept);
+    }
+    // Attempt 2 was kept, so attempt 3 plays against it, with seeds of its own.
+    make_up(&project, "net-a3-trial", "WDL", 20, 1, None);
+    play_attempt(&project, &["3"], 1);
+    let settings = with(
+        attempt_2_settings("trial", "3001", &JOINED),
+        &[
+            ("MATCH_ID", "net-a3-trial"),
+            ("ENGINE1_NAME", "Tal-net-a3"),
+            ("ENGINE1_OPTIONS", &options_with(third, &JOINED)),
+            ("ENGINE2_NAME", "Tal-net-a2"),
+            ("ENGINE2_OPTIONS", &options_with(NEW_NETWORK, &JOINED)),
+        ],
+    );
+    assert_eq!(settings_of(&project, "net-a3-trial"), settings);
+
+    // While nobody knows whether attempt 2 will be kept, attempt 3 waits.
+    let waits = "attempt 2 has begun and has no final verdict yet (results/net-a2-verdict.txt), so nobody knows which network is the kept one.";
+    project.write(verdict, b"HELD: the test said PASS but was not clean.\n");
+    expect_no_attempt(&project, &["3", "check"], 1, waits);
+    fs::remove_file(project.root.join(verdict)).unwrap();
+    project.write("results/net-a2-trial/match.conf", b"it has begun\n");
+    expect_no_attempt(&project, &["3", "check"], 1, waits);
 }
 
 /// The six parts of the evening queue, in the order of the plan.

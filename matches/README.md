@@ -428,6 +428,8 @@ All at 10 seconds + 0.1 per move, under the rules at the top of this file.
 Seeds as in round 1: `1000*N + 1`, `+ 2`, `+ 3`; the outside check uses the
 ladder's seed.
 
+`scripts/run-net-round2.sh N` plays the matches of attempt N by these rules.
+
 **Keep or discard:** the rules of round 1, word for word, with "the kept
 network stays" where they say that the hand-typed evaluation stays. A new
 network that is kept becomes the kept network: later attempts play against
@@ -518,10 +520,10 @@ It also refuses
 
 It says why on the screen. The scripts that play several matches in a row
 (`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
-`run-net-experiment.sh`, `run-v02-net.sh`) write into their log why a match
-could not be played, and stop with exit code 4. `run-evening-queue.sh` then
-runs the same script again, twice at most, and the match carries on where it
-was.
+`run-net-experiment.sh`, `run-v02-net.sh`, `run-net-round2.sh`) write into
+their log why a match could not be played, and stop with exit code 4.
+`run-evening-queue.sh` then runs the same script again, twice at most, and the
+match carries on where it was.
 
 ## What each setting means
 
