@@ -9,8 +9,9 @@ mod common;
 
 use common::*;
 use tal_core::eval::{Evaluator, PstEval};
-use tal_core::nnue::{checksum, FILE_BYTES};
+use tal_core::nnue::{checksum, feature_index, FILE_BYTES, HIDDEN};
 use tal_core::position::Position;
+use tal_core::types::{Color, PieceType};
 
 /// An ordinary middlegame position, different for the two sides.
 const MIDDLEGAME: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -66,6 +67,60 @@ fn the_search_uses_the_network() {
     let run = uci(&[&load(&path), "position startpos", "go depth 2", "isready"]);
     assert!(run.line("info depth 1 ").contains(" score cp -123 "), "{}", run.out);
     assert!(run.line("info depth 2 ").contains(" score cp 123 "), "{}", run.out);
+}
+
+#[test]
+fn the_network_stays_in_use_through_everything_a_match_sends() {
+    // Loading a network is only half of it. If one of the commands after that put
+    // the hand-typed evaluation back, a whole match would be played with it, and
+    // the log would still say that the network was loaded.
+    //
+    // Before every game the referee sends all options again, then `ucinewgame`.
+    // Then come positions and searches with a clock. The first network says 123
+    // for whoever is to move, the second one 246. After one move it is the
+    // opponent's turn, so a search one move deep must say -123 or -246.
+    let folder = TemporaryFolder::new();
+    let mut other = constant_network();
+    other.output_bias *= 2;
+    let first = folder.write("first.talnet", &constant_network().to_bytes());
+    let second = folder.write("second.talnet", &other.to_bytes());
+    let (load_first, load_second) = (load(&first), load(&second));
+    let hash = "setoption name Hash value 8";
+    let switch = "setoption name UseSee value false";
+    let overhead = "setoption name Move Overhead value 5";
+    let clock = "go wtime 1000 btime 1000 winc 10 binc 10";
+    let black_to_move = "position startpos moves e2e4";
+    let run = tal(
+        &[
+            // One game, options in one order.
+            "uci", hash, &load_first, switch, overhead, "ucinewgame", "isready",
+            "position startpos", clock, "eval", "position startpos moves e2e4 e7e5", clock, "eval",
+            // The next game: the network first and the other options after it.
+            &load_first, hash, overhead, switch, "ucinewgame", "isready", black_to_move, clock, "eval",
+            // Straight from one network to another.
+            &load_second, "ucinewgame", "position startpos", clock, "eval", black_to_move, clock, "eval",
+        ],
+        "",
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+
+    let searched: Vec<&str> = run
+        .out
+        .lines()
+        .filter(|line| line.starts_with("info depth 1 "))
+        .map(|line| line.split(" score cp ").nth(1).unwrap().split(' ').next().unwrap())
+        .collect();
+    assert_eq!(searched, ["-123", "-123", "-123", "-246", "-246"], "{}", run.out);
+
+    // `eval` says which evaluation is in use after each search, and its score.
+    let evals: Vec<&str> = run.out.lines().filter(|line| line.starts_with("static evaluation")).collect();
+    let expected = |path: &str, net: &tal_core::nnue::Network, score: i32| {
+        let checksum = checksum_in(&net.to_bytes());
+        format!("static evaluation (network {path}, checksum {checksum}): {score} centipawns for the side to move")
+    };
+    let line1 = expected(&first, &constant_network(), 123);
+    let line2 = expected(&second, &other, 246);
+    assert_eq!(evals, [&line1, &line1, &line1, &line2, &line2]);
 }
 
 #[test]
@@ -194,6 +249,13 @@ fn switching_forgets_everything_remembered_with_the_other_evaluation() {
     // before were still in the hash table, it would not.
     let folder = TemporaryFolder::new();
     let load_net = load(&folder.write("material.talnet", &material_network().to_bytes()));
+    // The same network, except that it likes its own bishops half as much again.
+    let mut other = material_network();
+    for sq in 0..64 {
+        let bishop = feature_index(Color::White, Color::White, PieceType::Bishop, sq);
+        other.feature_weights[bishop] = [15; HIDDEN];
+    }
+    let load_other = load(&folder.write("other.talnet", &other.to_bytes()));
     let load_nothing = "setoption name EvalFile value <empty>";
     let position = format!("position fen {MIDDLEGAME}");
     let go = "go depth 4";
@@ -203,15 +265,21 @@ fn switching_forgets_everything_remembered_with_the_other_evaluation() {
 
     let only_hand_typed = run(&[&position, go]);
     let only_net = run(&[&load_net, &position, go]);
+    let only_other = run(&[&load_other, &position, go]);
     let net_second = run(&[&position, go, &load_net, go]);
     let net_first = run(&[&load_net, &position, go, load_nothing, go]);
 
     assert_eq!(net_second, [&only_hand_typed[..], &only_net[..]].concat());
     assert_eq!(net_first, [&only_net[..], &only_hand_typed[..]].concat());
 
-    // Make sure the comparison can fail: the two evaluations search
+    // Straight from one network to another.
+    let one_after_another = run(&[&load_net, &position, go, &load_other, go, &load_net, go]);
+    assert_eq!(one_after_another, [&only_net[..], &only_other[..], &only_net[..]].concat());
+
+    // Make sure the comparison can fail: the three evaluations search
     // differently, and a hash table that is still full does make a difference.
     assert_ne!(only_net, only_hand_typed);
+    assert_ne!(only_net, only_other);
     assert_ne!(run(&[&position, go, go])[1], only_hand_typed[0]);
 }
 
@@ -240,17 +308,33 @@ fn a_line_that_makes_no_sense_changes_nothing_but_is_not_ignored_in_silence() {
         "setoption name EvalFiel value x",
         "setoption EvalFile x",
         "setoption",
+        "setoption name UseSee value yes",
+        "setoption name Hash value lots",
+        "setoption name Threads value 4",
         "bench abc",
+        "bench 2 --net some.talnet",
         "nonsense",
         "setoption name Threads value 1",
         "eval",
         "quit",
     ]);
     assert_eq!(run.code, Some(0), "{}", run.err);
-    for complaint in ["'evalfiel'", "'setoption EvalFile x'", "'setoption'", "'abc'", "'nonsense'"] {
+    for complaint in [
+        "'evalfiel'",
+        "'setoption EvalFile x'",
+        "'setoption'",
+        "'yes'",
+        "'lots'",
+        "one thread",
+        "'abc'",
+        "'--net'",
+        "'nonsense'",
+    ] {
         let found = run.out.lines().any(|line| line.starts_with("info string ") && line.contains(complaint));
         assert!(found, "nothing about {complaint} in:\n{}", run.out);
     }
-    assert!(!run.out.contains("hreads"), "{}", run.out);
+    // The one good line is not complained about, and no bench was run.
+    assert_eq!(run.out.matches("hreads").count(), 1, "{}", run.out);
+    assert!(!run.out.contains("total"), "{}", run.out);
     assert!(run.line("static evaluation").contains(HAND_TYPED));
 }

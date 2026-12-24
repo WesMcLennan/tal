@@ -29,6 +29,30 @@ fn without_a_network_the_search_is_exactly_the_old_one() {
     }
 }
 
+/// The same for every search switch that the program has. These totals also come
+/// from the program as it was before networks, so this shows two things: `bench`
+/// really uses the switches that are set, and each of them does what it did.
+#[test]
+fn bench_with_a_switch_changed_is_exactly_the_old_one_too() {
+    // Each total differs from the one with all switches at their defaults:
+    // 4,103 at depth 1, 134,211 at depth 4 and 594,203 at depth 5.
+    for (switch, value, depth, total) in [
+        ("UseNullMove", "true", 5, 385_365),
+        ("UseLateMoveReductions", "true", 5, 244_452),
+        ("UseReverseFutility", "true", 5, 591_679),
+        ("UseAspiration", "true", 5, 544_379),
+        ("UseSee", "true", 5, 389_799),
+        ("UseQuiescence", "false", 5, 417_216),
+        ("UseHashTable", "false", 4, 162_067),
+        // Without move ordering even the shallowest search is huge.
+        ("UseMoveOrdering", "false", 1, 6_972_177),
+    ] {
+        let run = tal(&[&format!("setoption name {switch} value {value}"), &format!("bench {depth}")], "");
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert_eq!(run.line("total "), format!("total {total} nodes"), "{switch} {value}, depth {depth}");
+    }
+}
+
 #[test]
 fn bench_uses_the_network_that_is_loaded_and_says_so() {
     let folder = TemporaryFolder::new();
@@ -69,7 +93,8 @@ fn bench_goes_back_to_the_old_count_when_the_network_is_gone() {
 fn a_command_line_that_makes_no_sense_is_refused() {
     let folder = TemporaryFolder::new();
     let path = folder.write("material.talnet", &material_network().to_bytes());
-    let cases: [(&[&str], &str); 15] = [
+    let bench_with_net = format!("bench 2 --net {path}");
+    let cases: [(&[&str], &str); 22] = [
         (&["--help"], "'--help'"),
         (&["benhc"], "'benhc'"),
         (&["bench", "abc"], "'abc'"),
@@ -80,12 +105,25 @@ fn a_command_line_that_makes_no_sense_is_refused() {
         (&["bench", "2", "--net"], "--net needs"),
         (&["bench", "2", "--net", ""], "--net needs"),
         (&["bench", "2", "--net", &path, "--net", &path], "'--net'"),
+        // This is how to ask for no network. After --net it makes no sense, and
+        // it must not lead to a bench of the hand-typed evaluation.
+        (&["bench", "2", "--net", "<empty>"], "--net needs"),
         (&["bench abc"], "'abc'"),
+        // Written as one command there is no --net. Ignoring it would bench the
+        // hand-typed evaluation and look like a success.
+        (&[&bench_with_net], "'--net'"),
+        (&["bench 2 --net no-such-file.talnet"], "'--net'"),
+        (&["bench 2 3"], "'3'"),
         (&["perft", "abc"], "'abc'"),
         (&["perft", "2", "3"], "'3'"),
         // A misspelt option must not lead to a run with the wrong evaluation.
         (&["setoption name EvalFiel value x", "bench 2"], "'evalfiel'"),
         (&["setoption EvalFile x", "bench 2"], "setoption name <name> value <value>"),
+        // Nor must a value that means nothing: the bench would run without the
+        // setting that was asked for.
+        (&["setoption name UseNullMove value yes", "bench 2"], "'yes'"),
+        (&["setoption name Hash value 8MB", "bench 2"], "'8MB'"),
+        (&["setoption name Move Overhead value", "bench 2"], "whole number"),
     ];
     for (args, complaint) in cases {
         let run = tal(args, "");

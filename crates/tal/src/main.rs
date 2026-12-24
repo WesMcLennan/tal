@@ -66,9 +66,9 @@ enum Outcome {
 struct Engine {
     game: Game,
     searcher: Arc<Mutex<Searcher<AnyEval>>>,
-    /// The evaluation in use, in words. For a network: which file, and its
-    /// checksum.
-    eval_label: String,
+    /// The file that the network in use came from. Means nothing while the
+    /// hand-typed evaluation is in use.
+    net_path: String,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     overhead_ms: u64,
@@ -80,12 +80,10 @@ struct Engine {
 
 impl Engine {
     fn new() -> Engine {
-        let eval = AnyEval::default();
-        let eval_label = eval.name().to_string();
         Engine {
             game: Game::startpos(),
-            searcher: Arc::new(Mutex::new(Searcher::new(eval, DEFAULT_HASH_MB))),
-            eval_label,
+            searcher: Arc::new(Mutex::new(Searcher::new(AnyEval::default(), DEFAULT_HASH_MB))),
+            net_path: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
             overhead_ms: DEFAULT_OVERHEAD_MS,
@@ -138,7 +136,11 @@ impl Engine {
                 self.game = Game::startpos();
                 self.position_ok = true;
             }
-            "setoption" => return self.set_option(line),
+            "setoption" => {
+                if let Err(problem) = self.set_option(line) {
+                    return Outcome::NotUnderstood(problem);
+                }
+            }
             "position" => self.set_position(&tokens),
             "go" => self.go(&tokens, received),
             "stop" => self.stop.store(true, Ordering::Relaxed),
@@ -156,10 +158,12 @@ impl Engine {
             "eval" => {
                 // A running search is using the evaluation, so end it first.
                 self.finish_search();
-                let score = self.searcher.lock().unwrap().eval.evaluate(self.game.position());
-                println!("static evaluation ({}): {score} centipawns for the side to move", self.eval_label);
+                let mut searcher = self.searcher.lock().unwrap();
+                let which = describe_evaluation(&searcher.eval, &self.net_path);
+                let score = searcher.eval.evaluate(self.game.position());
+                println!("static evaluation ({which}): {score} centipawns for the side to move");
             }
-            "bench" => match tokens.get(1).map_or(Ok(BENCH_DEPTH), |text| read_depth(text)) {
+            "bench" => match read_bench_command(&tokens[1..]) {
                 Ok(depth) => self.bench(depth),
                 Err(problem) => return Outcome::NotUnderstood(format!("bench not run: {problem}")),
             },
@@ -168,46 +172,43 @@ impl Engine {
         Outcome::Done
     }
 
-    fn set_option(&mut self, line: &str) -> Outcome {
-        let Some((name, value)) = parse_set_option(line) else {
-            return Outcome::NotUnderstood(format!(
-                "'{line}' does not have the form 'setoption name <name> value <value>'"
-            ));
-        };
+    /// Carries out a `setoption` line. An error means that nothing was changed,
+    /// and says why.
+    fn set_option(&mut self, line: &str) -> Result<(), String> {
+        let (name, value) = parse_set_option(line)
+            .ok_or_else(|| format!("'{line}' does not have the form 'setoption name <name> value <value>'"))?;
 
         // An option never changes in the middle of a search: end it first.
         self.finish_search();
         if name == "evalfile" {
             self.choose_evaluation(value);
-            return Outcome::Done;
+            return Ok(());
         }
 
-        let as_bool = value.eq_ignore_ascii_case("true");
+        let explain = |problem: String| format!("option '{name}' not changed: {problem}");
+        let number = || read_number(value).map_err(explain);
+        let switch = || read_switch(value).map_err(explain);
         let mut searcher = self.searcher.lock().unwrap();
         match name.as_str() {
-            "hash" => {
-                if let Ok(mb) = value.parse::<usize>() {
-                    searcher.tt.resize(mb.clamp(1, 1024));
-                }
-            }
-            "move overhead" => {
-                if let Ok(ms) = value.parse::<u64>() {
-                    self.overhead_ms = ms.min(1000);
-                }
-            }
-            "usequiescence" => searcher.features.quiescence = as_bool,
-            "usehashtable" => searcher.features.hash_table = as_bool,
-            "usemoveordering" => searcher.features.move_ordering = as_bool,
-            "usenullmove" => searcher.features.null_move = as_bool,
-            "uselatemovereductions" => searcher.features.late_move_reductions = as_bool,
-            "usereversefutility" => searcher.features.reverse_futility = as_bool,
-            "useaspiration" => searcher.features.aspiration = as_bool,
-            "usesee" => searcher.features.see = as_bool,
+            "hash" => searcher.tt.resize(number()?.clamp(1, 1024) as usize),
+            "move overhead" => self.overhead_ms = number()?.min(1000),
+            "usequiescence" => searcher.features.quiescence = switch()?,
+            "usehashtable" => searcher.features.hash_table = switch()?,
+            "usemoveordering" => searcher.features.move_ordering = switch()?,
+            "usenullmove" => searcher.features.null_move = switch()?,
+            "uselatemovereductions" => searcher.features.late_move_reductions = switch()?,
+            "usereversefutility" => searcher.features.reverse_futility = switch()?,
+            "useaspiration" => searcher.features.aspiration = switch()?,
+            "usesee" => searcher.features.see = switch()?,
             // Listed because chess apps expect it. 1 is the only choice.
-            "threads" => {}
-            _ => return Outcome::NotUnderstood(format!("there is no option called '{name}'")),
+            "threads" => {
+                if number()? != 1 {
+                    return Err(explain(String::from("Tal searches with one thread")));
+                }
+            }
+            _ => return Err(format!("there is no option called '{name}'")),
         }
-        Outcome::Done
+        Ok(())
     }
 
     /// Switches to the network in the file at `path`, or back to the
@@ -220,38 +221,31 @@ impl Engine {
     ///
     /// No search may be running when this is called.
     fn choose_evaluation(&mut self, path: &str) {
-        let (eval, label) = if path.is_empty() || path == "<empty>" {
-            let eval = AnyEval::default();
-            let label = eval.name().to_string();
-            (eval, label)
+        let eval = if asks_for_hand_typed(path) {
+            AnyEval::default()
         } else {
             match load_network(path) {
-                Ok(net_eval) => {
-                    let checksum = net_eval.network().file_checksum();
-                    let label = format!("network {path}, checksum {checksum:016x}");
-                    (AnyEval::Net(Box::new(net_eval)), label)
-                }
+                Ok(net_eval) => AnyEval::Net(Box::new(net_eval)),
                 Err(problem) => give_up(&format!("cannot use the network {path}: {problem}")),
             }
         };
 
+        self.net_path = path.to_string();
         let mut searcher = self.searcher.lock().unwrap();
         searcher.eval = eval;
         // The hash table is full of scores the old evaluation gave. Mixed with
         // scores from the new one they would be nonsense, so forget them all.
         // (The rest of what a search remembers is wiped whenever one starts.)
         searcher.new_game();
-        drop(searcher);
-
-        self.eval_label = label;
-        println!("info string evaluation: {}", self.eval_label);
+        println!("info string evaluation: {}", describe_evaluation(&searcher.eval, &self.net_path));
     }
 
     /// Runs `bench` with the switches and the evaluation now in use.
     fn bench(&mut self, depth: u32) {
         self.finish_search();
         let searcher = self.searcher.lock().unwrap();
-        run_bench(depth, searcher.features, searcher.eval.fresh(), self.eval_label.clone());
+        let eval_label = describe_evaluation(&searcher.eval, &self.net_path);
+        run_bench(depth, searcher.features, searcher.eval.fresh(), eval_label);
     }
 
     fn set_position(&mut self, tokens: &[&str]) {
@@ -432,11 +426,62 @@ fn parse_set_option(line: &str) -> Option<(String, &str)> {
     Some((name.join(" "), rest.trim()))
 }
 
+/// Reads what follows `bench` when it is given as a UCI command: a depth, or
+/// nothing at all.
+///
+/// Anything more is refused. Someone who types `bench 5 --net <file>` here wants
+/// to measure that network. Doing the bench without it would measure the wrong
+/// evaluation and look like a success.
+fn read_bench_command(words: &[&str]) -> Result<u32, String> {
+    match words {
+        [] => Ok(BENCH_DEPTH),
+        [depth] => read_depth(depth),
+        [_, extra, ..] => Err(format!(
+            "after the depth there is nothing else to say here, but there was '{extra}'. To bench a network, \
+             first give 'setoption name EvalFile value <file>', or start Tal as: tal bench <depth> --net <file>"
+        )),
+    }
+}
+
 /// Reads a search depth: a whole number, 1 or more.
 fn read_depth(text: &str) -> Result<u32, String> {
     match text.parse() {
         Ok(depth) if depth >= 1 => Ok(depth),
         _ => Err(format!("'{text}' is not a depth (a whole number, 1 or more)")),
+    }
+}
+
+/// Reads the value of an option that is a whole number.
+fn read_number(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("'{text}' is not a whole number, 0 or more"))
+}
+
+/// Reads the value of an option that is either on or off.
+fn read_switch(text: &str) -> Result<bool, String> {
+    match text.to_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("'{text}' is neither 'true' nor 'false'")),
+    }
+}
+
+/// True if this value of the option `EvalFile` means "no network, please". UCI
+/// has no way to send an empty text, so apps send the word `<empty>` instead.
+fn asks_for_hand_typed(path: &str) -> bool {
+    path.is_empty() || path == "<empty>"
+}
+
+/// Says in words which evaluation this is. For a network: its file, and the
+/// checksum that tells it from every other network.
+///
+/// This looks at the evaluation itself every time, instead of remembering what
+/// was asked for. So if the two ever differed, Tal's own output would show it.
+fn describe_evaluation(eval: &AnyEval, net_path: &str) -> String {
+    match eval {
+        AnyEval::Pst(hand_typed) => hand_typed.name().to_string(),
+        AnyEval::Net(net_eval) => {
+            format!("network {net_path}, checksum {:016x}", net_eval.network().file_checksum())
+        }
     }
 }
 
@@ -599,7 +644,7 @@ fn run_arguments(engine: &mut Engine, args: &[String]) -> Result<(), String> {
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 if arg == "--net" && net.is_none() {
-                    let path = rest.next().filter(|path| !path.trim().is_empty());
+                    let path = rest.next().filter(|path| !asks_for_hand_typed(path.trim()));
                     net = Some(path.ok_or("--net needs the path of a network file after it")?);
                 } else if depth.is_none() && !arg.starts_with('-') {
                     depth = Some(read_depth(arg)?);
