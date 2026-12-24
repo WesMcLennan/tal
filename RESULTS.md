@@ -344,3 +344,41 @@ Step 2, late-move reductions with principal variation search
   from its median.
 - Steps 3 to 5 are played later in the same chain of matches, after the
   first test of a neural network.
+
+### Phase 2, round 1: the first neural network (training)
+
+Rules fixed before any network was trained (`matches/README.md`, "The plan
+for Phase 2, round 1"). One program plays itself: the frozen build
+`builds/tal-p2r1` with the neural network `nets/tal-r1-a1.talnet` against the
+same build with the hand-typed evaluation. The search is the same on both
+sides, so the evaluation is the only difference. What is tested here is
+**training** (supervised learning: the network copies Stockfish's scores of
+positions from Tal's own games), not a code change. How the network was made
+is in `nets/README.md`. Games at 10 seconds + 0.1 per move.
+
+Attempt 1, the 20-game trial: **clean, so the real test may start. Not a
+strength measurement.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|---|
+| `net-a1-trial` | Tal-net-a1 | Tal-handtyped | 10+0.1 | 20 | 17 / 2 / 1 | 90.0% | +382 (95% interval +228 to beyond measuring) |
+
+- What the trial is for: to see that the network side plays whole games
+  without crashes, illegal moves or losses on time, before thousands of
+  games are spent on the test. There were none, on either side. Our count of
+  the saved games agrees with the referee's own count.
+- Before the first game the script asked each side which evaluation it
+  uses, as it does for every match with a network. The match's own copy of
+  the network has the sha256 that `nets/README.md` lists (4ea51de0...).
+- **Twenty games decide nothing**, and the plan said so in advance. The Elo
+  figure is printed because every match's figure is printed. With a score
+  this lopsided its lower end is too confident: a more cautious method (a
+  Wilson interval) puts it near +146. The sequential test that follows is
+  what counts.
+- The network side searched fewer positions: 5.69 million a second against
+  6.72 million for the hand-typed side. Working out a network's score costs
+  more than the hand-typed one. The match is fair all the same: both sides
+  get the same clock, which is how the network has to earn its place.
+- Played 24 December 2026, 15:00 to 15:05, with no helpers and no other
+  match. The main chat looked in from about 15:00 to 15:02 to write up v0.2
+  step 2.

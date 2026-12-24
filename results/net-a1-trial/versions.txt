@@ -1,0 +1,17 @@
+match:        net-a1-trial
+started:      2026-12-24 15:00:28 UTC
+settings:     matches/net-a1-trial.conf at git commit 4ca34990b3acbb9fe69d7b04ae845fa399f0ecbb
+engine 1:     Tal-net-a1
+  program:    builds/tal-p2r1
+  reports as: id name Tal 0.2.0-dev
+  sha256:     75eb144b2c9bccf0035f0477229b4a6c89d7a95577d7917185a6221d3d6de372
+  network 1:  nets/tal-r1-a1.talnet sha256 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0
+  built from: git commit 58e601ac1b22b941d4862c740f7d23eb44d26128
+engine 2:     Tal-handtyped
+  program:    builds/tal-p2r1
+  reports as: id name Tal 0.2.0-dev
+  sha256:     75eb144b2c9bccf0035f0477229b4a6c89d7a95577d7917185a6221d3d6de372
+  built from: git commit 58e601ac1b22b941d4862c740f7d23eb44d26128
+referee:      fastchess alpha 1.8.3 20261107-d7b47e8
+openings:     openings/8moves_v3.pgn sha256 5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e
+computer:     Apple A18 Pro, macOS 27.2.1

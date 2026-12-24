@@ -1,0 +1,19 @@
+{
+  "match": "net-a1-trial",
+  "engine1": "Tal-net-a1",
+  "engine2": "Tal-handtyped",
+  "games_expected": 20,
+  "games_played": 20,
+  "games_unfinished": 0,
+  "wins": 17,
+  "draws": 2,
+  "losses": 1,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 0,
+  "score": 0.9,
+  "elo": 381.69700377572985,
+  "elo_low": 228.34955506372984,
+  "elo_high": null,
+  "matches_referee_count": true
+}
