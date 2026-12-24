@@ -18,14 +18,16 @@
 //! One more thing is taken from a manifest: how many examples at the end of the
 //! file are its **validation set**. In a pool of self-play games these come from
 //! whole games that are nowhere else in the file. Any other number would mix
-//! the two parts, and then the validation loss looks better than it is.
+//! the two parts, and then the validation loss looks better than it is. So if
+//! the manifest also gives a checksum of these examples, it is compared too.
 
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use tal_core::nnue::RunningChecksum;
-use tal_data::manifest::VALIDATION_LINE;
+use tal_data::manifest::{VALIDATION_LINE, VALIDATION_SHA256_LINE};
 use tal_data::sha256::Sha256;
 
 use crate::data::DataFile;
@@ -73,7 +75,11 @@ impl Manifests {
             return Ok((false, "none was found next to the data file".to_string()));
         };
         let name = &manifest.name;
-        Ok(match manifest.compare(data)? {
+        let compared = manifest.compare(data)?;
+        if let Some(set) = self.validation_set(data.examples())? {
+            manifest.compare_validation_set(data, set)?;
+        }
+        Ok(match compared {
             Some(what) => (true, format!("{name} gives the same {what} as the data file has")),
             None => (false, format!("{name} gives no checksum, so it may belong to another file")),
         })
@@ -135,7 +141,7 @@ impl Manifest {
             let Some((name, expected)) = self.lines(&names).next_back() else { continue };
             let (what, found) = match name {
                 "data_checksum_fnv1a" => ("FNV-1a checksum", fnv1a_of(data)?),
-                "sha256" => ("SHA-256 checksum", sha256_of(data)?),
+                "sha256" => ("SHA-256 checksum", sha256_of(data, 0..data.examples())?),
                 _ => ("size", data.bytes().to_string()),
             };
             if !found.eq_ignore_ascii_case(expected) {
@@ -152,6 +158,24 @@ impl Manifest {
         }
         Ok(compared)
     }
+
+    /// Makes sure that the last `set` examples are the validation set that this
+    /// manifest means, if it gives a checksum of them. Nothing else would show
+    /// that the number is wrong: the file as a whole is still the right one.
+    fn compare_validation_set(&self, data: &mut DataFile, set: u64) -> Result<(), String> {
+        let Some((name, expected)) = self.lines(&[VALIDATION_SHA256_LINE]).next_back() else { return Ok(()) };
+        let examples = data.examples();
+        let found = sha256_of(data, examples - set..examples)?;
+        if found.eq_ignore_ascii_case(expected) {
+            return Ok(());
+        }
+        Err(format!(
+            "{} says that the last {set} examples of {} are its validation set, but they are not. '{name}' should be \
+             {expected}, but it is {found}. With a wrong number, positions from the same games would be in both parts",
+            self.name,
+            data.name()
+        ))
+    }
 }
 
 /// The checksum of a whole data file as `tal-gen` writes it.
@@ -165,11 +189,10 @@ fn fnv1a_of(data: &mut DataFile) -> Result<String, String> {
     Ok(format!("{:016x}", sum.value()))
 }
 
-/// The checksum of a whole data file as `tal-data` writes it.
-fn sha256_of(data: &mut DataFile) -> Result<String, String> {
+/// The checksum of these examples as `tal-data` writes it.
+fn sha256_of(data: &mut DataFile, which: Range<u64>) -> Result<String, String> {
     let mut sum = Sha256::new();
-    let everything = 0..data.examples();
-    data.for_each_chunk(everything, |_, examples| {
+    data.for_each_chunk(which, |_, examples| {
         sum.update(examples.as_flattened());
         Ok(())
     })?;
@@ -258,6 +281,30 @@ mod tests {
             let error = read(&line(wrong)).unwrap_err();
             assert!(error.contains("data.bin.manifest.txt") && error.contains("not a number"), "{wrong}: {error}");
         }
+    }
+
+    #[test]
+    fn a_wrong_size_of_the_validation_set_is_noticed() {
+        let folder = TempFolder::new("manifest-validation");
+        // Three examples: 32 times 1, 32 times 2 and 32 times 3.
+        fs::write(folder.path("data.bin"), [[1u8; 32], [2; 32], [3; 32]].concat()).unwrap();
+        let mut data = DataFile::open(&folder.path("data.bin")).unwrap();
+        let mut compare = |text: &str| Manifests { own: Some(manifest(text)), folder: None }.compare(&mut data);
+        // The checksums of the last one and of the last two, from `shasum -a 256`.
+        let one = "648aa5c579fb30f38af744d97d6ec840c7a91277a499a0d780f3e7314eca090b";
+        let two = "27f32fbbfac2fbbbce58b10752144b5a7446d4b91e4ba90ffdee305e915980e8";
+        let text = |set: u64, sum: &str| {
+            format!("[pool]\nvalidation set, records at the end: {set}\nvalidation set, sha256 of these records: {sum}\n")
+        };
+        assert!(compare(&text(1, one)).is_ok() && compare(&text(2, two)).is_ok());
+        for (set, sum) in [(1, two), (2, one), (2, "")] {
+            let error = compare(&text(set, sum)).unwrap_err();
+            assert!(error.contains(&format!("the last {set} examples of data.bin")) && error.contains("not"), "{error}");
+        }
+        // Without the checksum there is nothing to compare with. And in a small
+        // sample of the file there is no such set.
+        assert!(compare("[pool]\nvalidation set, records at the end: 2\n").is_ok());
+        assert!(compare(&text(3, one)).is_ok());
     }
 
     #[test]

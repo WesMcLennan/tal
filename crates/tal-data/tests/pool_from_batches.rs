@@ -14,14 +14,17 @@ use tal_data::manifest::Manifest;
 use tal_data::mirror::mirror;
 use tal_data::point_of_view::ScoresFrom;
 use tal_data::pool::{self, Settings, PILE_SIZE};
-use tal_data::record::{Record, RESULT_UNKNOWN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
+use tal_data::record::{
+    Record, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY,
+};
 use tal_data::rng::Rng;
 use tal_data::sha256::sha256;
 
-/// Positions of random games, as tal-gen could have saved them. A few are
-/// copies of earlier ones, half of these mirrored, with a score that differs
-/// a little or a lot. And a few are on the block-list, as if the batch had
-/// been made with an older list.
+/// Positions of random games, as tal-gen could have saved them: scored at depth
+/// 8, no score beyond 2,000, and the side that is clearly ahead usually wins. A
+/// few are copies of earlier ones, half of these mirrored, with a score that
+/// differs a little or a lot. And a few are on the block-list, as if the batch
+/// had been made with an older list.
 fn sample_records(seed: u64, count: usize) -> Vec<Record> {
     let mut samples = Samples::new(seed, ScoresFrom::White);
     let mut rng = Rng::new(seed);
@@ -35,13 +38,18 @@ fn sample_records(seed: u64, count: usize) -> Vec<Record> {
             }
             1..=5 if !all.is_empty() => {
                 let old = all[rng.below(all.len() as u64) as usize];
-                let score = old.score + rng.below(301) as i16 - 150;
+                let score = (old.score + rng.below(301) as i16 - 150).clamp(-2_000, 2_000);
                 let copy = Record { score, ..old };
                 if rng.below(2) == 0 { copy } else { mirror(&copy) }
             }
             _ => {
                 let Ok(record) = samples.next_sample().answer else { continue };
-                Record { result: rng.below(3) as u8, source: SOURCE_STOCKFISH_LABELLED, ..record }
+                let result = match record.score {
+                    300.. if rng.below(10) > 0 => RESULT_WIN,
+                    ..=-300 if rng.below(10) > 0 => RESULT_LOSS,
+                    _ => rng.below(3) as u8,
+                };
+                Record { result, depth: 8, source: SOURCE_STOCKFISH_LABELLED, ..record }
             }
         };
         all.push(record);
@@ -183,11 +191,11 @@ fn what_counts_as_a_repeat() {
         // It is new that Black, a rook behind, is to move here.
         scored(rook_behind, -480),
         // The mirror image is the same position. 101 centipawns are far, in
-        // either direction. And so are scores that are as far apart as can be.
+        // either direction. And so is the lowest score that a batch can hold.
         scored(rook_ahead_mirrored, 580),
         scored(rook_ahead_mirrored, 581),
         scored(rook_ahead, 379),
-        Record { score: i16::MIN, ..scored(rook_ahead, 0) },
+        scored(rook_ahead, -2_000),
         // What counts is the first score, not the one just before.
         scored(rook_ahead, 480),
     ];
@@ -386,18 +394,31 @@ fn the_manifest_says_where_everything_came_from() {
     let folder = Folder::new("batches-manifest");
     three_batches(&folder, 2_000);
     // One batch with Tal's own scores, and one from the next version of
-    // tal-gen, which was given its files with all their folders.
+    // tal-gen, which was given its files with all their folders. In that one,
+    // Tal played with a network.
     let own: Vec<Record> =
         sample_records(4, 1_000).iter().map(|record| Record { source: SOURCE_TAL_SELFPLAY, ..*record }).collect();
     write_batch(&folder.path("d.bin"), 4, &own);
     let lines = folder.read_text("d.bin.manifest.txt");
     let lines = lines.lines().filter(|line| !line.starts_with("label_")).collect::<Vec<_>>().join("\n");
-    let own_scores = "evaluation = hand-typed\nlabel_engine = none (the scores are Tal's own)";
-    folder.write("d.bin.manifest.txt", lines.replace("evaluation = hand-typed", own_scores));
+    let own_scores = "label_engine = none (the scores are Tal's own)\nopening_half_moves = 8";
+    folder.write("d.bin.manifest.txt", lines.replace("opening_half_moves = 8", own_scores));
     let text = folder.read_text("c.bin.manifest.txt");
-    folder.write("c.bin.manifest.txt", newer(&text));
+    let hand_typed = "hand-typed (material + piece-square tables)";
+    let network = "network /home/ann/nets/one.talnet, checksum 21446cf9104a8847";
+    folder.write("c.bin.manifest.txt", newer(&text).replace(hand_typed, network));
 
-    pool(&folder, "pool.bin", &["--seed", "3"], &["a.bin", "b.bin", "c.bin", "d.bin"]).ok();
+    let report = pool(&folder, "pool.bin", &["--seed", "3"], &["a.bin", "b.bin", "c.bin", "d.bin"]).ok().out;
+    assert!(report.contains("WARNING: the scores come from more than one teacher."), "{report}");
+    // The same teacher with two depths is no reason for a warning.
+    let shallow: Vec<Record> = sample_records(5, 300).iter().map(|record| Record { depth: 6, ..*record }).collect();
+    write_batch(&folder.path("e.bin"), 5, &shallow);
+    let lines = folder.read_text("e.bin.manifest.txt").replace("label_depth = 8", "label_depth = 6");
+    folder.write("e.bin.manifest.txt", lines);
+    let report = pool(&folder, "same.bin", &["--seed", "3"], &["a.bin", "e.bin"]).ok().out;
+    assert!(!report.contains("WARNING"), "{report}");
+    let depths = "Scores from: stockfish (id name Stockfish 19) at depth 6, and stockfish (id name Stockfish 19) at depth 8\n";
+    assert!(report.contains(depths), "{report}");
     let text = folder.read_text("pool.bin.manifest.txt");
     let manifest = Manifest::from_text(&text).unwrap();
     assert!(text.starts_with("[pool]\nstatus: VALID\nprogram: tal-data 0."), "{text}");
@@ -412,6 +433,9 @@ fn the_manifest_says_where_everything_came_from() {
         ("input files", "4"),
         ("input 1", "a.bin"),
         ("input 1 made by", "tal-gen 0.2.0-dev selfplay, seed 1"),
+        ("input 1 program commit", "not recorded"),
+        ("input 1 evaluation", "hand-typed (material + piece-square tables)"),
+        ("input 1 block-list checksum", "6e2a463b2220b146"),
         ("input 1 scored by", stockfish),
         ("input 1 bytes", "64000"),
         ("input 1 sha256", &hash_of("a.bin")),
@@ -419,6 +443,8 @@ fn the_manifest_says_where_everything_came_from() {
         ("input 1 records", "2000"),
         ("input 3", "c.bin"),
         ("input 3 made by", "tal-gen 0.2.0-dev selfplay, seed 3"),
+        ("input 3 program commit", "be09b1e plus changes"),
+        ("input 3 evaluation", "network one.talnet, checksum 21446cf9104a8847"),
         ("input 3 scored by", stockfish),
         ("input 3 manifest sha256", &hash_of("c.bin.manifest.txt")),
         ("input 4", "d.bin"),
@@ -595,12 +621,43 @@ fn records_that_make_no_sense_are_refused() {
     refused("batches-source", source, &ALL, "record 2: its source is 2, but the manifest means source 3");
     let result = with_second_record(|record| record[26] = RESULT_UNKNOWN);
     refused("batches-result", result, &ALL, "record 2: the result of the game is missing");
+    let depth = with_second_record(|record| record[30] = 7);
+    refused("batches-depth", depth, &ALL, "record 2: its depth is 7, but the manifest says depth 8");
+    let too_high = with_second_record(|record| record[24..26].copy_from_slice(&2_001i16.to_le_bytes()));
+    refused("batches-high", too_high, &ALL, "record 2: its score is 2001 centipawns, but the manifest says");
+    let too_low = with_second_record(|record| record[24..26].copy_from_slice(&i16::MIN.to_le_bytes()));
+    refused("batches-low", too_low, &ALL, "record 2: its score is -32768 centipawns, but the manifest says");
 
     // Without a change, there is nothing wrong with this record.
     let folder = Folder::new("batches-sense");
     three_batches(&folder, 300);
     with_second_record(|_| {})(&folder);
     pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
+}
+
+#[test]
+fn scores_that_do_not_fit_the_games_are_refused() {
+    // The file, its checksum and its manifest are all in order here. But the
+    // program that wrote it had a mistake in it.
+    let folder = Folder::new("batches-wrong-side");
+    three_batches(&folder, 6_000);
+    let good = folder.read("b.bin");
+    let spoil = |change: fn(&Record) -> i16| {
+        let mut data = good.clone();
+        for bytes in data.chunks_mut(32) {
+            let score = change(&Record::from_bytes((&*bytes).try_into().unwrap()).unwrap());
+            bytes[24..26].copy_from_slice(&score.to_le_bytes());
+        }
+        folder.write("b.bin.manifest.txt", manifest("b.bin", 2, &data));
+        folder.write("b.bin", data);
+        pool(&folder, "pool.bin", &["--seed", "3"], &ALL)
+    };
+    spoil(|record| -record.score).failed(1, "b.bin: the scores do not fit the games");
+    // From White's point of view, half of them are still right.
+    let from_whites_side = |record: &Record| if record.side_to_move().idx() == 0 { record.score } else { -record.score };
+    spoil(from_whites_side).failed(1, "b.bin: the scores do not fit the games");
+    assert!(!folder.path("pool.bin").exists() && !folder.path("pool.bin.part").exists());
+    spoil(|record| record.score).ok();
 }
 
 #[test]

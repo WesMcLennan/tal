@@ -15,6 +15,11 @@
 //! So a batch is good if its manifest is whole and describes exactly this
 //! file. The counts in the manifest are added up again, and the checksum in
 //! it is compared with the file.
+//!
+//! All of that would also be right if tal-gen had a mistake in it and saved
+//! nonsense. So the scores are looked at too: how deep the teacher searched,
+//! how large they are, and whether the side that is clearly ahead usually won
+//! the game (`Sense`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +28,9 @@ use tal_core::nnue::RunningChecksum;
 use tal_core::types::PieceType;
 
 use crate::manifest::{bare_name, beside, VALID};
-use crate::record::{Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
+use crate::record::{
+    Record, RECORD_BYTES, RESULT_DRAW, RESULT_UNKNOWN, RESULT_WIN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY,
+};
 use crate::record_file::RecordFile;
 use crate::sha256::{sha256, Sha256};
 
@@ -48,9 +55,20 @@ pub struct Claims {
     pub checksum: u64,
     /// The program and the seed of the games.
     pub made_by: String,
+    /// The commit this program was built from. The first batches do not say it.
+    pub commit: String,
+    /// How Tal judged positions while it played: hand-typed or a network.
+    pub evaluation: String,
+    /// The checksum of the block-list the program had.
+    pub blocklist: String,
     /// Who gave the positions their scores.
-    pub scored_by: String,
-    /// The same as a number: the `source` of every record.
+    pub teacher: String,
+    /// How deep the teacher searched for each of them. `None` if it was Tal
+    /// itself, because then the depth is another one for every position.
+    pub depth: Option<u8>,
+    /// Positions with a score further from 0 than this were not saved.
+    pub score_limit: u64,
+    /// The teacher as a number: the `source` of every record.
     pub source: u8,
 }
 
@@ -94,13 +112,15 @@ impl Batch {
         let mut file = RecordFile::open(&self.path)?;
         let mut sha256 = Sha256::new();
         let mut checksum = RunningChecksum::new();
+        let mut sense = Sense::default();
         while let Some(record) = file.next_record()? {
-            check(&record, self.claims.source)
+            check(&record, &self.claims)
                 .map_err(|problem| trouble(format!("record {}: {problem}", file.total() - file.left())))?;
             // Exactly the 32 bytes the record was made from.
             let bytes = record.to_bytes();
             sha256.update(&bytes);
             checksum.add(&bytes);
+            sense.look_at(&record);
             visit(&record, &bytes);
         }
         if checksum.value() != self.claims.checksum {
@@ -111,27 +131,113 @@ impl Batch {
                 self.claims.checksum
             )));
         }
+        sense.check().map_err(trouble)?;
         Ok(sha256.finish())
     }
 }
 
 /// Refuses records that tal-gen cannot have written for this batch.
-fn check(record: &Record, source: u8) -> Result<(), String> {
+fn check(record: &Record, claims: &Claims) -> Result<(), String> {
     let mut kings = [0; 2];
     record.for_each_piece(|color, kind, _| kings[color.idx()] += u32::from(kind == PieceType::King));
     if kings != [1, 1] {
         return Err(format!("White has {} kings and Black has {}", kings[0], kings[1]));
     }
-    if record.source != source {
-        return Err(format!("its source is {}, but the manifest means source {source}", record.source));
+    if record.source != claims.source {
+        return Err(format!("its source is {}, but the manifest means source {}", record.source, claims.source));
     }
     if record.result == RESULT_UNKNOWN {
         return Err("the result of the game is missing".to_string());
     }
+    if let Some(depth) = claims.depth.filter(|depth| *depth != record.depth) {
+        return Err(format!("its depth is {}, but the manifest says depth {depth}", record.depth));
+    }
+    if u64::from(record.score.unsigned_abs()) > claims.score_limit {
+        return Err(format!(
+            "its score is {} centipawns, but the manifest says that no score is beyond {}",
+            record.score, claims.score_limit
+        ));
+    }
     Ok(())
 }
 
+/// A side is clearly ahead if the teacher's score says so by at least this
+/// many centipawns.
+const CLEARLY_AHEAD: u16 = 300;
+
+/// With fewer positions than this, a share of them says little.
+const ENOUGH_TO_JUDGE: u64 = 1_000;
+
+/// Of 100 positions with a side clearly ahead, in games that were not drawn,
+/// this side must have won at least so many. In each of the first 35 batches it
+/// won 92 or 93. With the wrong sign in front of every score it would be 8, and
+/// with scores from White's point of view about 50.
+const MUST_HAVE_WON: u64 = 70;
+
+/// Compares the scores of a batch with how its games ended. This finds mistakes
+/// that no checksum can find.
+#[derive(Default)]
+struct Sense {
+    records: u64,
+    /// Positions with a side clearly ahead, in games that were not drawn.
+    clear: u64,
+    /// In how many of them this side won the game.
+    won: u64,
+}
+
+impl Sense {
+    fn look_at(&mut self, record: &Record) {
+        self.records += 1;
+        if record.score.unsigned_abs() >= CLEARLY_AHEAD && record.result != RESULT_DRAW {
+            self.clear += 1;
+            // Score and result are both from the point of view of the side to
+            // move.
+            self.won += u64::from((record.score > 0) == (record.result == RESULT_WIN));
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let Sense { records, clear, won } = self;
+        // In the first 35 batches nearly every second position was clear.
+        if *records >= 100 * ENOUGH_TO_JUDGE && *clear < ENOUGH_TO_JUDGE {
+            return Err(format!(
+                "in only {clear} of {records} positions the score is {CLEARLY_AHEAD} centipawns or more for a side, \
+                 in a game that was not drawn. That is far too few, so something is wrong with the scores"
+            ));
+        }
+        if *clear >= ENOUGH_TO_JUDGE && won * 100 < clear * MUST_HAVE_WON {
+            return Err(format!(
+                "the scores do not fit the games. In {clear} positions the score is {CLEARLY_AHEAD} centipawns or more \
+                 for a side, in a game that was not drawn, but this side won only {won} of them. Perhaps the scores have \
+                 the wrong sign or are not from the point of view of the side to move"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The evaluation as tal-gen writes it, but without the folders of the
+/// network's file. They could hold the name of a person.
+fn without_folders(evaluation: &str) -> Result<String, String> {
+    if evaluation.starts_with("hand-typed (") && !evaluation.contains('/') {
+        return Ok(evaluation.to_string());
+    }
+    evaluation
+        .strip_prefix("network ")
+        .and_then(|rest| rest.rsplit_once(", checksum "))
+        .map(|(file, checksum)| format!("network {}, checksum {checksum}", bare_name(Path::new(file))))
+        .ok_or_else(|| format!("'evaluation = {evaluation}' is neither hand-typed nor a network"))
+}
+
 impl Claims {
+    /// The teacher, and how deep it searched.
+    pub fn scored_by(&self) -> String {
+        match self.depth {
+            Some(depth) => format!("{} at depth {depth}", self.teacher),
+            None => self.teacher.clone(),
+        }
+    }
+
     /// Reads a manifest of tal-gen and adds up its counts.
     fn from_text(text: &str) -> Result<Claims, String> {
         let lines = Lines::from_text(text)?;
@@ -153,20 +259,26 @@ impl Claims {
             .and_then(|text| u64::from_str_radix(text, 16).ok())
             .ok_or_else(|| format!("'data_checksum_fnv1a = {checksum}' is not a checksum"))?;
         let engine = lines.get("label_engine")?;
-        let (scored_by, source) = if engine.starts_with("none (") {
-            ("Tal itself".to_string(), SOURCE_TAL_SELFPLAY)
+        let (teacher, depth, source) = if engine.starts_with("none (") {
+            ("Tal itself".to_string(), None, SOURCE_TAL_SELFPLAY)
         } else {
             // The engine may have been started by its full path, and folder
             // names do not belong into the pool's manifest.
             let (engine, name_line) = (bare_name(Path::new(engine)), lines.get("label_engine_name_line")?);
             let depth = lines.number("label_depth")?;
-            (format!("{engine} ({name_line}) at depth {depth}"), SOURCE_STOCKFISH_LABELLED)
+            let depth = u8::try_from(depth).map_err(|_| format!("no record can hold 'label_depth = {depth}'"))?;
+            (format!("{engine} ({name_line})"), Some(depth), SOURCE_STOCKFISH_LABELLED)
         };
         Ok(Claims {
             records: lines.number("positions_saved")?,
             checksum,
             made_by: format!("{program}, seed {}", lines.number("seed")?),
-            scored_by,
+            commit: lines.find("program_commit").unwrap_or("not recorded").to_string(),
+            evaluation: without_folders(lines.get("evaluation")?)?,
+            blocklist: lines.find("blocklist_checksum").unwrap_or("none").to_string(),
+            teacher,
+            depth,
+            score_limit: lines.number("score_limit_centipawns")?,
             source,
         })
     }
@@ -256,6 +368,7 @@ impl<'a> Lines<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::RESULT_LOSS;
 
     /// The lines of a manifest that are looked at, with numbers that add up.
     const GOOD: &str = "\
@@ -264,11 +377,13 @@ mod tests {
 program = tal-gen 0.2.0-dev selfplay
 games = 3
 seed = 1001
+evaluation = hand-typed (material + piece-square tables)
 search_switches = Features { quiescence: true, see: false }
 label_engine = /home/ann/bin/stockfish
 label_engine_name_line = id name Stockfish 19
 label_depth = 8
 opening_half_moves = 8
+score_limit_centipawns = 2000
 games_played = 3
 white_wins = 1
 black_wins = 0
@@ -291,16 +406,30 @@ data_checksum_fnv1a = 00000000000000ab
             records: 240,
             checksum: 0xab,
             made_by: "tal-gen 0.2.0-dev selfplay, seed 1001".to_string(),
-            scored_by: "stockfish (id name Stockfish 19) at depth 8".to_string(),
+            commit: "not recorded".to_string(),
+            evaluation: "hand-typed (material + piece-square tables)".to_string(),
+            blocklist: "none".to_string(),
+            teacher: "stockfish (id name Stockfish 19)".to_string(),
+            depth: Some(8),
+            score_limit: 2000,
             source: SOURCE_STOCKFISH_LABELLED,
         };
         assert_eq!(claims, expected);
+        assert_eq!(claims.scored_by(), "stockfish (id name Stockfish 19) at depth 8");
+
+        // With a network, a block-list and the commit of a newer tal-gen.
+        let more = GOOD.replace("hand-typed (material + piece-square tables)", "network /home/ann/a net.talnet, checksum ab")
+            + "program_commit = c0ffee plus changes\nblocklist_checksum = 6e2a463b2220b146\n";
+        let claims = Claims::from_text(&more).unwrap();
+        assert_eq!(claims.evaluation, "network a net.talnet, checksum ab");
+        assert_eq!((claims.commit.as_str(), claims.blocklist.as_str()), ("c0ffee plus changes", "6e2a463b2220b146"));
 
         // Without a label engine, those lines are missing.
         let own = GOOD.replace("/home/ann/bin/stockfish", "none (the scores are Tal's own)");
         let own: String = own.split_inclusive('\n').filter(|line| !line.starts_with("label_engine_")).collect();
         let claims = Claims::from_text(&own).unwrap();
-        assert_eq!((claims.scored_by.as_str(), claims.source), ("Tal itself", SOURCE_TAL_SELFPLAY));
+        assert_eq!((claims.scored_by().as_str(), claims.source), ("Tal itself", SOURCE_TAL_SELFPLAY));
+        assert_eq!(claims.depth, None);
 
         // A status would do no harm if it is the right one.
         assert!(Claims::from_text(&format!("{GOOD}status = VALID\n")).is_ok());
@@ -335,6 +464,9 @@ data_checksum_fnv1a = 00000000000000ab
             ("opening_half_moves = 8", "opening_half_moves = 18446744073709551615", "all half-moves"),
             ("00000000000000ab", "ab", "is not a checksum"),
             ("00000000000000ab", "00000000000000ag", "is not a checksum"),
+            ("label_depth = 8", "label_depth = 256", "no record can hold"),
+            ("evaluation = hand-typed (", "evaluation = guesses (", "neither hand-typed nor a network"),
+            ("evaluation = hand-typed (", "evaluation = hand-typed (/home/ann/", "neither hand-typed nor a network"),
         ] {
             assert!(GOOD.contains(old), "{old}");
             let problem = Claims::from_text(&GOOD.replace(old, new)).unwrap_err();
@@ -347,6 +479,40 @@ data_checksum_fnv1a = 00000000000000ab
             assert!(Claims::from_text(&without).is_err(), "nobody missed '{line}'");
         }
         assert!(Claims::from_text("").unwrap_err().contains("no line 'program'"));
+    }
+
+    /// What becomes of a batch with these positions: how many, with which score,
+    /// and how the game ended for the side to move.
+    fn judge(positions: &[(u64, i16, u8)]) -> Result<(), String> {
+        let position = tal_core::position::Position::startpos();
+        let mut sense = Sense::default();
+        for &(count, score, result) in positions {
+            let any = Record::from_position(&position, 0, result, 8, SOURCE_STOCKFISH_LABELLED).unwrap();
+            (0..count).for_each(|_| sense.look_at(&Record { score, ..any }));
+        }
+        sense.check()
+    }
+
+    #[test]
+    fn scores_have_to_fit_the_games() {
+        // 70 of 100 are enough, whichever side is to move.
+        assert_eq!(judge(&[(400, 300, RESULT_WIN), (300, -300, RESULT_LOSS), (300, 900, RESULT_LOSS)]), Ok(()));
+        for wrong in [
+            [(400, 300, RESULT_WIN), (299, -300, RESULT_LOSS), (301, 900, RESULT_LOSS)],
+            [(400, 300, RESULT_WIN), (299, -300, RESULT_LOSS), (301, i16::MIN, RESULT_WIN)],
+            // Small leads and draws say nothing for or against the scores.
+            [(699, 300, RESULT_WIN), (301, 300, RESULT_LOSS), (9_000, 299, RESULT_WIN)],
+            [(699, 300, RESULT_WIN), (301, 300, RESULT_LOSS), (9_000, 2_000, RESULT_DRAW)],
+        ] {
+            let problem = judge(&wrong).unwrap_err();
+            assert!(problem.contains("In 1000 positions") && problem.contains("won only 699 of them"), "{problem}");
+        }
+        // Too few to say anything.
+        assert_eq!(judge(&[(999, 300, RESULT_LOSS)]), Ok(()));
+        // But in a batch of the usual size there have to be more.
+        assert_eq!(judge(&[(1_000, 300, RESULT_WIN), (99_000, 0, RESULT_WIN)]), Ok(()));
+        let problem = judge(&[(999, 300, RESULT_WIN), (99_001, 0, RESULT_WIN)]).unwrap_err();
+        assert!(problem.contains("in only 999 of 100000 positions"), "{problem}");
     }
 
     #[test]

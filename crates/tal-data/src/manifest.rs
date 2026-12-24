@@ -43,6 +43,10 @@ pub const INCOMPLETE: &str = "INCOMPLETE";
 /// that nobody has to copy the number by hand.
 pub const VALIDATION_LINE: &str = "validation set, records at the end";
 
+/// The name of the line with the fingerprint of exactly these records. With it
+/// `tal-train` finds out if the number is wrong.
+pub const VALIDATION_SHA256_LINE: &str = "validation set, sha256 of these records";
+
 /// The program that is running, to say in a manifest what made the data.
 ///
 /// The version number is not enough for that. It only changes with a release,

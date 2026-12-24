@@ -3,7 +3,8 @@
 //!
 //! Four things happen on the way:
 //!
-//! 1. Every batch must fit the manifest tal-gen wrote for it (`batch.rs`).
+//! 1. Every batch must fit the manifest tal-gen wrote for it, and its scores
+//!    must make sense (`batch.rs`).
 //! 2. Positions on the block-list are dropped. tal-gen skips them too, but a
 //!    batch may be older than today's list.
 //! 3. Repeats are dropped: of all records that show the network the same
@@ -57,6 +58,7 @@ use crate::blocklist::BlockList;
 use crate::buckets::{rng_for, Fingerprint};
 use crate::manifest::{
     bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID, VALIDATION_LINE,
+    VALIDATION_SHA256_LINE,
 };
 use crate::mirror::seen_by_the_network;
 use crate::openings::load_list;
@@ -361,11 +363,12 @@ impl Contents {
 
 /// The pool's manifest.
 ///
-/// tal-train reads four of its lines. `status` has to be VALID, and `bytes` and
+/// tal-train reads five of its lines. `status` has to be VALID, and `bytes` and
 /// `sha256` have to fit the pool. The names tal-gen has for these two,
 /// `data_bytes` and `data_checksum_fnv1a`, mean the same to it. So no line
 /// about something else, such as a batch, may have one of these five names. The
-/// fourth line gives the size of the validation set (`VALIDATION_LINE`).
+/// other two lines give the size and the fingerprint of the validation set
+/// (`VALIDATION_LINE` and `VALIDATION_SHA256_LINE`).
 ///
 /// tal-train copies the whole manifest into the record of a training run,
 /// which will be public. So no folder names may be in it.
@@ -384,13 +387,17 @@ fn describe(
     manifest.add("input files", inputs.len());
     for (i, input) in inputs.iter().enumerate() {
         let number = i + 1;
+        let claims = &input.batch.claims;
         manifest.add(&format!("input {number}"), &input.batch.name);
-        manifest.add(&format!("input {number} made by"), &input.batch.claims.made_by);
-        manifest.add(&format!("input {number} scored by"), &input.batch.claims.scored_by);
-        manifest.add(&format!("input {number} bytes"), input.batch.claims.records * RECORD_BYTES as u64);
+        manifest.add(&format!("input {number} made by"), &claims.made_by);
+        manifest.add(&format!("input {number} program commit"), &claims.commit);
+        manifest.add(&format!("input {number} evaluation"), &claims.evaluation);
+        manifest.add(&format!("input {number} block-list checksum"), &claims.blocklist);
+        manifest.add(&format!("input {number} scored by"), claims.scored_by());
+        manifest.add(&format!("input {number} bytes"), claims.records * RECORD_BYTES as u64);
         manifest.add(&format!("input {number} sha256"), &input.sha256);
         manifest.add(&format!("input {number} manifest sha256"), &input.batch.manifest_sha256);
-        manifest.add(&format!("input {number} records"), input.batch.claims.records);
+        manifest.add(&format!("input {number} records"), claims.records);
         manifest.add(&format!("input {number} dropped, on the block-list"), input.blocked);
         manifest.add(&format!("input {number} dropped, repeats"), input.repeats);
         manifest.add(&format!("input {number} repeats with a score over {FAR_APART} centipawns away"), input.far_apart);
@@ -417,7 +424,7 @@ fn describe(
         files => {
             manifest.add("validation set, inputs kept apart for it", names(&inputs[..files]));
             manifest.add(VALIDATION_LINE, pool.validation);
-            manifest.add("validation set, sha256 of these records", &contents.validation_sha256);
+            manifest.add(VALIDATION_SHA256_LINE, &contents.validation_sha256);
         }
     }
     manifest.add("pool file", bare_name(&settings.out));
@@ -461,9 +468,19 @@ fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
         percent(far_apart, repeats.max(1)),
     ));
 
-    let mut teachers: Vec<&str> = inputs.iter().map(|input| input.batch.claims.scored_by.as_str()).collect();
-    teachers.sort_unstable();
-    teachers.dedup();
+    let in_order = |mut names: Vec<String>| {
+        names.sort_unstable();
+        names.dedup();
+        names
+    };
+    let scored_by = in_order(inputs.iter().map(|input| input.batch.claims.scored_by()).collect());
+    let teachers = in_order(inputs.iter().map(|input| input.batch.claims.teacher.clone()).collect());
+    if teachers.len() > 1 {
+        text.push_str(
+            "WARNING: the scores come from more than one teacher. 100 centipawns of one need not\n\
+             mean the same as 100 of another, so a network trained on this pool learns a mixture.\n\n",
+        );
+    }
     let validation = match settings.validation_files {
         0 => "NONE. The last records of this pool come from the same games as the\n\
               others. Judged by them, a network looks better than it is. To keep whole\n\
@@ -482,7 +499,7 @@ fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
     };
     text.push_str(&format!(
         "Scores from: {}\nRecords in the pool: {}\nValidation set: {validation}\nPool: {}\nsha256: {}\n",
-        teachers.join(", and "),
+        scored_by.join(", and "),
         with_commas(pool.contents.records),
         settings.out.display(),
         pool.contents.sha256
@@ -522,7 +539,12 @@ mod tests {
             records: 9,
             checksum: checksum(records.as_flattened()),
             made_by: String::new(),
-            scored_by: String::new(),
+            commit: String::new(),
+            evaluation: String::new(),
+            blocklist: String::new(),
+            teacher: String::new(),
+            depth: None,
+            score_limit: 2_000,
             source: SOURCE_TAL_SELFPLAY,
         };
         let batch = Batch { path: path.clone(), name: String::new(), claims, manifest_sha256: String::new() };

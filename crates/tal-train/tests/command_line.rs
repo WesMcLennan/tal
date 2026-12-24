@@ -1305,7 +1305,7 @@ fn a_pool_of_self_play_is_divided_where_its_manifest_says() {
     harmless_blocklist(&folder, "list.bin");
     let names = ["a.bin", "b.bin", "c.bin"];
     for ((name, games), seed) in names.iter().zip(whole_games(60).chunks(20)).zip(1001..) {
-        let labelled = |record| Record { result: RESULT_WIN, source: SOURCE_STOCKFISH_LABELLED, ..record };
+        let labelled = |record| Record { result: RESULT_WIN, depth: 8, source: SOURCE_STOCKFISH_LABELLED, ..record };
         let records: Vec<Record> = games.concat().into_iter().map(labelled).collect();
         write_batch(&folder.path(name), seed, &records);
     }
@@ -1354,6 +1354,18 @@ fn a_pool_of_self_play_is_divided_where_its_manifest_says() {
         assert!(error.contains(problem) && error.contains(&format!("or use --val {apart}\n")), "{error}");
         assert!(!folder.path("wrong").exists(), "a refused run left a folder behind");
     }
+    // The same if the wrong number is in the manifest itself.
+    let manifest = read("pool.bin.manifest.txt");
+    let number = |count: usize| format!("\nvalidation set, records at the end: {count}\n");
+    assert!(manifest.contains(&number(apart)), "{manifest}");
+    fs::write(folder.path("pool.bin.manifest.txt"), manifest.replace(&number(apart), &number(apart - 1))).unwrap();
+    for line in [format!("train --run wrong {settings}"), "baseline --data pool.bin --threads 2".to_string()] {
+        let error = fails(&folder, 1, &line);
+        let problem = format!("the last {} examples of pool.bin are its validation set, but they are not", apart - 1);
+        assert!(error.contains(&problem), "{error}");
+    }
+    assert!(!folder.path("wrong").exists(), "a refused run left a folder behind");
+    fs::write(folder.path("pool.bin.manifest.txt"), manifest).unwrap();
     // The right number may be given, and so may less of both parts.
     succeeds(&folder, &format!("train --run right {settings} --val {apart}"));
     assert_same_checkpoints(&folder, "run", "right", 1);
