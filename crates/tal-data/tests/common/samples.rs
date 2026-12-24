@@ -122,7 +122,7 @@ impl Samples {
             self.moves_left = 0;
             return self.next_position();
         }
-        self.game.clone()
+        self.game
     }
 
     fn pick(&mut self, moves: &[Move]) -> Move {

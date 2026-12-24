@@ -103,7 +103,7 @@ mod tests {
                     [] => Position::startpos(),
                     moves => pos.play(moves[rng.below(moves.len() as u64) as usize]).unwrap(),
                 };
-                pos.clone()
+                pos
             })
             .collect()
     }
