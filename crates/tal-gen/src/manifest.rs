@@ -118,6 +118,8 @@ impl Manifest<'_> {
         }
 
         page.heading("The data file");
+        page.remark("Positions of the same game are close relatives. To check a network on data it");
+        page.remark("was not trained on, set aside whole files like this one, not single positions.");
         page.line("data_bytes", self.data_bytes);
         page.line("data_checksum_fnv1a", format!("{:016x}", self.data_checksum));
         page.text

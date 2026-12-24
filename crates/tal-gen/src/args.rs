@@ -272,6 +272,13 @@ WHAT IT WRITES
                         a run is interrupted this is left behind. Do not
                         train on it. Delete it before running again.
 
+BEFORE TRAINING ON IT
+  Some of the data must be set aside, to check the network on positions it was
+  not trained on. Set aside whole files, made with seeds of their own, and
+  never single positions. Two positions of the same game are often only a move
+  or two apart. A network that has merely memorised the games would do well on
+  single positions taken from them, and the check would not notice.
+
 EXIT CODES
   0 all went well, 1 something went wrong, 2 the command was not understood.
 

@@ -1,5 +1,6 @@
 //! Tests of the games and the files, without a label engine.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -108,6 +109,22 @@ fn the_seed_the_number_of_positions_and_the_memory_change_the_games() {
     // A longer run begins with the games of the shorter one.
     let longer = play("longer", "--games 5 --seed 8 --nodes 300");
     assert!(longer.starts_with(&first) && longer.len() > first.len());
+}
+
+#[test]
+fn files_with_neighbouring_seeds_have_no_position_in_common() {
+    // Whole files are set aside to check a network on games it was not
+    // trained on. That only works if no game turns up in two files, for
+    // example as game 1 of one seed and game 0 of the next.
+    let folder = Folder::new("neighbours");
+    let positions = |seed: u64| -> BTreeSet<u64> {
+        let settings = format!("--games 12 --seed {seed} --nodes 300 --no-blocklist");
+        succeed(folder.tal_gen(&format!("selfplay --out {seed}.bin {settings}")));
+        folder.records(&format!("{seed}.bin")).iter().map(record_key).collect()
+    };
+    let (one, two) = (positions(20), positions(21));
+    assert!(one.len() > 500 && two.len() > 500, "{} and {}", one.len(), two.len());
+    assert_eq!(one.intersection(&two).count(), 0);
 }
 
 #[test]

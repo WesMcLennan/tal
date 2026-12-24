@@ -16,6 +16,12 @@ pub struct Thought {
     /// The move it wants to play.
     pub mv: Move,
     /// How it judges the position, from the point of view of the side to move.
+    ///
+    /// The search looks 1 half-move ahead, then 2, then 3, and usually runs
+    /// out of positions in the middle of a round. If that round got through at
+    /// least one move, the score comes from it. It is then the chosen move's
+    /// score one half-move deeper than `depth` says, but some of the other
+    /// moves have not been looked at that deeply.
     pub score: Score,
     /// The last depth it searched completely ("depth" is how many half-moves
     /// ahead the search looked). 0 means it ran out of positions before it
