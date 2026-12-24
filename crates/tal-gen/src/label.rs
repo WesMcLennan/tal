@@ -63,6 +63,10 @@ pub const LABEL_HASH_MB: u32 = 16;
 /// will. Real ones need a few dozen.
 const MOST_LINES: u32 = 100_000;
 
+/// While waiting for the engine, look up this often and count the time. See
+/// `LabelEngine::hear` for why it is counted and not read from the clock.
+const LOOK_UP_EVERY: Duration = Duration::from_millis(100);
+
 /// A running label engine.
 pub struct LabelEngine {
     /// What the user called it, for messages.
@@ -235,20 +239,30 @@ impl LabelEngine {
     }
 
     /// Waits for the engine's next line. Spaces around it are removed.
+    ///
+    /// Our patience is counted in many short waits. One long wait would go by
+    /// the clock, and the clock does not stop when the whole run is paused
+    /// (with Ctrl-Z, or with `kill -STOP` to free the computer for a match).
+    /// After an hour's pause it would look as if the engine had been silent
+    /// for an hour. Counted this way, a pause costs one short wait at most.
     fn hear(&mut self) -> Result<String, String> {
         self.lines_heard += 1;
         if self.lines_heard > MOST_LINES {
             return Err(self.problem(&format!("it said {MOST_LINES} lines without coming to the point")));
         }
-        match self.from_engine.recv_timeout(self.patience) {
-            Ok(Ok(line)) => Ok(self.remember(&line)),
-            Ok(Err(e)) => Err(self.problem(&format!("cannot read its answer: {e}"))),
-            Err(RecvTimeoutError::Timeout) => Err(self.problem(&format!(
-                "it has said nothing for {} seconds. Is it a UCI chess engine?",
-                self.patience.as_secs()
-            ))),
-            Err(RecvTimeoutError::Disconnected) => Err(self.gone()),
+        let mut waited = Duration::ZERO;
+        while waited < self.patience {
+            match self.from_engine.recv_timeout(LOOK_UP_EVERY) {
+                Ok(Ok(line)) => return Ok(self.remember(&line)),
+                Ok(Err(e)) => return Err(self.problem(&format!("cannot read its answer: {e}"))),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.gone()),
+                Err(RecvTimeoutError::Timeout) => waited += LOOK_UP_EVERY,
+            }
         }
+        Err(self.problem(&format!(
+            "it has said nothing for {} seconds. Is it a UCI chess engine?",
+            self.patience.as_secs()
+        )))
     }
 
     /// Keeps a line in case it turns out to be the engine's last words.

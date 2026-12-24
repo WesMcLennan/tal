@@ -8,12 +8,14 @@
 //! It is filed under "examples" only because Cargo (Rust's build tool) builds
 //! those together with the tests and leaves them out of the real program.
 //!
-//! Two environment variables (settings a program inherits from whoever
+//! Three environment variables (settings a program inherits from whoever
 //! started it) control it:
 //!
 //! * `FAKE_ENGINE` says how to behave: one of the words in `main`, `greet`,
 //!   `score_for` and `answer` below.
 //! * `FAKE_ENGINE_LOG` can name a file. Every line it is sent is added there.
+//! * `FAKE_ENGINE_IDS` can name a file. The number the computer gave to this
+//!   process is added there, so a test can find out whether it still exists.
 //!
 //! Anything it does not expect makes it stop with an error, so a test in which
 //! `tal-gen` says something odd fails.
@@ -31,6 +33,9 @@ use tal_core::types::Color;
 fn main() {
     let behaviour = std::env::var("FAKE_ENGINE").expect("FAKE_ENGINE must say how to behave");
     let log = std::env::var("FAKE_ENGINE_LOG").ok();
+    if let Ok(ids) = std::env::var("FAKE_ENGINE_IDS") {
+        add_line(&ids, &std::process::id().to_string());
+    }
     say("Fake Engine 1, which plays no chess at all");
     if behaviour == "never-starts" {
         say("no network, no chess");
@@ -42,8 +47,7 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.expect("cannot read");
         if let Some(log) = &log {
-            let mut file = OpenOptions::new().create(true).append(true).open(log).expect("cannot open the log");
-            writeln!(file, "{line}").expect("cannot write the log");
+            add_line(log, &line);
         }
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
@@ -131,6 +135,9 @@ fn answer(behaviour: &str, pos: &Position, depth: u32, asked: i32) {
     let trouble = if asked == 3 { behaviour } else { "none" };
 
     say("info string depth 99 score cp 7777");
+    if trouble == "thinks-long" {
+        sleep(Duration::from_secs(5));
+    }
     match trouble {
         "dies" => {
             say("info string about to die");
@@ -163,6 +170,12 @@ fn answer(behaviour: &str, pos: &Position, depth: u32, asked: i32) {
 
 fn say(line: &str) {
     println!("{line}");
+}
+
+/// Adds a line to a file, all at once, so that several engines can share it.
+fn add_line(file: &str, line: &str) {
+    let mut file = OpenOptions::new().create(true).append(true).open(file).expect("cannot open a file");
+    file.write_all(format!("{line}\n").as_bytes()).expect("cannot write a file");
 }
 
 /// Says nothing more. Not for ever, in case nobody stops this program.

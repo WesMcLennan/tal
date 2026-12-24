@@ -3,8 +3,10 @@
 //! A pretend engine (`examples/fake_engine.rs`) stands in for Stockfish,
 //! because its answers are known beforehand and it can be told to misbehave.
 
-use std::fs;
-use std::process::Command;
+use std::fs::{self, File};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
 
 use tal_core::eval::PstEval;
 use tal_data::record::Record;
@@ -35,22 +37,32 @@ fn half_moves(record: &Record) -> i16 {
     2 * (record.fullmove as i16 - 1) + i16::from(record.black_to_move)
 }
 
+/// What a record must become when the engine that "counts-half-moves" has
+/// scored it. It gives plus with White to move and minus with Black to move,
+/// so a score that was turned round, or that belongs to another position,
+/// would show.
+fn relabelled(record: &Record) -> Record {
+    let score = if record.black_to_move { -half_moves(record) } else { half_moves(record) };
+    Record { score, depth: 6, source: 3, ..*record }
+}
+
+/// Sends a signal to a running program: "STOP" freezes it, "CONT" lets it go
+/// on, and "0" does nothing. Returns false if there is no such program.
+#[cfg(unix)]
+fn signal(name: &str, process: &str) -> bool {
+    let mut kill = Command::new("kill");
+    kill.args([&format!("-{name}"), process]).stderr(Stdio::null()).status().unwrap().success()
+}
+
 #[test]
 fn its_score_and_depth_replace_tals() {
     let folder = Folder::new("labels");
     succeed(run(&folder, "own.bin"));
     succeed(labelled_run(&folder, "labelled.bin", "counts-half-moves"));
 
-    // The same positions with the same results, but with other scores. The
-    // fake engine gives plus with White to move and minus with Black to move,
-    // so a score that was turned round, or that belongs to another position,
-    // would show.
+    // The same positions with the same results, but with other scores.
     let own = folder.records("own.bin");
-    let relabel = |record: &Record| {
-        let score = if record.black_to_move { -half_moves(record) } else { half_moves(record) };
-        Record { score, depth: 6, source: 3, ..*record }
-    };
-    let expected: Vec<Record> = own.iter().map(relabel).collect();
+    let expected: Vec<Record> = own.iter().map(relabelled).collect();
     assert!(own.len() > 100 && own != expected);
     assert_eq!(folder.records("labelled.bin"), expected);
 
@@ -201,5 +213,60 @@ fn an_engine_that_misbehaves_stops_the_run() {
         assert!(complaint.contains("a.bin.part is unfinished"), "{complaint}");
         assert_eq!(folder.files(), ["a.bin.part"], "'{behaviour}'");
         fs::remove_file(folder.path("a.bin.part")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_was_paused_goes_on_as_if_nothing_had_happened() {
+    // The engine thinks for 5 seconds about the third position, and tal-gen
+    // gives up after 3 seconds of silence. But tal-gen is frozen for 4 of the
+    // 5, so by its own count it has waited for only about 1.
+    let folder = Folder::new("pause");
+    let settings = format!("--games 1 --seed {SEED} --nodes {NODES} --no-blocklist --label-depth 6 --label-timeout 3");
+    let mut command = folder.tal_gen(&format!("selfplay --out a.bin {settings} --label-engine"));
+    command.arg(fake_engine()).env("FAKE_ENGINE", "thinks-long").env("FAKE_ENGINE_LOG", folder.path("log.txt"));
+    let running = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let process = running.id().to_string();
+
+    let questions = || fs::read_to_string(folder.path("log.txt")).unwrap_or_default().matches("go depth").count();
+    for _ in 0..3_000 {
+        if questions() >= 3 {
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(questions(), 3, "it never came to the third position, or did not wait there");
+    let frozen = signal("STOP", &process);
+    sleep(Duration::from_secs(4));
+    let released = signal("CONT", &process);
+
+    let done = running.wait_with_output().unwrap();
+    assert!(frozen && released, "the signals did not reach the program");
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let game = &retell(PstEval::new, SEED, 1, NODES)[0];
+    assert_eq!(folder.records("a.bin"), game.records.iter().map(relabelled).collect::<Vec<_>>());
+}
+
+#[cfg(unix)]
+#[test]
+fn no_label_engine_is_left_running() {
+    // An engine that is busy does not notice that nobody listens to it any
+    // more. These would hang around for a minute. A real one that was asked
+    // for a deep search could keep a processor core busy for days.
+    let folder = Folder::new("left-behind");
+    let mut command = labelled_run(&folder, "a.bin", "hangs");
+    command.args(["--label-timeout", "1", "--threads", "2"]).env("FAKE_ENGINE_IDS", folder.path("ids.txt"));
+    // The engines write their error messages to the same place as tal-gen. It
+    // has to be a file here. With a pipe, this test would wait until the last
+    // engine has closed it, and would then find that they are all gone.
+    let complaints = File::create(folder.path("complaints.txt")).unwrap();
+    let status = command.stdout(Stdio::null()).stderr(complaints).status().unwrap();
+    assert_eq!(status.code(), Some(1));
+
+    let ids = fs::read_to_string(folder.path("ids.txt")).unwrap();
+    assert_eq!(ids.lines().count(), 2);
+    for id in ids.lines() {
+        assert!(!signal("0", id), "label engine {id} is still running");
     }
 }
