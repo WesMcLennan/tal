@@ -18,11 +18,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tal_data::blocklist::BlockList;
-use tal_data::record::SOURCE_TAL_SELFPLAY;
+use tal_data::record::{SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
 
 use crate::args::Settings;
 use crate::evaluation::EvalChoice;
 use crate::game::{play_out, to_record, EndReason};
+use crate::label::LabelEngine;
 use crate::manifest::Manifest;
 use crate::opening::{draw_opening, game_rng};
 use crate::output::{Output, Paths};
@@ -55,11 +56,15 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
         evaluation: EvalChoice::load(settings.net.as_deref())?,
         blocklist: load_blocklist(settings.blocklist.as_deref())?,
     };
-    let mut output = Output::create(paths)?;
+    let workers = start_workers(settings)?;
+    let threads = workers.len();
+    let label_name_line = workers[0].as_ref().map(|engine| engine.name_line().to_string());
+    let mut output = Output::create(paths.clone())?;
 
     let started = Instant::now();
-    let totals = play_all(&plan, &mut output)
-        .map_err(|problem| format!("{problem}\nThe run was stopped. {}.part is unfinished: do not train on it", settings.out.display()))?;
+    let totals = play_all(&plan, workers, &mut output).map_err(|problem| {
+        format!("{problem}\nThe run was stopped. {} is unfinished: do not train on it", paths.part.display())
+    })?;
     let seconds = started.elapsed().as_secs_f64();
 
     totals.check()?;
@@ -67,12 +72,13 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
         settings,
         evaluation: plan.evaluation.description(),
         blocklist: &plan.blocklist,
+        label_name_line,
         totals: &totals,
         data_bytes: output.bytes(),
         data_checksum: output.checksum(),
     };
     output.finish(&manifest.text())?;
-    Ok(summary(settings, &totals, seconds))
+    Ok(summary(settings, &totals, threads, seconds))
 }
 
 /// Reads the block-list. `None` means the user said `--no-blocklist`.
@@ -92,21 +98,41 @@ fn load_blocklist(file: Option<&Path>) -> Result<BlockList, String> {
     Ok(list)
 }
 
-/// Plays all the games and writes their positions in game order.
-fn play_all(plan: &Plan, output: &mut Output) -> Result<Totals, String> {
+/// One entry for every thread that will play games: its own label engine, or
+/// `None` if there is none. There is never more than one thread per game.
+fn start_workers(settings: &Settings) -> Result<Vec<Option<LabelEngine>>, String> {
+    let threads = (settings.threads as u64).min(settings.games);
+    let Some(label) = &settings.label else {
+        return Ok((0..threads).map(|_| None).collect());
+    };
+    let engines = (0..threads).map(|_| LabelEngine::start(label)).collect::<Result<Vec<_>, _>>()?;
+    // They were all started the same way, so they must all be the same.
+    if let Some(other) = engines.iter().find(|engine| engine.name_line() != engines[0].name_line()) {
+        return Err(format!(
+            "two copies of the label engine '{}' give different names: '{}' and '{}'",
+            label.program,
+            engines[0].name_line(),
+            other.name_line()
+        ));
+    }
+    Ok(engines.into_iter().map(Some).collect())
+}
+
+/// Plays all the games and writes their positions in game order. `workers`
+/// has one entry for every thread to start.
+fn play_all(plan: &Plan, workers: Vec<Option<LabelEngine>>, output: &mut Output) -> Result<Totals, String> {
     let next_game = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let (sender, finished) = mpsc::channel();
-    let threads = (plan.settings.threads as u64).min(plan.settings.games);
 
     // `scope` waits for every thread started inside it before it returns.
     thread::scope(|scope| {
-        for number in 0..threads {
+        for (number, label_engine) in workers.into_iter().enumerate() {
             let (next_game, stop, sender) = (&next_game, &stop, sender.clone());
             let started = thread::Builder::new()
                 .name(format!("games-{number}"))
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(scope, move || play_games(plan, next_game, stop, sender));
+                .spawn_scoped(scope, move || play_games(plan, label_engine, next_game, stop, sender));
             if let Err(problem) = started {
                 stop.store(true, Ordering::Relaxed);
                 return Err(format!("cannot start thread {number}: {problem}"));
@@ -122,6 +148,7 @@ fn play_all(plan: &Plan, output: &mut Output) -> Result<Totals, String> {
 /// A thread's work: take the next game, play it, hand in the result, repeat.
 fn play_games(
     plan: &Plan,
+    mut label_engine: Option<LabelEngine>,
     next_game: &AtomicU64,
     stop: &AtomicBool,
     finished: Sender<(u64, Result<GameReport, String>)>,
@@ -131,7 +158,7 @@ fn play_games(
         if game_number >= plan.settings.games {
             return;
         }
-        let report = play_one(plan, game_number);
+        let report = play_one(plan, game_number, label_engine.as_mut());
         let failed = report.is_err();
         if finished.send((game_number, report)).is_err() || failed {
             return;
@@ -141,9 +168,10 @@ fn play_games(
 
 /// Plays game number `game_number` from its random opening to its end.
 ///
-/// Its random numbers are its own and its player is brand new, so nothing can
-/// leak in from other games or from the thread it happens to run on.
-fn play_one(plan: &Plan, game_number: u64) -> Result<GameReport, String> {
+/// Its random numbers are its own, its player is brand new, and the label
+/// engine is told to forget what it knows. So nothing can leak in from other
+/// games or from the thread this happens to run on.
+fn play_one(plan: &Plan, game_number: u64, label_engine: Option<&mut LabelEngine>) -> Result<GameReport, String> {
     let settings = plan.settings;
     let mut player = SearchPlayer::new(plan.evaluation.evaluator(), settings.nodes, settings.hash_mb);
     let mut rng = game_rng(settings.seed, game_number);
@@ -152,11 +180,18 @@ fn play_one(plan: &Plan, game_number: u64) -> Result<GameReport, String> {
     // The game starts with an empty memory, not with whatever the quick
     // searches of the opening left behind.
     player.forget();
-    let played = play_out(opening, &mut player, &plan.blocklist)?;
+    let mut played = play_out(opening, &mut player, &plan.blocklist)?;
+    let source = match label_engine {
+        Some(engine) => {
+            played.candidates = engine.relabel(&played.candidates, &mut played.dropped)?;
+            SOURCE_STOCKFISH_LABELLED
+        }
+        None => SOURCE_TAL_SELFPLAY,
+    };
 
     let mut records = Vec::with_capacity(played.candidates.len());
     for candidate in &played.candidates {
-        records.push(to_record(candidate, played.ending.winner, SOURCE_TAL_SELFPLAY)?);
+        records.push(to_record(candidate, played.ending.winner, source)?);
     }
     Ok(GameReport {
         ending: played.ending,
@@ -226,7 +261,7 @@ fn collect(
 
 /// A few lines for the screen. The manifest has the details; the speeds are
 /// only here, because they are different every time.
-fn summary(settings: &Settings, totals: &Totals, seconds: f64) -> String {
+fn summary(settings: &Settings, totals: &Totals, threads: usize, seconds: f64) -> String {
     let mut text = format!(
         "{} games played, {} positions saved to {}\n",
         totals.games,
@@ -250,7 +285,7 @@ fn summary(settings: &Settings, totals: &Totals, seconds: f64) -> String {
     text.push_str(&format!("endings: {}\n", endings.join(", ")));
     let games_per_second = totals.games as f64 / seconds;
     let saved_per_second = totals.saved as f64 / seconds;
-    let threads = settings.threads as f64;
+    let threads = threads as f64;
     text.push_str(&format!(
         "speed: {seconds:.1} seconds, {games_per_second:.2} games and {saved_per_second:.0} saved positions per \
          second; per thread {:.2} and {:.0}\n",

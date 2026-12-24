@@ -1,0 +1,162 @@
+//! A pretend chess engine, for testing how `tal-gen` talks to a label engine.
+//!
+//! It speaks UCI the way Stockfish does, but it does not think. Its scores
+//! follow simple rules, so a test knows beforehand what every position must
+//! be given, and no test needs Stockfish to be installed. On request it also
+//! misbehaves, which a real engine rarely does when you want it to.
+//!
+//! It is filed under "examples" only because Cargo (Rust's build tool) builds
+//! those together with the tests and leaves them out of the real program.
+//!
+//! Two environment variables (settings a program inherits from whoever
+//! started it) control it:
+//!
+//! * `FAKE_ENGINE` says how to behave: one of the words in `score_for`,
+//!   `greet` and `answer` below.
+//! * `FAKE_ENGINE_LOG` can name a file. Every line it is sent is added there.
+//!
+//! Anything it does not expect makes it stop with an error, so a test in which
+//! `tal-gen` says something odd fails.
+
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, Write};
+use std::process::exit;
+use std::thread::sleep;
+use std::time::Duration;
+
+use tal_core::movegen::legal_moves;
+use tal_core::position::Position;
+use tal_core::types::Color;
+
+fn main() {
+    let behaviour = std::env::var("FAKE_ENGINE").expect("FAKE_ENGINE must say how to behave");
+    let log = std::env::var("FAKE_ENGINE_LOG").ok();
+    say("Fake Engine 1, which plays no chess at all");
+
+    let mut position: Option<Position> = None;
+    let mut asked = 0; // How many positions since the last "ucinewgame".
+    for line in io::stdin().lock().lines() {
+        let line = line.expect("cannot read");
+        if let Some(log) = &log {
+            let mut file = OpenOptions::new().create(true).append(true).open(log).expect("cannot open the log");
+            writeln!(file, "{line}").expect("cannot write the log");
+        }
+        let words: Vec<&str> = line.split(' ').collect();
+        match words.as_slice() {
+            ["uci"] => greet(&behaviour),
+            ["setoption", "name", "Threads", "value", "1"] => {}
+            ["setoption", "name", "Hash", "value", "16"] => {
+                if behaviour == "refuses-option" {
+                    say("No such option: Hash");
+                }
+            }
+            ["isready"] => say("readyok"),
+            ["ucinewgame"] => {
+                asked = 0;
+                position = None;
+            }
+            ["position", "fen", fen @ ..] => {
+                position = Some(Position::from_fen(&fen.join(" ")).expect("bad FEN"));
+            }
+            ["go", "depth", depth] => {
+                asked += 1;
+                let depth = depth.parse().expect("bad depth");
+                answer(&behaviour, &position.expect("no position was given"), depth, asked);
+            }
+            _ => panic!("did not expect to be told '{line}'"),
+        }
+    }
+}
+
+/// The answer to "uci".
+fn greet(behaviour: &str) {
+    match behaviour {
+        "quits" => exit(5),
+        "mute" => fall_silent(),
+        "no-name" => {}
+        "many-names" => say(&format!("id name Fake Engine {}", std::process::id())),
+        _ => say("id name Fake Engine 1"),
+    }
+    say("id author nobody");
+    say("");
+    say("option name Debug Log File type string default <empty>");
+    if behaviour != "no-threads" {
+        say("option name Threads type spin default 1 min 1 max 1024");
+    }
+    if behaviour != "no-hash" {
+        say("option name Hash type spin default 16 min 1 max 33554432");
+    }
+    say("option name Skill Level type spin default 20 min 0 max 20");
+    say("uciok");
+}
+
+/// The score for a position, in UCI's words.
+fn score_for(behaviour: &str, pos: &Position, asked: i32) -> String {
+    let black = pos.side_to_move() == Color::Black;
+    let half_moves = 2 * (i32::from(pos.fullmove_number()) - 1) + i32::from(black);
+    let centipawns = match behaviour {
+        // How many positions it was asked about since "ucinewgame".
+        "counts-questions" => asked,
+        // Some that must be dropped and some that are only just good enough.
+        "extremes" => match half_moves % 8 {
+            0 => return String::from("mate 3"),
+            1 => return String::from("mate -2"),
+            2 => 2001,
+            3 => -2001,
+            4 => 2000,
+            5 => -2000,
+            _ => half_moves,
+        },
+        // How far into the game the position is: plus with White to move,
+        // minus with Black to move.
+        _ if black => -half_moves,
+        _ => half_moves,
+    };
+    format!("cp {centipawns}")
+}
+
+/// The answer to "go depth". Like a real engine it says a lot more than the
+/// one line that matters. The wrong scores are 7777, so that they are easy to
+/// spot. Those who misbehave do so at the third position.
+fn answer(behaviour: &str, pos: &Position, depth: u32, asked: i32) {
+    let mv = legal_moves(pos).get(0);
+    let score = score_for(behaviour, pos, asked);
+    let trouble = if asked == 3 { behaviour } else { "none" };
+
+    say("info string depth 99 score cp 7777");
+    match trouble {
+        "dies" => exit(7),
+        "hangs" => fall_silent(),
+        "babbles" => say("Unknown command: 'go'. Type help for more information."),
+        "garbles" => say(&format!("info depth {depth} score cp many nodes 40 pv {mv}")),
+        "stops-early" => say(&format!("info depth {} score {score} nodes 40 pv {mv}", depth - 1)),
+        "gives-a-limit" => say(&format!("info depth {depth} score {score} upperbound nodes 40 pv {mv}")),
+        "gives-no-score" => say(&format!("info depth {depth} nodes 40 pv {mv}")),
+        // It has seen the end of the game, so it does not look any further.
+        _ if score.starts_with("mate") => say(&format!("info depth 1 multipv 1 score {score} nodes 5 pv {mv}")),
+        _ => {
+            for shallow in 1..depth {
+                say(&format!("info depth {shallow} seldepth 9 multipv 1 score cp 7777 nodes 20 time 1 pv {mv}"));
+            }
+            say(&format!("info depth {depth} seldepth 9 multipv 1 score cp 7777 lowerbound nodes 30 pv {mv}"));
+            say(&format!("info depth {depth} currmove {mv} currmovenumber 1"));
+            say(&format!("info depth {depth} seldepth 9 multipv 1 score {score} nodes 40 nps 9 time 1 pv {mv}"));
+            say(&format!("info depth {depth} seldepth 9 multipv 2 score cp 7777 nodes 40 pv {mv}"));
+        }
+    }
+    match trouble {
+        "cheats" => say("bestmove a1a1 ponder a1a1"),
+        "gives-up" => say("bestmove (none)"),
+        _ => say(&format!("bestmove {mv} ponder {mv}")),
+    }
+}
+
+fn say(line: &str) {
+    println!("{line}");
+}
+
+/// Says nothing more. Not for ever, in case nobody stops this program.
+fn fall_silent() -> ! {
+    sleep(Duration::from_secs(60));
+    exit(1);
+}

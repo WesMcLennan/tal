@@ -1,0 +1,252 @@
+//! Tests of the games and the files, without a label engine.
+
+use std::fs;
+
+use tal_core::eval::{Evaluator, PstEval};
+use tal_core::game::GameStatus;
+use tal_core::nnue::{checksum, Network};
+use tal_core::position::Position;
+use tal_core::types::Color;
+use tal_data::blocklist::{position_key, record_key, BlockList};
+use tal_data::record::{Record, RECORD_BYTES};
+use tal_data::rng::Rng;
+
+use crate::common::{fail, succeed, Folder};
+use crate::retell::{all_records, retell};
+
+// ---- What a run produces ----
+
+#[test]
+fn the_output_is_exactly_what_the_rules_say() {
+    let folder = Folder::new("rules");
+    succeed(folder.tal_gen("selfplay --out a.bin --games 10 --seed 21 --nodes 1000 --threads 2 --no-blocklist"));
+    let expected = retell(PstEval::new, 21, 10, 1_000);
+    let records = folder.records("a.bin");
+    assert_eq!(records, all_records(&expected));
+
+    // The counts in the manifest must describe the same ten games.
+    let manifest = folder.manifest("a.bin");
+    let number = |name: &str| manifest[name].parse::<usize>().unwrap();
+    let count = |wanted: fn(&GameStatus) -> bool| expected.iter().filter(|game| wanted(&game.status)).count();
+    assert_eq!(number("games_played"), 10);
+    assert_eq!(number("white_wins"), count(|s| *s == GameStatus::Checkmate { winner: Color::White }));
+    assert_eq!(number("black_wins"), count(|s| *s == GameStatus::Checkmate { winner: Color::Black }));
+    assert_eq!(number("ended_checkmate"), count(|s| matches!(s, GameStatus::Checkmate { .. })));
+    assert_eq!(number("draws"), 10 - number("ended_checkmate"));
+    assert_eq!(number("ended_stalemate"), count(|s| *s == GameStatus::Stalemate));
+    assert_eq!(number("ended_fifty_move_rule"), count(|s| *s == GameStatus::DrawFiftyMoves));
+    assert_eq!(number("ended_repetition"), count(|s| *s == GameStatus::DrawRepetition));
+    assert_eq!(number("ended_insufficient_material"), count(|s| *s == GameStatus::DrawInsufficientMaterial));
+    assert_eq!(number("ended_length_limit"), count(|s| *s == GameStatus::Ongoing));
+    assert_eq!(number("half_moves_total"), expected.iter().map(|game| game.half_moves).sum::<usize>());
+
+    // ... and add up.
+    let bytes = fs::read(folder.path("a.bin")).unwrap();
+    assert_eq!(number("positions_saved") * RECORD_BYTES, bytes.len());
+    assert_eq!(number("data_bytes"), bytes.len());
+    assert_eq!(manifest["data_checksum_fnv1a"], format!("{:016x}", checksum(&bytes)));
+    let dropped: usize =
+        manifest.iter().filter(|(k, _)| k.starts_with("dropped_")).map(|(_, v)| v.parse::<usize>().unwrap()).sum();
+    assert_eq!(number("positions_considered"), number("positions_saved") + dropped);
+    assert_eq!(number("positions_considered"), number("half_moves_total") - 8 * 10);
+
+    // The test only means something if won, lost and drawn positions with
+    // either side to move were all among them.
+    for black_to_move in [false, true] {
+        for result in [0, 1, 2] {
+            assert!(
+                records.iter().any(|r| r.black_to_move == black_to_move && r.result == result),
+                "no position with Black to move = {black_to_move} and result {result}: choose another seed"
+            );
+        }
+    }
+    // Nothing else is left behind.
+    assert_eq!(folder.files(), ["a.bin", "a.bin.manifest.txt"]);
+}
+
+#[test]
+fn the_number_of_threads_does_not_change_a_single_byte() {
+    let folder = Folder::new("threads");
+    let same = "--games 24 --seed 5 --nodes 600 --no-blocklist";
+    succeed(folder.tal_gen(&format!("selfplay --out one.bin --threads 1 {same}")));
+    succeed(folder.tal_gen(&format!("selfplay --out three.bin --threads 3 {same}")));
+    let one = fs::read(folder.path("one.bin")).unwrap();
+    assert!(one.len() > 24 * 20 * RECORD_BYTES, "suspiciously little data: {} bytes", one.len());
+    assert!(one == fs::read(folder.path("three.bin")).unwrap(), "the two files differ");
+
+    // The manifests agree too, apart from the two lines that must differ.
+    let mut manifests = [folder.manifest("one.bin"), folder.manifest("three.bin")];
+    for (manifest, threads) in manifests.iter_mut().zip(["1", "3"]) {
+        assert_eq!(manifest.remove("threads").as_deref(), Some(threads));
+        assert!(manifest.remove("out").is_some());
+    }
+    assert_eq!(manifests[0], manifests[1]);
+}
+
+#[test]
+fn the_seed_and_the_number_of_positions_change_the_games() {
+    let folder = Folder::new("seeds");
+    let play = |name: &str, settings: &str| {
+        succeed(folder.tal_gen(&format!("selfplay --out {name} {settings} --no-blocklist")));
+        fs::read(folder.path(name)).unwrap()
+    };
+    let first = play("first", "--games 3 --seed 8 --nodes 300");
+    assert!(play("again", "--games 3 --seed 8 --nodes 300") == first);
+    assert!(play("other-seed", "--games 3 --seed 9 --nodes 300") != first);
+    assert!(play("other-nodes", "--games 3 --seed 8 --nodes 301") != first);
+    // A longer run begins with the games of the shorter one.
+    let longer = play("longer", "--games 5 --seed 8 --nodes 300");
+    assert!(longer.starts_with(&first) && longer.len() > first.len());
+}
+
+#[test]
+fn positions_on_the_block_list_are_left_out_and_counted() {
+    let folder = Folder::new("blocklist");
+    let same = "--games 4 --seed 11 --nodes 400";
+    succeed(folder.tal_gen(&format!("selfplay --out all.bin --no-blocklist {same}")));
+    let all = folder.records("all.bin");
+
+    // Put three positions on a list that are known to occur, and one that is
+    // not (the starting position: random moves come first).
+    let known = [0, all.len() / 2, all.len() - 1].map(|i| record_key(&all[i]));
+    let start = position_key(&Position::startpos()).unwrap();
+    let list = BlockList::from_keys(vec![known[0], known[1], known[2], start]);
+    assert_eq!(list.len(), 4);
+    list.save(&folder.path("list.bin")).unwrap();
+
+    succeed(folder.tal_gen(&format!("selfplay --out filtered.bin --blocklist list.bin {same}")));
+    let expected: Vec<Record> = all.iter().copied().filter(|r| !known.contains(&record_key(r))).collect();
+    assert!(expected.len() <= all.len() - 3);
+    assert_eq!(folder.records("filtered.bin"), expected);
+
+    let manifest = folder.manifest("filtered.bin");
+    assert_eq!(manifest["dropped_blocklist"], (all.len() - expected.len()).to_string());
+    assert_eq!(manifest["blocklist"], "list.bin");
+    assert_eq!(manifest["blocklist_positions"], "4");
+    assert_eq!(folder.manifest("all.bin")["dropped_blocklist"], "0");
+}
+
+/// A network full of small random numbers. It plays badly, but its scores
+/// differ from position to position, which is all this needs.
+fn some_network() -> Network {
+    let mut rng = Rng::new(77);
+    let mut net = Network::zeroed();
+    let mut small = |limit: i64| (rng.below(2 * limit as u64 + 1) as i64 - limit) as i16;
+    for row in net.feature_weights.iter_mut() {
+        row.fill_with(|| small(20));
+    }
+    net.feature_bias.fill_with(|| small(120));
+    for half in net.output_weights.iter_mut() {
+        half.fill_with(|| small(40));
+    }
+    net.check_ranges().unwrap();
+    net
+}
+
+/// Scores with the reference version of the network, whatever `tal-gen` uses.
+/// When the fast evaluator is swapped in, this is what it has to agree with.
+struct Reference(Network);
+
+impl Evaluator for Reference {
+    fn evaluate(&mut self, pos: &Position) -> i32 {
+        self.0.evaluate(pos)
+    }
+    fn name(&self) -> &'static str {
+        "reference"
+    }
+}
+
+#[test]
+fn a_network_can_do_the_evaluating() {
+    let folder = Folder::new("network");
+    let net = some_network();
+    fs::write(folder.path("some.talnet"), net.to_bytes()).unwrap();
+    let settings = "--games 3 --seed 4 --nodes 300 --threads 3 --no-blocklist --net some.talnet";
+    succeed(folder.tal_gen(&format!("selfplay --out net.bin {settings}")));
+    let expected = retell(|| Reference(net.clone()), 4, 3, 300);
+    assert_eq!(folder.records("net.bin"), all_records(&expected));
+
+    let evaluation = folder.manifest("net.bin")["evaluation"].clone();
+    assert_eq!(evaluation, format!("network some.talnet, checksum {:016x}", net.file_checksum()));
+    // And it really was the network: the hand-typed evaluation plays other games.
+    assert_ne!(all_records(&retell(PstEval::new, 4, 3, 300)), all_records(&expected));
+}
+
+// ---- What a run refuses to do ----
+
+#[test]
+fn it_does_not_run_unless_the_block_list_question_is_answered() {
+    let folder = Folder::new("no-answer");
+    let complaint = fail(folder.tal_gen("selfplay --out a.bin --games 1 --seed 1 --nodes 100"), 2);
+    assert!(complaint.contains("--blocklist") && complaint.contains("--no-blocklist"), "{complaint}");
+    assert!(folder.files().is_empty());
+}
+
+#[test]
+fn a_block_list_that_cannot_protect_anything_is_refused() {
+    let folder = Folder::new("bad-list");
+    let complaint =
+        || fail(folder.tal_gen("selfplay --out a.bin --games 1 --seed 1 --nodes 100 --blocklist list.bin"), 1);
+    // A missing one.
+    assert!(complaint().contains("list.bin"));
+
+    // A damaged one.
+    let mut bytes = BlockList::from_keys(vec![1, 2, 3]).to_bytes();
+    bytes[20] ^= 1;
+    fs::write(folder.path("list.bin"), &bytes).unwrap();
+    assert!(complaint().contains("damaged"));
+
+    // One without a single position on it.
+    BlockList::empty().save(&folder.path("list.bin")).unwrap();
+    assert!(complaint().contains("no positions"));
+    assert_eq!(folder.files(), ["list.bin"]);
+}
+
+#[test]
+fn an_existing_file_is_never_overwritten() {
+    let folder = Folder::new("existing");
+    for name in ["a.bin", "a.bin.part", "a.bin.manifest.txt"] {
+        fs::write(folder.path(name), "precious").unwrap();
+        let complaint = fail(folder.tal_gen("selfplay --out a.bin --games 1 --seed 1 --nodes 100 --no-blocklist"), 1);
+        assert!(complaint.contains("already exists"), "{complaint}");
+        assert_eq!(folder.files(), [name]);
+        assert_eq!(fs::read_to_string(folder.path(name)).unwrap(), "precious");
+        fs::remove_file(folder.path(name)).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_or_damaged_network_stops_the_run() {
+    let folder = Folder::new("bad-network");
+    let complaint = || {
+        let settings = "--games 1 --seed 1 --nodes 100 --no-blocklist --net some.talnet";
+        fail(folder.tal_gen(&format!("selfplay --out a.bin {settings}")), 1)
+    };
+    assert!(complaint().contains("some.talnet"));
+    let mut bytes = some_network().to_bytes();
+    bytes[5_000] ^= 1;
+    fs::write(folder.path("some.talnet"), bytes).unwrap();
+    assert!(complaint().contains("damaged"));
+    assert_eq!(folder.files(), ["some.talnet"]);
+}
+
+#[test]
+fn settings_that_can_never_give_a_game_stop_with_an_explanation() {
+    // One position per search is not enough to judge any opening.
+    let folder = Folder::new("one-node");
+    let settings = "--games 2 --seed 1 --nodes 1 --hash 1 --no-blocklist";
+    let complaint = fail(folder.tal_gen(&format!("selfplay --out a.bin {settings}")), 1);
+    assert!(complaint.contains("--nodes is too small"), "{complaint}");
+    assert!(complaint.contains("a.bin.part is unfinished"), "{complaint}");
+    assert_eq!(folder.files(), ["a.bin.part"]);
+}
+
+#[test]
+fn unknown_flags_are_refused_and_help_is_given() {
+    let folder = Folder::new("flags");
+    let settings = "--games 1 --seed 1 --no-blocklist --node 100";
+    let complaint = fail(folder.tal_gen(&format!("selfplay --out a.bin {settings}")), 2);
+    assert!(complaint.contains("unknown setting '--node'") && complaint.contains("--help"), "{complaint}");
+    assert!(succeed(folder.tal_gen("--help")).contains("SETTINGS THAT MUST BE GIVEN"));
+    assert!(folder.files().is_empty());
+}

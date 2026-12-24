@@ -15,6 +15,7 @@ use tal_data::blocklist::BlockList;
 
 use crate::args::Settings;
 use crate::game::{DropReason, EndReason, MAX_HALF_MOVES, SCORE_LIMIT};
+use crate::label::{LABEL_HASH_MB, LABEL_THREADS};
 use crate::opening::{Refusal, OPENING_HALF_MOVES, OPENING_LIMIT};
 use crate::player::search_switches;
 use crate::totals::{count, Totals};
@@ -25,6 +26,8 @@ pub struct Manifest<'a> {
     /// Which evaluation was used (see `EvalChoice::description`).
     pub evaluation: String,
     pub blocklist: &'a BlockList,
+    /// The line in which the label engine gave its name, if one was used.
+    pub label_name_line: Option<String>,
     pub totals: &'a Totals,
     pub data_bytes: u64,
     pub data_checksum: u64,
@@ -62,6 +65,19 @@ impl Manifest<'_> {
                 page.remark("trained on this data must not be tested on those openings.");
                 page.line("blocklist", "none (--no-blocklist was given)");
             }
+        }
+
+        match &settings.label {
+            Some(label) => {
+                page.remark("The scores and depths in the data are this engine's, not Tal's.");
+                page.line("label_engine", &label.program);
+                page.line("label_engine_name_line", self.label_name_line.as_deref().unwrap_or("unknown"));
+                page.line("label_depth", label.depth);
+                page.line("label_threads", LABEL_THREADS);
+                page.line("label_hash_mb", LABEL_HASH_MB);
+                page.line("label_timeout_seconds", label.timeout_seconds);
+            }
+            None => page.line("label_engine", "none (the scores are Tal's own)"),
         }
 
         page.heading("Fixed rules (docs/phase2-design.md, section 5.7)");
@@ -132,6 +148,7 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::LabelSettings;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
@@ -145,6 +162,7 @@ mod tests {
             threads: 3,
             hash_mb: 8,
             net: None,
+            label: None,
         }
     }
 
@@ -167,6 +185,7 @@ mod tests {
             settings,
             evaluation: String::from("some evaluation"),
             blocklist,
+            label_name_line: settings.label.as_ref().map(|_| String::from("id name Teacher 3")),
             totals,
             data_bytes: 1920,
             data_checksum: 0xabc,
@@ -233,6 +252,25 @@ mod tests {
     }
 
     #[test]
+    fn the_label_engine_is_named() {
+        let list = BlockList::from_keys(vec![1]);
+        assert!(values(&settings(), &totals(), &list)["label_engine"].starts_with("none"));
+
+        let label = LabelSettings { program: String::from("teacher"), depth: 9, timeout_seconds: 30 };
+        let found = values(&Settings { label: Some(label), ..settings() }, &totals(), &list);
+        for (name, value) in [
+            ("label_engine", "teacher"),
+            ("label_engine_name_line", "id name Teacher 3"),
+            ("label_depth", "9"),
+            ("label_threads", "1"),
+            ("label_hash_mb", "16"),
+            ("label_timeout_seconds", "30"),
+        ] {
+            assert_eq!(found[name], value, "{name}");
+        }
+    }
+
+    #[test]
     fn the_block_list_is_identified_by_the_checksum_in_its_file() {
         let list = BlockList::from_keys(vec![1, 2, 3]);
         let file = list.to_bytes();
@@ -251,6 +289,7 @@ mod tests {
             settings: &without,
             evaluation: String::new(),
             blocklist: &BlockList::empty(),
+            label_name_line: None,
             totals: &totals(),
             data_bytes: 0,
             data_checksum: 0,

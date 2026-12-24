@@ -9,16 +9,29 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::game::{MAX_HALF_MOVES, SCORE_LIMIT};
+use crate::label::LABEL_HASH_MB;
 use crate::opening::{OPENING_HALF_MOVES, OPENING_LIMIT};
 
 pub const DEFAULT_NODES: u64 = 5_000;
 pub const DEFAULT_THREADS: u64 = 1;
 /// The same as the `tal` program's own default.
 pub const DEFAULT_HASH_MB: u64 = 16;
+pub const DEFAULT_LABEL_TIMEOUT: u64 = 60;
 
 /// The flags that are followed by a value.
-const FLAGS_WITH_VALUE: [&str; 8] =
-    ["--out", "--games", "--seed", "--blocklist", "--nodes", "--threads", "--hash", "--net"];
+const FLAGS_WITH_VALUE: [&str; 11] = [
+    "--out",
+    "--games",
+    "--seed",
+    "--blocklist",
+    "--nodes",
+    "--threads",
+    "--hash",
+    "--net",
+    "--label-engine",
+    "--label-depth",
+    "--label-timeout",
+];
 
 /// The flags that stand alone.
 const FLAGS_ALONE: [&str; 1] = ["--no-blocklist"];
@@ -48,6 +61,22 @@ pub struct Settings {
     pub hash_mb: usize,
     /// A network to evaluate with, instead of the hand-typed evaluation.
     pub net: Option<PathBuf>,
+    /// Another engine to score the saved positions, if any.
+    pub label: Option<LabelSettings>,
+}
+
+/// How to use a label engine: another program whose scores are stored
+/// instead of Tal's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelSettings {
+    /// The program to start: a file, or a name to look for on the PATH (the
+    /// list of folders the computer searches for programs).
+    pub program: String,
+    /// How many half-moves ahead it must search every position.
+    pub depth: u8,
+    /// Give up if it says nothing for this long. This cannot change any
+    /// score, only end a run that would otherwise hang for ever.
+    pub timeout_seconds: u64,
 }
 
 /// Reads the command line (without the program's own name).
@@ -88,7 +117,29 @@ fn read_settings(args: &[String]) -> Result<Settings, String> {
         threads: number_or(&flags, "--threads", 1..=256, DEFAULT_THREADS)? as usize,
         hash_mb: number_or(&flags, "--hash", 1..=1024, DEFAULT_HASH_MB)? as usize,
         net: flags.get("--net").map(PathBuf::from),
+        label: read_label_settings(&flags)?,
     })
+}
+
+fn read_label_settings(flags: &BTreeMap<String, String>) -> Result<Option<LabelSettings>, String> {
+    let Some(program) = flags.get("--label-engine") else {
+        // These would do nothing on their own. Whoever wrote them expects
+        // labels, and would not get any.
+        for flag in ["--label-depth", "--label-timeout"] {
+            if flags.contains_key(flag) {
+                return Err(format!("{flag} only makes sense together with --label-engine"));
+            }
+        }
+        return Ok(None);
+    };
+    let Some(depth) = flags.get("--label-depth") else {
+        return Err(String::from("--label-engine also needs --label-depth. It has no default"));
+    };
+    Ok(Some(LabelSettings {
+        program: program.clone(),
+        depth: whole_number("--label-depth", depth, 1..=255)? as u8,
+        timeout_seconds: number_or(flags, "--label-timeout", 1..=86_400, DEFAULT_LABEL_TIMEOUT)?,
+    }))
 }
 
 /// Sorts the arguments into flags and their values.
@@ -189,6 +240,23 @@ SETTINGS THAT HAVE A DEFAULT
   --net <file>          Evaluate with this network (.talnet file). Default:
                         the hand-typed evaluation.
 
+SCORES FROM ANOTHER ENGINE (called a label engine)
+  --label-engine <program>
+                        Let this program, for example 'stockfish', score every
+                        saved position again, and store its score and depth
+                        instead of Tal's. It does not choose any moves.
+                        Positions it scores as a forced checkmate or beyond
+                        {SCORE_LIMIT} centipawns are dropped. One copy is started per
+                        thread. It is spoken to in UCI, told to use one thread
+                        and {LABEL_HASH_MB} MB of memory, and to forget everything before
+                        each game.
+  --label-depth <number>
+                        How many half-moves ahead it searches each position.
+                        Must be given with --label-engine.
+  --label-timeout <seconds>
+                        Stop the run if the label engine says nothing for this
+                        long. Default {DEFAULT_LABEL_TIMEOUT}. Does not change any score.
+
 WHAT IT WRITES
   <file>                The positions, 32 bytes each, in the order the games
                         were played. They are not shuffled. The layout is in
@@ -244,6 +312,7 @@ mod tests {
             threads: 1,
             hash_mb: 16,
             net: None,
+            label: None,
         };
         assert_eq!(settings(MINIMAL), expected);
     }
@@ -251,7 +320,8 @@ mod tests {
     #[test]
     fn every_setting_is_read_in_any_order() {
         let read = settings(
-            "selfplay --net n.talnet --hash 32 --threads 3 --nodes 800 --blocklist b.bin --seed 0 --games 2 --out c",
+            "selfplay --net n.talnet --label-timeout 9 --hash 32 --label-depth 12 --threads 3 --nodes 800 \
+             --label-engine stockfish --blocklist b.bin --seed 0 --games 2 --out c",
         );
         let expected = Settings {
             out: PathBuf::from("c"),
@@ -262,8 +332,30 @@ mod tests {
             threads: 3,
             hash_mb: 32,
             net: Some(PathBuf::from("n.talnet")),
+            label: Some(LabelSettings {
+                program: String::from("stockfish"),
+                depth: 12,
+                timeout_seconds: 9,
+            }),
         };
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn label_settings_only_come_together() {
+        let label = settings(&format!("{MINIMAL} --label-engine sf --label-depth 8")).label.unwrap();
+        assert_eq!((label.depth, label.timeout_seconds), (8, 60));
+        for (extra, clue) in [
+            ("--label-engine sf", "--label-depth"),
+            ("--label-depth 8", "--label-engine"),
+            ("--label-timeout 8", "--label-engine"),
+            ("--label-engine sf --label-depth 0", "from 1 to 255"),
+            ("--label-engine sf --label-depth 256", "from 1 to 255"),
+            ("--label-engine --label-depth 8", "--label-engine needs a value"),
+        ] {
+            let found = problem(&format!("{MINIMAL} {extra}"));
+            assert!(found.contains(clue), "'{extra}' gave: {found}");
+        }
     }
 
     #[test]
