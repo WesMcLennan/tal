@@ -166,11 +166,11 @@ fn a_wrong_command_line_is_refused_with_code_2() {
         // Training without the block-list check has to be asked for.
         ("train --data d --run r --seed 1", "needs --blocklist <file>"),
         ("train --data d --run r --seed 1 --blocklist b --no-blocklist", "contradict each other"),
-        ("export --out a.talnet", "either --run <folder> or --checkpoint"),
-        ("export --run r --checkpoint c --out a.talnet", "either --run <folder> or --checkpoint"),
+        ("export --out ARTIFICIAL-a.talnet", "either --run <folder> or --checkpoint"),
+        ("export --run r --checkpoint c --out ARTIFICIAL-a.talnet", "either --run <folder> or --checkpoint"),
         ("export --run r", "--out is missing"),
         ("check-net --run r --data d", "--net is missing"),
-        ("check-net --run r --net a.talnet", "--data is missing"),
+        ("check-net --run r --net ARTIFICIAL-a.talnet", "--data is missing"),
         ("baseline", "--data is missing"),
         ("baseline --data d --val 0", "--val"),
         ("make-test-data --out d --count 5", "--seed is missing"),
@@ -207,13 +207,13 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     // divided by the wrong count would not.
     assert!(training[5] > end / 3.0 && training[5] < end * 1.5, "{} against {end}", training[5]);
 
-    let export = succeeds(&folder, "export --run run --out run.talnet");
-    let bytes = fs::read(folder.path("run.talnet")).unwrap();
+    let export = succeeds(&folder, "export --run run --out ARTIFICIAL-run.talnet");
+    let bytes = fs::read(folder.path("ARTIFICIAL-run.talnet")).unwrap();
     let network = Network::from_bytes(&bytes).unwrap();
     assert!(export.contains(&format!("{:016x}", network.file_checksum())), "{export}");
 
     // The three-way check: the numbers it prints must be plausible.
-    let check = succeeds(&folder, "check-net --run run --net run.talnet --data data.bin --threads 2");
+    let check = succeeds(&folder, "check-net --run run --net ARTIFICIAL-run.talnet --data data.bin --threads 2");
     let good_news = "\n\nAll 98,689 numbers in the file are the trained weights, rounded.\n\
                      The trainer and the engine agree.\n";
     assert!(check.ends_with(good_news), "{check}");
@@ -254,8 +254,8 @@ fn the_same_seed_gives_the_same_bytes_with_any_number_of_threads() {
                  --threads {threads} --no-blocklist"
             ),
         );
-        succeeds(&folder, &format!("export --run {run} --out {run}.talnet"));
-        fs::read(folder.path(&format!("{run}.talnet"))).unwrap()
+        succeeds(&folder, &format!("export --run {run} --out ARTIFICIAL-{run}.talnet"));
+        fs::read(folder.path(&format!("ARTIFICIAL-{run}.talnet"))).unwrap()
     };
     let first = train("first", 7, 3);
     assert!(train("again", 7, 3) == first, "the same command gave another network");
@@ -846,8 +846,9 @@ fn lambda_mixes_in_the_game_results() {
     succeeds(&folder, &format!("train --run by-result {settings} --lambda 0"));
     let queen_up = Position::from_fen("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1").unwrap();
     let score = |run: &str| {
-        succeeds(&folder, &format!("export --run {run} --out {run}.talnet"));
-        Network::from_bytes(&fs::read(folder.path(&format!("{run}.talnet"))).unwrap()).unwrap().evaluate(&queen_up)
+        let file = format!("ARTIFICIAL-{run}.talnet");
+        succeeds(&folder, &format!("export --run {run} --out {file}"));
+        Network::from_bytes(&fs::read(folder.path(&file)).unwrap()).unwrap().evaluate(&queen_up)
     };
     assert!(score("by-score") > 300, "trained on scores: a queen up is good");
     assert!(score("by-result") < -300, "trained on these results: a queen up is bad");
@@ -919,9 +920,9 @@ fn losses_with_different_lambdas_are_not_mixed_up() {
     assert!(out.contains(&warning("0.5")), "{out}");
     assert_eq!(hand_typed(&out), numbers, "the same examples and lambda as in the run");
     assert_eq!(hand_typed(&succeeds(&folder, "baseline --data data.bin --val 500 --threads 1")), [0.0]);
-    let out = succeeds(&folder, "export --run mix --out mix.talnet");
+    let out = succeeds(&folder, "export --run mix --out ARTIFICIAL-mix.talnet");
     assert!(out.contains(&format!("{} before rounding (lambda 0.5)", mix[4][2])), "{out}");
-    let out = succeeds(&folder, "check-net --run mix --net mix.talnet --data data.bin --threads 1");
+    let out = succeeds(&folder, "check-net --run mix --net ARTIFICIAL-mix.talnet --data data.bin --threads 1");
     assert!(out.contains("\nvalidation loss (lambda 0.5)\n"), "{out}");
 
     // The extra column does not get in the way of going on with a run.
@@ -1116,6 +1117,55 @@ fn damaged_data_stops_a_run_before_it_starts() {
 }
 
 #[test]
+fn a_network_from_artificial_data_cannot_be_taken_for_a_real_one() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("artificial");
+    make_data(&folder, 2800);
+    let warning = "ARTIFICIAL TEST DATA (source value 0)";
+    // Runs a command that has to succeed. Says whether it gave the warning.
+    let warns = |line: &str| {
+        let outcome = run(&folder, line);
+        assert_eq!(outcome.code, Some(0), "{line}: {}", outcome.err);
+        outcome.err.contains(warning)
+    };
+    let check = |name: &str| format!("check-net --run {name} --data data.bin --threads 1 --net");
+
+    // Every command that touches such data says so, on standard error.
+    assert!(warns(&format!("train --run test {QUICK} --stop-after 1")));
+    assert!(warns("train --run test --data data.bin --threads 2 --resume"));
+    assert!(warns("baseline --data data.bin --val 500 --threads 1"));
+    // Standard error is easy to miss, and a script sees only the exit code.
+    // So the network has to carry the warning in its own name.
+    for name in ["tal-1.talnet", "artificial-1.talnet"] {
+        let error = fails(&folder, 1, &format!("export --run test --out {name}"));
+        assert!(error.contains("must begin with ARTIFICIAL-"), "{error}");
+        assert!(!folder.path(name).exists());
+    }
+    fs::create_dir(folder.path("ARTIFICIAL-folder")).unwrap();
+    fails(&folder, 1, "export --run test --out ARTIFICIAL-folder/tal-1.talnet");
+    assert!(warns("export --run test --out ARTIFICIAL-1.talnet"));
+    assert!(warns(&format!("{} ARTIFICIAL-1.talnet", check("test"))));
+
+    // One artificial example is enough, even if it is only for validation.
+    let mut records = read_records(&folder, "data.bin");
+    for record in &mut records[..2799] {
+        record.source = 2;
+    }
+    write_records(&folder, "data.bin", &records);
+    assert!(warns(&format!("train --run mixed {QUICK}")));
+    assert!(warns("baseline --data data.bin --val 500 --threads 1"));
+    fails(&folder, 1, "export --run mixed --out tal-1.talnet");
+
+    // Without any, there is nothing to warn about.
+    records[2799].source = 2;
+    write_records(&folder, "data.bin", &records);
+    assert!(!warns(&format!("train --run real {QUICK}")));
+    assert!(!warns("baseline --data data.bin --val 500 --threads 1"));
+    assert!(!warns("export --run real --out tal-1.talnet"));
+    assert!(!warns(&format!("{} tal-1.talnet", check("real"))));
+}
+
+#[test]
 fn check_net_fails_whenever_something_is_wrong() {
     // `check-net` stands between training and playing, and scripts only see
     // its exit code. So each thing it can find is shown to it once.
@@ -1123,10 +1173,10 @@ fn check_net_fails_whenever_something_is_wrong() {
     let folder = TempFolder::new("check-net");
     make_data(&folder, 2800);
     succeeds(&folder, &format!("train --run run {QUICK}"));
-    succeeds(&folder, "export --run run --out good.talnet");
+    succeeds(&folder, "export --run run --out ARTIFICIAL-good.talnet");
     let good_news = "The trainer and the engine agree.";
     let check = "check-net --data data.bin --threads 1";
-    assert!(succeeds(&folder, &format!("{check} --run run --net good.talnet")).contains(good_news));
+    assert!(succeeds(&folder, &format!("{check} --run run --net ARTIFICIAL-good.talnet")).contains(good_news));
     let refused = |rest: &str| {
         let outcome = run(&folder, &format!("{check} {rest}"));
         assert_eq!(outcome.code, Some(1), "{rest}: {}", outcome.err);
@@ -1138,10 +1188,10 @@ fn check_net_fails_whenever_something_is_wrong() {
     // The file is in order, the engine reads it without complaint, and the
     // trainer agrees with the engine about what it says. It just is not the
     // network that was trained.
-    let mut network = Network::from_bytes(&fs::read(folder.path("good.talnet")).unwrap()).unwrap();
+    let mut network = Network::from_bytes(&fs::read(folder.path("ARTIFICIAL-good.talnet")).unwrap()).unwrap();
     network.output_weights.swap(0, 1);
-    fs::write(folder.path("swapped.talnet"), network.to_bytes()).unwrap();
-    let error = refused("--run run --net swapped.talnet");
+    fs::write(folder.path("ARTIFICIAL-swapped.talnet"), network.to_bytes()).unwrap();
+    let error = refused("--run run --net ARTIFICIAL-swapped.talnet");
     assert!(error.contains("numbers in the network file are not the trained weights"), "{error}");
     assert!(error.contains("The first: W2[0][0]"), "{error}");
 
@@ -1150,20 +1200,20 @@ fn check_net_fails_whenever_something_is_wrong() {
     state.validation_loss += 0.000_001;
     fs::create_dir(folder.path("altered")).unwrap();
     let altered = state.save(&folder.path("altered")).unwrap();
-    let error = refused(&format!("--checkpoint {} --net good.talnet", altered.display()));
+    let error = refused(&format!("--checkpoint {} --net ARTIFICIAL-good.talnet", altered.display()));
     assert!(error.contains("saved with the checkpoint"), "{error}");
 
     // Training that went wrong: far too large steps push the weights to
     // their limits, and most scores to the engine's highest or lowest.
     // Trainer and engine agree about them, but that says nothing.
     succeeds(&folder, &format!("train --run ruined {QUICK} --lr 0.9 --final-lr 0.9"));
-    succeeds(&folder, "export --run ruined --out ruined.talnet");
-    let error = refused("--run ruined --net ruined.talnet");
+    succeeds(&folder, "export --run ruined --out ARTIFICIAL-ruined.talnet");
+    let error = refused("--run ruined --net ARTIFICIAL-ruined.talnet");
     assert!(error.contains("20000 centipawns"), "{error}");
 
     // No training at all: the random starting weights.
-    succeeds(&folder, "export --checkpoint run/checkpoint-000.bin --out random.talnet");
-    let error = refused("--checkpoint run/checkpoint-000.bin --net random.talnet");
+    succeeds(&folder, "export --checkpoint run/checkpoint-000.bin --out ARTIFICIAL-random.talnet");
+    let error = refused("--checkpoint run/checkpoint-000.bin --net ARTIFICIAL-random.talnet");
     assert!(error.contains("always answering \"equal\""), "{error}");
 }
 
@@ -1173,29 +1223,33 @@ fn export_and_check_refuse_what_does_not_belong_together() {
     let folder = TempFolder::new("refusals");
     make_data(&folder, 2800);
     succeeds(&folder, &format!("train --run half {QUICK} --stop-after 2"));
+    let net = "ARTIFICIAL-2.talnet";
+    let check = |checkpoint: u32, net: &str, data: &str| {
+        let name = checkpoint::file_name(checkpoint);
+        format!("check-net --checkpoint half/{name} --net {net} --data {data} --threads 1")
+    };
 
     // An unfinished run has to be asked for by name.
-    let error = fails(&folder, 1, "export --run half --out half.talnet");
+    let error = fails(&folder, 1, &format!("export --run half --out {net}"));
     assert!(error.contains("2 of 4 passes") && error.contains("--checkpoint"), "{error}");
-    assert!(!folder.path("half.talnet").exists());
-    let out = succeeds(&folder, "export --checkpoint half/checkpoint-002.bin --out half.talnet");
+    assert!(!folder.path(net).exists());
+    let out = succeeds(&folder, &format!("export --checkpoint half/checkpoint-002.bin --out {net}"));
     assert!(out.contains("2 of 4 passes"), "{out}");
-    succeeds(&folder, "check-net --checkpoint half/checkpoint-002.bin --net half.talnet --data data.bin --threads 1");
+    succeeds(&folder, &check(2, net, "data.bin"));
 
     // Nothing is overwritten.
-    let error = fails(&folder, 1, "export --checkpoint half/checkpoint-001.bin --out half.talnet");
+    let error = fails(&folder, 1, &format!("export --checkpoint half/checkpoint-001.bin --out {net}"));
     assert!(error.contains("already exists"), "{error}");
 
     // The network of another checkpoint, a damaged file, other data.
-    let error = fails(&folder, 1, "check-net --checkpoint half/checkpoint-001.bin --net half.talnet --data data.bin");
+    let error = fails(&folder, 1, &check(1, net, "data.bin"));
     assert!(error.contains("not made from this checkpoint"), "{error}");
-    let mut bytes = fs::read(folder.path("half.talnet")).unwrap();
+    let mut bytes = fs::read(folder.path(net)).unwrap();
     bytes[1000] ^= 1;
     fs::write(folder.path("damaged.talnet"), bytes).unwrap();
-    let check = "check-net --checkpoint half/checkpoint-002.bin";
-    let error = fails(&folder, 1, &format!("{check} --net damaged.talnet --data data.bin"));
-    assert!(error.contains("damaged"), "{error}");
+    let error = fails(&folder, 1, &check(2, "damaged.talnet", "data.bin"));
+    assert!(error.contains("the engine refuses the network file") && error.contains("damaged"), "{error}");
     succeeds(&folder, "make-test-data --out other.bin --count 2800 --seed 2");
-    let error = fails(&folder, 1, &format!("{check} --net half.talnet --data other.bin"));
+    let error = fails(&folder, 1, &check(2, net, "other.bin"));
     assert!(error.contains("not the data this network was trained with"), "{error}");
 }

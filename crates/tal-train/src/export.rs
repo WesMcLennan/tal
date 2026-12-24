@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use tal_core::nnue::{Network, HIDDEN, QA, QB};
 
+use crate::artificial::ARTIFICIAL_NAME;
 use crate::checkpoint::{write_whole_file, Checkpoint};
 use crate::network::Params;
 
@@ -83,13 +84,21 @@ pub fn back_to_decimals(network: &Network) -> Params<f32, HIDDEN> {
 }
 
 /// Writes the network of a checkpoint as a `.talnet` file and returns it as
-/// read back from the disk.
+/// read back from the disk. A network with artificial data in it has to be
+/// called `ARTIFICIAL-...`.
 ///
 /// Before anything is written, the bytes go through the engine's own reader,
 /// so a file the engine would refuse is never made.
 pub fn write_network(checkpoint: &Checkpoint, path: &Path) -> Result<Network, String> {
     if path.extension().is_none_or(|ending| ending != "talnet") {
         return Err(format!("the name of a network file must end in .talnet, not {}", path.display()));
+    }
+    let marked = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(ARTIFICIAL_NAME));
+    if checkpoint.artificial_examples() > 0 && !marked {
+        return Err(format!(
+            "this network was trained with artificial test data, so it must never play a recorded game. To make that \
+             plain to everybody who comes across the file, its name must begin with {ARTIFICIAL_NAME}"
+        ));
     }
     if path.exists() {
         return Err(format!(
@@ -129,7 +138,7 @@ mod tests {
     use tal_data::rng::Rng;
 
     fn checkpoint_with(weights: Params<f32, HIDDEN>) -> Checkpoint {
-        let part = PartSummary { examples: 1, sources: [1, 0, 0, 0], unknown_results: 1, checksum: 1 };
+        let part = PartSummary { examples: 1, sources: [0, 1, 0, 0], unknown_results: 1, checksum: 1 };
         Checkpoint {
             recipe: 1,
             settings: Given { seed: Some(1), ..Given::default() }.for_new_run().unwrap(),

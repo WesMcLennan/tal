@@ -9,7 +9,9 @@
 //!
 //! So that nobody mistakes it for real data, every example is marked with
 //! source value 0, the manifest next to the data file (see `manifest`) starts
-//! with a warning, and `train`, `export` and `check-net` all point it out.
+//! with a warning, and `train`, `baseline`, `export` and `check-net` all point
+//! it out. A network trained on it only gets a file whose name begins with
+//! `ARTIFICIAL-`.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -27,6 +29,11 @@ use crate::manifest;
 /// Shown and logged whenever artificial data is involved.
 pub const ARTIFICIAL_WARNING: &str = "WARNING: this data includes ARTIFICIAL TEST DATA (source value 0). \
      A network trained on it is for testing the trainer only and must never play a recorded game.";
+
+/// How the file name of a network has to begin if any artificial data went
+/// into it. A network file has no room for remarks, and a warning on the
+/// screen is lost once the program has ended.
+pub const ARTIFICIAL_NAME: &str = "ARTIFICIAL-";
 
 /// A random game is cut off after this many single moves.
 const LONGEST_GAME: u32 = 200;

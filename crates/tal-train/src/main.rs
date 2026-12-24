@@ -72,6 +72,8 @@ tal-train export --run <folder> --out <file.talnet>
 tal-train export --checkpoint <file> --out <file.talnet>
     Rounds the weights to whole numbers and writes the network file the engine
     reads. --run takes the end of a finished run, --checkpoint any checkpoint.
+    A network trained with artificial data gets only a file name that begins
+    with ARTIFICIAL-.
 
 tal-train check-net --run <folder> --net <file.talnet> --data <file>
 tal-train check-net --checkpoint <file> --net <file.talnet> --data <file>
@@ -95,7 +97,7 @@ tal-train baseline --data <file>
 
 tal-train make-test-data --out <file> --count <count> --seed <number>
     Makes ARTIFICIAL examples for testing the trainer: random moves, scored by
-    the hand-typed evaluation. Never train a network that will play on them.
+    the hand-typed evaluation. Never use them for a network that will play.
 
 tal-train help
     Prints this text.
