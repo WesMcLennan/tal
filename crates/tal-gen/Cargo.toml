@@ -1,0 +1,11 @@
+[package]
+name = "tal-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Makes training positions for the Tal chess engine by having Tal play itself. A tool, not part of the engine."
+
+# The standard library and Tal's own crates only. No outside libraries.
+[dependencies]
+tal-core = { path = "../tal-core" }
+tal-data = { path = "../tal-data" }

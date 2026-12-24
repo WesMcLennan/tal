@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tal-gen"
+version = "0.2.0-dev"
+dependencies = [
+ "tal-core",
+ "tal-data",
+]
+
+[[package]]
 name = "tal-train"
 version = "0.2.0-dev"
 dependencies = [

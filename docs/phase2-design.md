@@ -52,6 +52,7 @@ Rules that apply to every part:
 | `crates/tal/src/main.rs` | UCI option `EvalFile`, reading the file from disk | yes |
 | `crates/tal-data/` | Library + program `tal-data`: training records, reading the Lichess file, block-list, shuffling | yes |
 | `crates/tal-train/` | Program `tal-train`: the trainer, export, checks | yes |
+| `crates/tal-gen/` | Program `tal-gen`: Tal plays itself to make training positions, optionally scored by Stockfish | yes |
 | `data/` | Downloads and training records (many GB) | no |
 | `training/<run>/` | One folder per training run: `config.txt`, `log.txt` kept; checkpoints not | partly |
 | `nets/` | Finished networks (`.talnet`, about 197 KB each) and `nets/README.md` | yes |
@@ -270,11 +271,20 @@ continue unless one reading is clearly right (at least 90% against at most
 ### 5.5 Block-list from the test openings
 
 `tal-data blocklist openings/8moves_v3.pgn` plays through every game in the
-test opening file and writes the hash of every position reached, including
+test opening file and writes one key for every position reached, including
 the start of each opening. It needs a reader for standard move notation
 ("SAN", like `Nf3`), which lives in `tal-data`. Checks: every move must match
 exactly one legal move, and every opening position recorded in
 `results/*/games.pgn` (the `FEN` tags) must be on the list.
+
+**What counts as the same position:** the same pieces on the same squares
+with the same side to move. Castling rights, en passant and move counters are
+ignored, because the network cannot see them. The key is
+`tal_core::nnue::checksum` (FNV-1a) of the first 24 bytes of the position's
+`Record` (occupied squares and pieces) followed by one byte for the side to
+move (0 White, 1 Black). `tal_data::blocklist` owns this function and the
+file format (a sorted list of `u64` keys, little-endian); everything that
+needs the block-list calls it.
 
 Honest limit, to be stated in `nets/README.md`: these are normal openings, so
 training data will still contain positions that arise *after* them.
@@ -290,6 +300,38 @@ shuffled pool using little memory (the laptop has 8 GB).
   or the whole pool minus the validation set if it is smaller).
 - **Validation set:** the last 1,000,000 records. Never trained on. Used only
   to watch for memorising.
+
+### 5.7 Second source: Tal's own games (`tal-gen`)
+
+Needed later for the play-train-test loop, and as the fallback for round 1 if
+the Lichess file is not available.
+
+`tal-gen selfplay` plays Tal against itself and writes records:
+
+- **Opening:** the first 8 half-moves are chosen at random (seeded) from the
+  legal moves. The opening is thrown away and redrawn if the game is already
+  over, or if a quick search scores it beyond ±300 centipawns.
+- **Play:** both sides search a fixed number of positions per move (the
+  `--nodes` setting, default 5,000), with a fresh hash table each game. No
+  clock is involved, so games are repeatable.
+- **End:** checkmate, stalemate, the 50-move rule, threefold repetition,
+  insufficient material, or 400 half-moves (scored as a draw).
+- **Which positions are saved:** side to move not in check, the move chosen
+  is not a capture or promotion, the search score is not a mate score and is
+  within ±2,000, and the position is not on the block-list (5.5).
+- **What is saved:** the score from the side to move's point of view, the
+  search depth reached, and, once the game is over, the result for the side
+  to move. `source` is 2.
+- **With `--label-engine <program>`** (for example `stockfish`): each saved
+  position is also sent to that program as a full FEN, including castling
+  rights, and searched to `--label-depth`. Its score replaces Tal's and
+  `source` becomes 3. The program is run as a separate process and spoken to
+  in UCI. Nothing of it is copied.
+- **Evaluation:** hand-typed by default, or `--net <file.talnet>`.
+- Several games run at once on separate threads. Results are written in game
+  order, so the output does not depend on thread timing.
+- Never uses `openings/8moves_v3.pgn`, and never plays against the test
+  opponents.
 
 ## 6. The trainer (`tal-train`)
 
@@ -388,6 +430,7 @@ scoring), `tal_data::record` (5.1) and `tal_data::rng`.
 | Engine | `NetEval`, `AnyEval`, UCI `EvalFile`, `bench`, `run-match.sh` hashing, tests 3–5 and 13 |
 | Trainer | `crates/tal-train/` (6), tests 7–9 |
 | Data | `crates/tal-data/` except `record.rs` and `rng.rs` (5.2 to 5.6), tests 11–12 |
+| Self-play | `crates/tal-gen/` (5.7) |
 
 A package does not edit another package's files. Needed changes to shared
 pieces are reported, not made.
