@@ -19,6 +19,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tal_core::nnue::RunningChecksum;
 use tal_core::types::PieceType;
 
 use crate::manifest::{bare_name, beside, VALID};
@@ -99,14 +100,15 @@ impl Batch {
             // Exactly the 32 bytes the record was made from.
             let bytes = record.to_bytes();
             sha256.update(&bytes);
-            checksum.update(&bytes);
+            checksum.add(&bytes);
             visit(&record, &bytes);
         }
-        if checksum.0 != self.claims.checksum {
+        if checksum.value() != self.claims.checksum {
             return Err(trouble(format!(
                 "this is not the data its manifest describes: the checksum is {:016x}, not {:016x}. Something \
                  damaged or changed it",
-                checksum.0, self.claims.checksum
+                checksum.value(),
+                self.claims.checksum
             )));
         }
         Ok(sha256.finish())
@@ -251,44 +253,9 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// FNV-1a of data that arrives in pieces. `tal_core::nnue::checksum` gives
-/// the same number, but wants all of the data at once.
-struct RunningChecksum(u64);
-
-impl RunningChecksum {
-    fn new() -> RunningChecksum {
-        RunningChecksum(0xcbf2_9ce4_8422_2325)
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::Rng;
-    use tal_core::nnue::checksum;
-
-    #[test]
-    fn a_checksum_in_pieces_is_the_same_as_in_one_go() {
-        let mut rng = Rng::new(5);
-        let data: Vec<u8> = (0..5_000).map(|_| rng.next_u64() as u8).collect();
-        for _ in 0..20 {
-            let mut running = RunningChecksum::new();
-            let mut rest = data.as_slice();
-            while !rest.is_empty() {
-                let (piece, others) = rest.split_at(rng.below(rest.len() as u64 + 1) as usize);
-                running.update(piece);
-                rest = others;
-            }
-            assert_eq!(running.0, checksum(&data));
-        }
-        assert_eq!(RunningChecksum::new().0, checksum(b""));
-    }
 
     /// The lines of a manifest that are looked at, with numbers that add up.
     const GOOD: &str = "\
