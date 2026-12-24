@@ -2,10 +2,9 @@
 //!
 //! One run lives in one folder:
 //!
-//! * `config.txt`: every setting, the seed, and what the data file holds.
-//!   Written once at the start.
-//! * `log.txt`: one line per pass over the data. Lines are only ever added,
-//!   never changed.
+//! * `config.txt`: every setting, the seed, and what the data file holds
+//!   (see `config`).
+//! * `log.txt`: one line per pass over the data (see `log`).
 //! * `checkpoint-NNN.bin`: the complete state after pass `NNN`, with
 //!   `checkpoint-000.bin` holding the random starting weights.
 //!
@@ -13,16 +12,19 @@
 //! them, only the names of files.
 
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tal_data::blocklist::BlockList;
 use tal_data::rng::Rng;
 
+use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
-use crate::data::{Batches, DataFile, PartSummary, Split, SOURCE_NAMES};
+use crate::config::{config_text, read_manifest};
+use crate::data::{Batches, DataFile, PartSummary, Split};
+use crate::log::{grouped, table_line, Log, Training, TABLE_HEADER};
 use crate::optimizer::{learning_rate, AdamW};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
@@ -274,10 +276,6 @@ fn check_data(
     Ok((train, validation, note))
 }
 
-/// Shown and logged whenever artificial data is involved.
-pub const ARTIFICIAL_WARNING: &str = "WARNING: this data includes ARTIFICIAL TEST DATA (source value 0). \
-     A network trained on it is for testing the trainer only and must never play a recorded game.";
-
 /// What a reader of the log should know about the data.
 fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
     let settings = &state.settings;
@@ -312,105 +310,6 @@ fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
         grouped(state.validation.examples)
     ));
     notes
-}
-
-/// Everything that is needed to do this run again.
-fn config_text(
-    state: &Checkpoint,
-    data: &DataFile,
-    split: &Split,
-    threads: usize,
-    blocklist: &str,
-    manifest: Option<&str>,
-) -> String {
-    let s = &state.settings;
-    let batches = Batches::new(state.train.examples, s.batch);
-    let mut text = String::from("# One training run of tal-train: every setting, the seed and the data.\n");
-    if state.artificial_examples() > 0 {
-        let _ = writeln!(text, "# {ARTIFICIAL_WARNING}");
-    }
-    let mut section = |title: &str, lines: &[(&str, String)]| {
-        let _ = write!(text, "\n# {title}\n");
-        for (key, value) in lines {
-            let _ = writeln!(text, "{key} = {value}");
-        }
-    };
-    section(
-        "Settings. Together with the data they decide the network, byte for byte",
-        &[
-            ("program", format!("tal-train {}", env!("CARGO_PKG_VERSION"))),
-            ("network", "(768 -> 128) x 2 -> 1".to_string()),
-            ("seed", s.seed.to_string()),
-            ("training_examples_asked_for", s.train.to_string()),
-            ("training_examples", state.train.examples.to_string()),
-            ("validation_examples", s.validation.to_string()),
-            ("passes", s.passes.to_string()),
-            ("batch", s.batch.to_string()),
-            ("batches_are_between", format!("{} and {} examples", batches.smallest(), batches.largest())),
-            ("block", s.block.to_string()),
-            ("learning_rate_first", s.first_rate.to_string()),
-            ("learning_rate_last", s.last_rate.to_string()),
-            ("weight_decay", s.decay.to_string()),
-            ("lambda", s.lambda.to_string()),
-            ("steps_per_pass", batches.count().to_string()),
-            ("steps", (batches.count() * u64::from(s.passes)).to_string()),
-        ],
-    );
-    section(
-        "The number of threads when the run was started. It changes the speed, not the result",
-        &[("threads", threads.to_string())],
-    );
-    section(
-        "The data file",
-        &[
-            ("data_file", data.name().to_string()),
-            ("data_bytes", data.bytes().to_string()),
-            ("data_examples", data.examples().to_string()),
-            ("data_examples_not_used", (split.validation.start - split.train.end).to_string()),
-            ("block_list", blocklist.to_string()),
-        ],
-    );
-    for (title, name, part) in [
-        ("The training part, from the start of the file", "training", &state.train),
-        ("The validation part, from the end of the file", "validation", &state.validation),
-    ] {
-        let mut lines = vec![(format!("{name}_checksum"), format!("{:016x} (FNV-1a, 64 bits)", part.checksum))];
-        for ((value, meaning), count) in SOURCE_NAMES.iter().zip(part.sources) {
-            lines.push((format!("{name}_source_{value}"), format!("{count} ({meaning})")));
-        }
-        lines.push((format!("{name}_result_unknown"), part.unknown_results.to_string()));
-        let lines: Vec<(&str, String)> = lines.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        section(title, &lines);
-    }
-    match manifest {
-        None => text.push_str(&format!("\n# There is no {MANIFEST} in the folder of the data file\n")),
-        Some(manifest) => {
-            let _ = write!(text, "\n# Copy of {MANIFEST} from the folder of the data file (~ is the home folder)\n");
-            for line in manifest.lines() {
-                let _ = writeln!(text, "{}", format!("| {line}").trim_end());
-            }
-        }
-    }
-    text
-}
-
-/// The notes about where the data came from, written by the tools that made
-/// it (design 5.2).
-const MANIFEST: &str = "MANIFEST.txt";
-
-/// Reads the manifest next to the data file, if there is one. `home` is the
-/// user's home folder. Its name is replaced by `~`, because the text is going
-/// to be published and the folder is usually named after a person.
-fn read_manifest(data: &Path, home: Option<&str>) -> Result<Option<String>, String> {
-    let path = data.with_file_name(MANIFEST);
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(match home {
-            Some(home) if home.len() > 1 => text.replace(home.trim_end_matches('/'), "~"),
-            _ => text,
-        })),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-    }
 }
 
 /// Makes sure that no other `tal-train` is working in the same run folder.
@@ -457,83 +356,6 @@ fn check_stop_after(options: &Options, settings: &Settings, done: u32) -> Result
     }
 }
 
-/// The names of the columns in the log. The columns line up, and are also
-/// easy for a program to take apart at the spaces.
-const TABLE_HEADER: &str = "pass  training_loss  validation_loss  examples/s   seconds  learning_rate";
-
-/// What the log says about the training in one pass.
-struct Training {
-    loss: f64,
-    examples: u64,
-    seconds: f64,
-    last_rate: f64,
-}
-
-/// One line of the table. The starting weights have a validation loss but no
-/// training to report.
-fn table_line(pass: u32, training: Option<&Training>, validation_loss: f64) -> String {
-    let (loss, speed, seconds, rate) = match training {
-        Some(t) => (
-            format!("{:.8}", t.loss),
-            format!("{:.0}", t.examples as f64 / t.seconds),
-            format!("{:.1}", t.seconds),
-            format!("{:.9}", t.last_rate),
-        ),
-        None => ("-".into(), "-".into(), "-".into(), "-".into()),
-    };
-    format!("{pass:>4}  {loss:>13}  {validation_loss:>15.8}  {speed:>10}  {seconds:>8}  {rate:>13}")
-}
-
-/// The log file. Every line also goes to the screen.
-struct Log {
-    file: File,
-    path: PathBuf,
-}
-
-impl Log {
-    fn create(run: &Path) -> Result<Log, String> {
-        let path = run.join("log.txt");
-        let file = File::create_new(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok(Log { file, path })
-    }
-
-    /// Opens the log of an earlier start, to add to its end.
-    fn reopen(run: &Path) -> Result<Log, String> {
-        let path = run.join("log.txt");
-        let problem = |e: std::io::Error| format!("cannot open {}: {e}", path.display());
-        let mut file = OpenOptions::new().read(true).append(true).open(&path).map_err(problem)?;
-        // If the last line was cut off in the middle, end it first.
-        if file.metadata().map_err(problem)?.len() > 0 {
-            let mut last = [0u8];
-            file.seek(SeekFrom::End(-1)).and_then(|_| file.read_exact(&mut last)).map_err(problem)?;
-            if last != *b"\n" {
-                file.write_all(b"\n").map_err(problem)?;
-            }
-        }
-        Ok(Log { file, path })
-    }
-
-    fn line(&mut self, text: &str) -> Result<(), String> {
-        println!("{text}");
-        self.file
-            .write_all(format!("{text}\n").as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", self.path.display()))
-    }
-}
-
-/// A whole number with commas, so that people can read it: 50,000,000.
-pub fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,51 +363,6 @@ mod tests {
 
     // Whole runs (repeating, interrupting, resuming, refusing) are tested
     // with the real program in `tests/command_line.rs`.
-
-    #[test]
-    fn long_numbers_get_commas() {
-        for (number, text) in [
-            (0, "0"),
-            (999, "999"),
-            (1000, "1,000"),
-            (16_384, "16,384"),
-            (123_456, "123,456"),
-            (50_000_000, "50,000,000"),
-        ] {
-            assert_eq!(grouped(number), text);
-        }
-    }
-
-    #[test]
-    fn the_table_lines_up_with_its_header() {
-        let training = Training { loss: 0.012345678, examples: 50_000_000, seconds: 40.0, last_rate: 0.000993910 };
-        let line = table_line(3, Some(&training), 0.01);
-        assert_eq!(line, "   3     0.01234568       0.01000000     1250000      40.0    0.000993910");
-        let start = table_line(0, None, 0.25);
-        assert_eq!(start, "   0              -       0.25000000           -         -              -");
-        for text in [&line, &start] {
-            assert_eq!(text.len(), TABLE_HEADER.len());
-            assert_eq!(text.split_whitespace().count(), TABLE_HEADER.split_whitespace().count());
-        }
-    }
-
-    #[test]
-    fn the_log_is_only_added_to() {
-        let folder = TempFolder::new("log");
-        assert!(Log::reopen(folder.root()).is_err(), "there is no log yet");
-        let mut log = Log::create(folder.root()).unwrap();
-        log.line("one").unwrap();
-        drop(log);
-        assert!(Log::create(folder.root()).is_err(), "an old log must not be replaced");
-
-        // A line that was cut off half way is ended before going on.
-        let path = folder.path("log.txt");
-        fs::write(&path, "one\ntw").unwrap();
-        Log::reopen(folder.root()).unwrap().line("three").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntw\nthree\n");
-        Log::reopen(folder.root()).unwrap().line("four").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntw\nthree\nfour\n");
-    }
 
     #[test]
     fn a_folder_with_a_run_in_it_is_refused_with_the_right_advice() {
@@ -604,25 +381,5 @@ mod tests {
         assert!(refuse_a_used_folder(folder.root()).unwrap_err().contains("--resume"));
         fs::remove_file(folder.path("config.txt")).unwrap();
         assert!(refuse_a_used_folder(folder.root()).unwrap_err().contains("--resume"));
-    }
-
-    #[test]
-    fn the_manifest_is_read_without_the_name_of_the_home_folder() {
-        let folder = TempFolder::new("manifest");
-        let data = folder.path("data.bin");
-        assert_eq!(read_manifest(&data, Some("/Users/somebody")), Ok(None));
-        fs::write(folder.path(MANIFEST), "from /Users/somebody/tal/x.zst\nsha256 abc\n").unwrap();
-        for home in ["/Users/somebody", "/Users/somebody/"] {
-            let text = read_manifest(&data, Some(home)).unwrap().unwrap();
-            assert_eq!(text, "from ~/tal/x.zst\nsha256 abc\n");
-        }
-        // Without a home folder, or with the top folder as home, the text
-        // stays as it is.
-        for home in [None, Some("/"), Some("")] {
-            let text = read_manifest(&data, home).unwrap().unwrap();
-            assert_eq!(text, "from /Users/somebody/tal/x.zst\nsha256 abc\n");
-        }
-        fs::write(folder.path(MANIFEST), [0xff, 0xfe]).unwrap();
-        assert!(read_manifest(&data, None).unwrap_err().contains(MANIFEST), "not text");
     }
 }

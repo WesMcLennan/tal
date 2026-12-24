@@ -23,6 +23,10 @@ use tal_data::rng::Rng;
 
 use crate::data::{RunningChecksum, SOURCE_TEST_DATA};
 
+/// Shown and logged whenever artificial data is involved.
+pub const ARTIFICIAL_WARNING: &str = "WARNING: this data includes ARTIFICIAL TEST DATA (source value 0). \
+     A network trained on it is for testing the trainer only and must never play a recorded game.";
+
 /// A random game is cut off after this many single moves.
 const LONGEST_GAME: u32 = 200;
 

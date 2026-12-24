@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tal_core::nnue::{Network, FILE_BYTES};
-use tal_train::artificial;
+use tal_train::artificial::{self, ARTIFICIAL_WARNING};
 use tal_train::check::{compare, Difference};
 use tal_train::checkpoint::{self, Checkpoint};
 use tal_train::data::{DataFile, Split};
 use tal_train::export::write_network;
 use tal_train::flags::Flags;
+use tal_train::log::grouped;
 use tal_train::settings::Given;
-use tal_train::train::{self, grouped, Options, ARTIFICIAL_WARNING};
+use tal_train::train::{self, Options};
 use tal_train::validation::Baselines;
 
 const HELP: &str = "\

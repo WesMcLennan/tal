@@ -25,7 +25,9 @@
 //! * `validation` - measuring how well something predicts the teacher
 //! * `export`   - rounding the weights and writing the engine's network file
 //! * `check`    - do the trainer and the engine agree?
-//! * `train`    - a whole training run: passes, log, checkpoints, resuming
+//! * `config`   - `config.txt`, the record of how a run was made
+//! * `log`      - `log.txt`, the record of how it went
+//! * `train`    - a whole training run: passes, checkpoints, resuming
 //! * `artificial` - made-up data for testing the trainer, never for real use
 //! * `flags`    - reading the command line (`main.rs` holds the commands)
 
@@ -34,9 +36,11 @@
 pub mod artificial;
 pub mod check;
 pub mod checkpoint;
+pub mod config;
 pub mod data;
 pub mod export;
 pub mod flags;
+pub mod log;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
