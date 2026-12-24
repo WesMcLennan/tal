@@ -5,6 +5,10 @@ members = ["crates/tal-core", "crates/tal", "crates/tal-data", "crates/tal-train
 [workspace.package]
 version = "0.2.0-dev"
 edition = "2021"
+# The oldest Rust that should be able to build all of this. Clippy, Rust's checking
+# tool, looked up every library function in use, and the newest needs this version.
+# But it was only ever built with Rust 1.100.1.
+rust-version = "1.89"
 license = "MIT"
 
 # Release builds are the ones that play matches: make them as fast as possible.

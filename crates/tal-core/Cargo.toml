@@ -2,6 +2,7 @@
 name = "tal-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Tal chess engine core: board, move generation, evaluation and search. Contains no file, network, thread or clock code, so it can also be built for WebAssembly."
 

@@ -2,6 +2,7 @@
 name = "tal-data"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 build = "../build-commit.rs"
 description = "Prepares training data for the Tal chess engine's neural network. A tool, not part of the engine."

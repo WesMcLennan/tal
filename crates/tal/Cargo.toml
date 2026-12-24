@@ -2,6 +2,7 @@
 name = "tal"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Tal chess engine: the program chess apps talk to (UCI protocol). Wraps tal-core with input/output, threads and the clock."
 
