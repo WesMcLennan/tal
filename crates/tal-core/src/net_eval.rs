@@ -49,14 +49,14 @@ use crate::position::Position;
 use crate::types::{Color, PieceType};
 
 /// If no output weight is bigger than this (in either direction), the
-/// arithmetic in `output_small` cannot overflow. If even one is, every score
-/// has to go through `Network::output`, which is several times slower.
+/// arithmetic in `quick_sum` cannot overflow. If even one is, every score has
+/// to go through `careful_sum`, which is slower.
 ///
 /// Every network Tal's trainer writes is well inside: the trainer keeps these
 /// weights between -1.98 and 1.98, and 1.98 x `QB` rounds to 127.
 const SMALL_WEIGHT: i32 = 128;
 
-// The proof that `output_small` cannot overflow, checked by the compiler. If
+// The proof that `quick_sum` cannot overflow, checked by the compiler. If
 // someone later changes the size of the network and the numbers no longer
 // fit, the program will not build.
 //
@@ -99,7 +99,7 @@ pub struct Workload {
     pub recounts: u64,
     /// Inputs that switched on or off, added up over all the updates.
     pub changed_inputs: u64,
-    /// Scores worked out with the slow `Network::output`.
+    /// Scores added up the slower way, because of large output weights.
     pub slow_outputs: u64,
 }
 
@@ -187,37 +187,41 @@ impl NetEval {
         (place, change)
     }
 
-    /// Works out the running totals for `pos`, remembers them, and says in
-    /// which place.
-    fn remember(&mut self, pos: &Position) -> usize {
-        let own = place_of(pos);
-        let (start, change) = self.nearest(pos, own);
-        for view in [Color::White, Color::Black] {
-            // Work on a copy and store it at the end. The compiler can then
-            // keep all 128 totals in the processor's own fast slots
-            // ("registers") from the first row to the last, instead of going
-            // to memory after each one.
-            //
-            // Can a total overflow on the way? No. First pieces only go, then
-            // they only arrive. So in between, the totals always belong to a
-            // board that has some of the pieces of the remembered position or
-            // some of the pieces of `pos`, never more than 32. `check_ranges`
-            // has made sure that those fit.
-            let old = &self.memory[start];
-            let mut totals = old.totals[view.idx()];
-            for_each_row(&self.net, view, &old.position, change.gone, |row| sub_row(&mut totals, row));
-            for_each_row(&self.net, view, pos, change.arrived, |row| add_row(&mut totals, row));
-            self.memory[own].totals[view.idx()] = totals;
-        }
-        self.memory[own].position = *pos;
+    /// Does everything for one point of view: works out its 128 running totals
+    /// for `pos`, remembers them, and returns their half of the final sum.
+    ///
+    /// These are the busiest lines of the whole program while a network plays.
+    /// They work on a copy of the totals. The compiler can then keep all 128
+    /// in the processor's own fast slots ("registers") from the first row to
+    /// the end of the sum, instead of going back to memory after every step.
+    ///
+    /// Careful when changing this: a reference to the copy must never go to a
+    /// function that is not built in right here, such as `careful_sum`. Then
+    /// the copy would need an address in memory after all. That mistake made
+    /// the whole search a fifth slower when it was tried.
+    ///
+    /// Can a total overflow on the way? No. First pieces only go, then they
+    /// only arrive. So in between, the totals always belong to a board that
+    /// has some of the pieces of the remembered position or some of the pieces
+    /// of `pos`, never more than 32. `check_ranges` has made sure that those
+    /// fit.
+    #[inline(always)]
+    fn one_view(&mut self, view: Color, pos: &Position, own: usize, start: usize, change: &Change) -> i64 {
+        let old = &self.memory[start];
+        let mut totals = old.totals[view.idx()];
+        for_each_row(&self.net, view, &old.position, change.gone, |row| sub_row(&mut totals, row));
+        for_each_row(&self.net, view, pos, change.arrived, |row| add_row(&mut totals, row));
+        self.memory[own].totals[view.idx()] = totals;
 
-        if start == EMPTY {
-            self.workload.recounts += 1;
+        let half = usize::from(view != pos.side_to_move());
+        let weights = &self.net.output_weights[half];
+        if self.large_output_weights == 0 {
+            quick_sum(&totals, weights)
         } else {
-            self.workload.updates += 1;
-            self.workload.changed_inputs += u64::from(change.inputs);
+            // Count every score once, not once for each view.
+            self.workload.slow_outputs += u64::from(half == 0);
+            careful_sum(&self.memory[own].totals[view.idx()], weights)
         }
-        own
     }
 }
 
@@ -236,17 +240,21 @@ fn empty_memory(net: &Network) -> [Remembered; MEMORY + 1] {
 
 impl Evaluator for NetEval {
     fn evaluate(&mut self, pos: &Position) -> i32 {
-        let place = self.remember(pos);
-        let us = pos.side_to_move();
-        let totals = &self.memory[place].totals;
-        let ours = &totals[us.idx()];
-        let theirs = &totals[us.flip().idx()];
-        if self.large_output_weights == 0 {
-            output_small(&self.net, ours, theirs)
+        let own = place_of(pos);
+        let (start, change) = self.nearest(pos, own);
+        let sum = self.one_view(Color::White, pos, own, start, &change)
+            + self.one_view(Color::Black, pos, own, start, &change);
+        // Not before now: if the start was the position in this same place, both
+        // views still had to look up its pieces.
+        self.memory[own].position = *pos;
+
+        if start == EMPTY {
+            self.workload.recounts += 1;
         } else {
-            self.workload.slow_outputs += 1;
-            self.net.output(ours, theirs)
+            self.workload.updates += 1;
+            self.workload.changed_inputs += u64::from(change.inputs);
         }
+        score_from_sum(&self.net, sum)
     }
 
     fn name(&self) -> &'static str {
@@ -313,30 +321,48 @@ fn for_each_row(
     }
 }
 
-/// The same score as `Network::output`, for networks whose output weights are
-/// all at most `SMALL_WEIGHT` in size.
+/// One half of the final sum: `v x v x weight` for each of the 128 totals of
+/// one point of view, where `v` is the total clipped to 0..255. Only for
+/// networks whose output weights are all at most `SMALL_WEIGHT` in size.
 ///
 /// `Network::output` works in 64-bit numbers, which are always big enough. But
 /// a processor has instructions that treat a whole group of numbers at once
 /// ("vector instructions"), and the smaller the numbers, the more of them fit
 /// in one group. So this version stays in 16 and 32 bits.
 ///
-/// The score needs `v x v x weight` for every total `v`. Here the order is
-/// `(v x weight) x v`, because `v x weight` still fits in 16 bits and `v x v`
-/// does not. That order is a known trick among engine authors, usually
-/// credited to the engine Lizard. The largest value of each step is worked
-/// out next to `SMALL_WEIGHT`.
-fn output_small(net: &Network, us: &[i16; HIDDEN], them: &[i16; HIDDEN]) -> i32 {
+/// Here the order is `(v x weight) x v`, because `v x weight` still fits in 16
+/// bits and `v x v` does not. That order is a known trick among engine
+/// authors, usually credited to the engine Lizard. The largest value of each
+/// step is worked out next to `SMALL_WEIGHT`.
+#[inline]
+fn quick_sum(totals: &[i16; HIDDEN], weights: &[i16; HIDDEN]) -> i64 {
     let mut sum: i32 = 0;
-    for (half, totals) in [us, them].into_iter().enumerate() {
-        for (total, weight) in totals.iter().zip(net.output_weights[half].iter()) {
-            let v = (*total).clamp(0, QA as i16); // 0 to 255
-            let weighted = v * *weight; // at most 32,640 in size
-            sum += i32::from(weighted) * i32::from(v); // each at most 8,323,200
-        }
+    for (total, weight) in totals.iter().zip(weights) {
+        let v = (*total).clamp(0, QA as i16); // 0 to 255
+        let weighted = v * *weight; // at most 32,640 in size
+        sum += i32::from(weighted) * i32::from(v); // each at most 8,323,200
     }
-    // The last steps are the same as in `Network::output`, in 64 bits.
-    let out = i64::from(sum) / i64::from(QA) + i64::from(net.output_bias);
+    i64::from(sum)
+}
+
+/// The same sum for output weights of any size. One term still fits in 32
+/// bits, but all of them together may not. No network that Tal's trainer
+/// writes needs this.
+#[cold]
+#[inline(never)]
+fn careful_sum(totals: &[i16; HIDDEN], weights: &[i16; HIDDEN]) -> i64 {
+    let mut sum: i64 = 0;
+    for (total, weight) in totals.iter().zip(weights) {
+        let v = i32::from((*total).clamp(0, QA as i16));
+        sum += i64::from(v * v * i32::from(*weight)); // each at most 2,130,739,200
+    }
+    sum
+}
+
+/// Turns the final sum over both halves into a score. These steps are the same
+/// as at the end of `Network::output`.
+fn score_from_sum(net: &Network, sum: i64) -> i32 {
+    let out = sum / i64::from(QA) + i64::from(net.output_bias);
     let cp = out * i64::from(SCALE) / i64::from(QA * QB);
     cp.clamp(i64::from(-EVAL_LIMIT), i64::from(EVAL_LIMIT)) as i32
 }
@@ -472,9 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn both_ways_of_working_out_the_score_agree() {
+    fn every_way_of_working_out_the_score_agrees() {
         // Totals of every kind, including negative ones and ones far above
-        // the clipping limit, with the largest weights `output_small` allows.
+        // the clipping limit, with output weights up to the largest that each
+        // way allows.
+        type HalfSum = fn(&[i16; HIDDEN], &[i16; HIDDEN]) -> i64;
         let mut net = Network::zeroed();
         let mut us = [0i16; HIDDEN];
         let mut them = [0i16; HIDDEN];
@@ -482,13 +510,23 @@ mod tests {
         for i in 0..HIDDEN {
             us[i] = interesting[i % interesting.len()];
             them[i] = interesting[(i * 5 + 3) % interesting.len()];
-            net.output_weights[0][i] = (i as i16 * 37) % 129;
-            net.output_weights[1][i] = -((i as i16 * 53) % 129);
         }
-        for bias in [0, 1, -1, 5_000, -5_000, i32::MAX, i32::MIN] {
-            net.output_bias = bias;
-            assert_eq!(output_small(&net, &us, &them), net.output(&us, &them), "bias {bias}");
-            assert_eq!(output_small(&net, &them, &us), net.output(&them, &us), "bias {bias}, swapped");
+        let small = |i: usize| ((i as i32 * 37) % 257 - 128) as i16; // -128 to 128
+        let any_size = |i: usize| (i as i32 * 40_503 % 65_536 - 32_768) as i16; // -32,768 to 32,767
+        let cases: [(HalfSum, &dyn Fn(usize) -> i16); 3] =
+            [(quick_sum, &small), (careful_sum, &small), (careful_sum, &any_size)];
+        for (half_sum, weight) in cases {
+            for i in 0..HIDDEN {
+                net.output_weights[0][i] = weight(i);
+                net.output_weights[1][i] = weight(HIDDEN + i);
+            }
+            for bias in [0, 1, -1, 5_000, -5_000, i32::MAX, i32::MIN] {
+                net.output_bias = bias;
+                for (a, b) in [(&us, &them), (&them, &us)] {
+                    let sum = half_sum(a, &net.output_weights[0]) + half_sum(b, &net.output_weights[1]);
+                    assert_eq!(score_from_sum(&net, sum), net.output(a, b), "bias {bias}");
+                }
+            }
         }
     }
 }
