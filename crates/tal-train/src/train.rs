@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tal_core::nnue::checksum;
+use tal_core::position::Position;
 use tal_data::blocklist::BlockList;
+use tal_data::record::{Record, RESULT_UNKNOWN};
 use tal_data::rng::Rng;
 
 use crate::artificial::ARTIFICIAL_WARNING;
@@ -27,7 +29,9 @@ use crate::config::{check_config, config_text, Start};
 use crate::data::{Batches, Checked, DataFile, Split};
 use crate::log::{check_log, grouped, table_header, table_line, Log, Training};
 use crate::manifest::Manifests;
+use crate::mirror::mirror;
 use crate::optimizer::{learning_rate, AdamW};
+use crate::overlap::Overlap;
 use crate::recipe::{self, Program};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
@@ -63,7 +67,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     println!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let (origin_is_known, origin) = manifests.compare(&mut data)?;
     let blocklist = read_blocklist(options)?;
-    let Checked { train, validation, shared } = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
+    let Checked { train, validation, overlap } = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
 
     let mut rng = Rng::new(settings.seed);
     let mut state = Checkpoint {
@@ -93,7 +97,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
         data_name: data.name(),
         origin: &origin,
         blocklist: &blocklist.as_ref().map_or("not compared (--no-blocklist)".to_string(), Blocked::line),
-        shared: &format!("{shared} of {}", validation.examples),
+        overlap: &overlap,
         manifests: &manifests,
     };
     let config = config_text(&state, &start);
@@ -126,16 +130,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     for note in notes_about_the_data(&state, &split) {
         log.line(&format!("# {note}"))?;
     }
-    let share = shared as f64 / validation.examples as f64;
-    log.line(&format!(
-        "# Of the {} validation examples, {} ({:.1}%) show a position that is in the training part too",
-        grouped(validation.examples),
-        grouped(shared),
-        100.0 * share
-    ))?;
-    if share > SHARED_LIMIT {
-        log.warning(SHARED_WARNING)?;
-    }
+    log_overlap(&mut log, &overlap)?;
     log.line(&format!("# Manifest: {origin}"))?;
     log.line(&format!("# Block-list: {}", start.blocklist))?;
     if state.real_examples() > 0 {
@@ -345,14 +340,47 @@ const ORIGIN_WARNING: &str = "WARNING: no manifest proves where this data came f
 const BLOCKLIST_WARNING: &str = "WARNING: the data was not compared with the block-list, so positions from the test \
      openings may be in it. Test matches would then make the network look better than it is.";
 
-/// The largest share of validation examples whose positions may be in the
-/// training part too without a warning.
-const SHARED_LIMIT: f64 = 0.1;
+/// The largest share of validation examples that may have something in common
+/// with the training part (see `overlap`) without a warning.
+const OVERLAP_LIMIT: f64 = 0.1;
 
-/// Logged above that share.
-const SHARED_WARNING: &str = "WARNING: many validation examples are not new to the network, because their positions \
-     are in the training part too. The validation loss then looks better than it should, and cannot show whether the \
-     network only memorises. Perhaps the same data was joined into this file twice.";
+/// Logged if too many positions are in both parts.
+const REPEATED_WARNING: &str = "WARNING: many validation examples are not new to the network, because their \
+     positions, or the mirror images of them, are in the training part too. The validation loss then looks better \
+     than it should, and cannot show whether the network only memorises. Perhaps the same data was joined into this \
+     file twice.";
+
+/// Logged if too many games are in both parts.
+const SAME_GAMES_WARNING: &str = "WARNING: many validation examples come from the same games as training examples. \
+     Positions from one game are nearly copies of each other, so the validation loss looks better than it should, and \
+     cannot show whether the network only memorises. If the data was made from games, the examples at the end of the \
+     file should come from whole games that are nowhere else in it.";
+
+/// Says how new the validation positions are to the network.
+fn log_overlap(log: &mut Log, overlap: &Overlap) -> Result<(), String> {
+    let share = |part: u64, whole: u64| part as f64 / whole as f64;
+    let repeated = share(overlap.repeated, overlap.examples);
+    log.line(&format!(
+        "# Of the {} validation examples, {} ({:.1}%) show the network a position that is in the training part too",
+        grouped(overlap.examples),
+        grouped(overlap.repeated),
+        100.0 * repeated
+    ))?;
+    if repeated > OVERLAP_LIMIT {
+        log.warning(REPEATED_WARNING)?;
+    }
+    let continued = share(overlap.continued, overlap.looked_at);
+    log.line(&format!(
+        "# Of {} that were looked at more closely, {} ({:.1}%) are one move away from a position in the training part",
+        grouped(overlap.looked_at),
+        grouped(overlap.continued),
+        100.0 * continued
+    ))?;
+    if continued > OVERLAP_LIMIT {
+        log.warning(SAME_GAMES_WARNING)?;
+    }
+    Ok(())
+}
 
 /// The block-list, and what to call it in the records.
 struct Blocked {
@@ -370,12 +398,28 @@ impl Blocked {
     }
 }
 
-/// Reads the block-list, if one was given.
+/// Reads the block-list, if one was given. A list that is known to lack
+/// something is refused, because the data would pass the comparison with it
+/// all the same.
+///
+/// The first version of `tal-data blocklist` left out the mirror images of
+/// the test positions, which the network cannot tell from the positions
+/// themselves. Its lists look just like good ones, but one position gives
+/// them away. The test openings begin with the usual starting position, so it
+/// is on the list. Then its mirror image has to be there too.
 fn read_blocklist(options: &Options) -> Result<Option<Blocked>, String> {
     let Some(path) = &options.blocklist else { return Ok(None) };
     let list = BlockList::load(path)?;
     if list.is_empty() {
         return Err(format!("the block-list {} is empty, so comparing with it proves nothing", path.display()));
+    }
+    let start = Record::from_position(&Position::startpos(), 0, RESULT_UNKNOWN, 0, 0)?;
+    if list.contains_record(&start) && !list.contains_record(&mirror(&start)) {
+        return Err(format!(
+            "the block-list {} lacks the mirror images of the test positions (colours swapped, board turned upside \
+             down). To the network they are the same positions. Make the list again with 'tal-data blocklist'",
+            path.display()
+        ));
     }
     Ok(Some(Blocked { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), list }))
 }

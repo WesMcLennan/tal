@@ -13,23 +13,23 @@
 //! positions it has not been shown. If it did well on the training part and
 //! badly here, it would be memorising instead of finding patterns.
 //!
-//! That only works if the positions really are new. A few are always in both
-//! parts, because games begin alike, but if the same data was joined into the
-//! file twice, nearly all of them are. So `DataFile::check` counts them.
+//! That only works if the positions really are new to it, which the numbers of
+//! the examples do not promise. `DataFile::check` finds out (see `overlap`).
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 
 use tal_core::types::PieceType;
-use tal_data::blocklist::{record_key, BlockList};
+use tal_data::blocklist::BlockList;
 use tal_data::record::{
     Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
     SOURCE_TAL_SELFPLAY,
 };
 use tal_data::rng::Rng;
+
+use crate::overlap::{Comparison, Overlap};
 
 /// One example exactly as it is stored in the file.
 pub type RawRecord = [u8; RECORD_BYTES];
@@ -221,27 +221,22 @@ impl DataFile {
     /// validation part too: networks are chosen by their loss there, so test
     /// positions must not play a part in it.
     pub fn check(&mut self, split: &Split, blocked: Option<&BlockList>) -> Result<Checked, String> {
-        // The positions of the validation part, each under a number that
-        // stands for it (the one used in block-lists), and how many examples
-        // show it. A position leaves the table when it turns up in the
-        // training part, so that no example is counted twice.
-        let mut waiting: HashMap<u64, u64> = HashMap::new();
-        let validation = self.check_part(split.validation.clone(), blocked, |key| {
-            *waiting.entry(key).or_default() += 1;
+        let mut comparison = Comparison::new(split.validation.end - split.validation.start);
+        let validation =
+            self.check_part(split.validation.clone(), blocked, |record| comparison.validation_example(record))?;
+        let train = self.check_part(split.train.clone(), blocked, |record| {
+            comparison.training_example(record);
+            Ok(())
         })?;
-        let mut shared = 0;
-        let train = self.check_part(split.train.clone(), blocked, |key| {
-            shared += waiting.remove(&key).unwrap_or(0);
-        })?;
-        Ok(Checked { train, validation, shared })
+        Ok(Checked { train, validation, overlap: comparison.result() })
     }
 
-    /// Checks one part. `visit` gets the number that stands for each position.
+    /// Checks one part. `visit` gets every example.
     pub fn check_part(
         &mut self,
         range: Range<u64>,
         blocked: Option<&BlockList>,
-        mut visit: impl FnMut(u64),
+        mut visit: impl FnMut(&Record) -> Result<(), String>,
     ) -> Result<PartSummary, String> {
         let name = self.name.clone();
         let mut summary = PartSummary {
@@ -258,8 +253,7 @@ impl DataFile {
                     format!("{name}: example number {} (counted from 0) {what}", first + i as u64)
                 };
                 let record = check_example(raw).map_err(|e| problem(format!("is damaged: {e}")))?;
-                let key = record_key(&record);
-                if blocked.is_some_and(|list| list.contains_key(key)) {
+                if blocked.is_some_and(|list| list.contains_record(&record)) {
                     return Err(problem(format!(
                         "is on the block-list of test positions, which must never be trained on: {}",
                         record.to_fen()
@@ -267,7 +261,7 @@ impl DataFile {
                 }
                 summary.sources[usize::from(record.source)] += 1;
                 summary.unknown_results += u64::from(record.result == RESULT_UNKNOWN);
-                visit(key);
+                visit(&record).map_err(problem)?;
             }
             Ok(())
         })?;
@@ -281,9 +275,8 @@ impl DataFile {
 pub struct Checked {
     pub train: PartSummary,
     pub validation: PartSummary,
-    /// How many validation examples show a position that is in the training
-    /// part too, so that it is not new to the network.
-    pub shared: u64,
+    /// How new the validation positions are to the network.
+    pub overlap: Overlap,
 }
 
 /// What a part of the data file holds.
@@ -434,6 +427,7 @@ mod tests {
     use std::fs;
     use tal_core::nnue::checksum;
     use tal_core::position::Position;
+    use tal_data::blocklist::record_key;
 
     /// An example that carries its own number, in the move counter.
     fn numbered(number: u16) -> Record {
@@ -671,37 +665,30 @@ mod tests {
     }
 
     #[test]
-    fn positions_in_both_parts_are_counted() {
-        let folder = TempFolder::new("data-shared");
+    fn the_validation_part_is_compared_with_the_training_part() {
+        // A pawn moves from e2 to e3, and the king answers. The counting
+        // itself is tested in `overlap`.
+        let folder = TempFolder::new("data-overlap");
         let place = |fen: &str| {
             Record::from_position(&Position::from_fen(fen).unwrap(), 0, RESULT_UNKNOWN, 0, 1).unwrap()
         };
-        let [a, b, c, d] = [
+        let [e2, e3, king] = [
             "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
-            "4k3/8/8/8/8/8/3P4/4K3 w - - 0 1",
-            // The first one with Black to move is another position.
-            "4k3/8/8/8/8/8/4P3/4K3 b - - 0 1",
-            "4k3/8/8/8/8/8/2P5/4K3 w - - 0 1",
+            "4k3/8/8/8/8/4P3/8/4K3 b - - 0 1",
+            "8/4k3/8/8/8/4P3/8/4K3 w - - 0 1",
         ]
         .map(place);
-        // The training part, one example that is not used (d), and the
-        // validation part. Move counter and score are different every time,
-        // because the network does not see them.
-        let shared = |train: &[Record], validation: &[Record]| {
-            let mut records = [train, &[d], validation].concat();
-            for (i, record) in records.iter_mut().enumerate() {
-                record.fullmove = i as u16;
-                record.score = -(i as i16);
-            }
-            let end = train.len() as u64;
-            let split = Split { train: 0..end, validation: end + 1..records.len() as u64 };
-            write(&folder, &records).check(&split, None).unwrap().shared
+        // The training part, one example that is not used, and the validation
+        // part.
+        let found = |records: &[Record]| {
+            let split = Split { train: 0..2, validation: 3..records.len() as u64 };
+            let overlap = write(&folder, records).check(&split, None).unwrap().overlap;
+            assert_eq!((overlap.examples, overlap.looked_at), (records.len() as u64 - 3, records.len() as u64 - 3));
+            (overlap.repeated, overlap.continued)
         };
-        assert_eq!(shared(&[a, b], &[c]), 0);
-        assert_eq!(shared(&[a, b], &[a, c]), 1);
-        assert_eq!(shared(&[a, a, a], &[a, c]), 1, "one example, however often it was trained on");
-        assert_eq!(shared(&[a, b], &[a, a, b, c, a]), 4, "every validation example counts");
-        assert_eq!(shared(&[a, b], &[d, c]), 0, "examples that are not used do not count");
+        assert_eq!(found(&[e3, king, king, e2, e3, e2]), (1, 3));
+        assert_eq!(found(&[king, king, e3, e2, e2]), (0, 0), "examples that are not used do not count");
+        assert_eq!(found(&[king, king, e3, e3, e2]), (0, 1));
     }
 
     #[test]

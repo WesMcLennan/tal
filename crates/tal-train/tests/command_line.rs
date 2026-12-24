@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use tal_core::eval::{Evaluator, PstEval};
+use tal_core::movegen::legal_moves;
 use tal_core::nnue::{checksum, Network};
 use tal_core::position::Position;
 use tal_data::blocklist::{record_key, BlockList};
@@ -475,11 +477,93 @@ fn validation_positions_that_are_also_trained_on_are_counted() {
         let line = format!("\nvalidation_positions_also_trained_on = {copies} of 500\n");
         assert!(config.contains(&line), "{config}");
         let line = format!(
-            "\n# Of the 500 validation examples, {copies} ({share}%) show a position that is in the training part too\n"
+            "\n# Of the 500 validation examples, {copies} ({share}%) show the network a position that is in the \
+             training part too\n"
         );
         assert!(log.contains(&line), "{log}");
         assert_eq!((outcome.err.contains(warning), log.contains(warning)), (is_warned, is_warned), "{copies} copies");
     }
+}
+
+/// Random games, 60 single moves each. Every position after the first eight
+/// moves is kept, so neighbours in the list are neighbours in a game.
+///
+/// Nobody castles or captures en passant in them. A record does not say
+/// whether that is allowed, so the trainer cannot see such a move coming.
+fn whole_games(count: usize) -> Vec<Vec<Record>> {
+    let mut rng = Rng::new(4);
+    let mut evaluation = PstEval::new();
+    let mut game = || {
+        let mut pos = Position::startpos();
+        let mut records = Vec::new();
+        for number in 0..60 {
+            let moves = legal_moves(&pos);
+            if moves.is_empty() {
+                break;
+            }
+            let next = pos.play(moves.get(rng.below(moves.len() as u64) as usize)).unwrap();
+            let score = evaluation.evaluate(&next);
+            let record = Record::from_position(&next, score, RESULT_UNKNOWN, 0, 2).unwrap();
+            // Back from the record, which drops both rights.
+            pos = record.to_position().unwrap();
+            if number >= 8 {
+                records.push(record);
+            }
+        }
+        records
+    };
+    (0..count).map(|_| game()).collect()
+}
+
+#[test]
+fn validation_positions_from_games_that_are_trained_on_are_noticed() {
+    // Positions from one game are nearly copies of each other. A network that
+    // has been trained on some of them does well on the others without having
+    // found any pattern, and the validation loss would not show it.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("same-games");
+    let games = whole_games(60);
+    let in_order = games.concat();
+    // Trains on the records and returns whether there was a warning, and how
+    // many validation positions are one move away from a training position.
+    let train = |name: &str, records: &[Record]| -> (bool, u64) {
+        write_records(&folder, "data.bin", records);
+        let outcome = run(&folder, &format!("train --run {name} {}", QUICK.replace("--passes 4", "--passes 1")));
+        assert_eq!(outcome.code, Some(0), "{}", outcome.err);
+        let read = |file: &str| fs::read_to_string(folder.path(name).join(file)).unwrap();
+        let (config, log) = (read("config.txt"), read("log.txt"));
+        let start = "validation_positions_one_move_before_trained_ones = ";
+        let line = config.lines().find_map(|line| line.strip_prefix(start)).expect(&config);
+        let found: u64 = line.strip_suffix(" of 500 looked at").expect(line).parse().unwrap();
+        let share = found as f64 / 5.0;
+        let line = format!(
+            "\n# Of 500 that were looked at more closely, {found} ({share:.1}%) are one move away from a position in \
+             the training part\n"
+        );
+        assert!(log.contains(&line), "{log}");
+        let warning = "come from the same games as training examples";
+        assert_eq!(outcome.err.contains(warning), log.contains(warning));
+        (log.contains(warning), found)
+    };
+
+    // One game after the other: the last 500 positions are from the last ten
+    // games or so, and only one game can be in both parts.
+    let (warned, found) = train("in-order", &in_order);
+    assert!(!warned && found <= 2, "{found}");
+
+    // All positions shuffled one by one, so that every game is in both parts.
+    let mut order: Vec<usize> = (0..in_order.len()).collect();
+    Rng::new(5).shuffle(&mut order);
+    let shuffled: Vec<Record> = order.iter().map(|i| in_order[*i]).collect();
+    let (warned, found) = train("shuffled", &shuffled);
+    // Counted another way: whose successor in the list of games is not among
+    // the validation positions? (The last position of a game has none.)
+    let ends: Vec<usize> = games.iter().scan(0, |end, game| Some({ *end += game.len(); *end - 1 })).collect();
+    let validation = &order[order.len() - 500..];
+    let followed = validation.iter().filter(|i| !ends.contains(i) && !validation.contains(&(**i + 1)));
+    let expected = followed.count() as u64;
+    // By chance, different games may come together once in a while.
+    assert!(warned && (expected..=expected + 3).contains(&found), "{found} found, {expected} expected");
 }
 
 #[test]
@@ -1035,7 +1119,21 @@ fn test_positions_are_kept_out_at_the_start_and_when_a_run_goes_on() {
     BlockList::empty().save(&folder.path("empty.bin")).unwrap();
     assert!(fails(&folder, 1, &format!("train --run run {}", quick_with("empty.bin"))).contains("empty"));
     assert!(fails(&folder, 1, &format!("train --run run {}", quick_with("data.bin"))).contains("data.bin"));
+    // Neither is a list without the mirror images of the test positions. The
+    // starting position shows it, whose mirror image is the same board with
+    // Black to move.
+    let key = |fen: &str| {
+        let record = Record::from_position(&Position::from_fen(fen).unwrap(), 0, RESULT_UNKNOWN, 0, 0).unwrap();
+        record_key(&record)
+    };
+    let start = ["w", "b"].map(|side| key(&format!("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR {side} - - 0 1")));
+    let other = key("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    BlockList::from_keys(vec![start[0], other]).save(&folder.path("old.bin")).unwrap();
+    let error = fails(&folder, 1, &format!("train --run run {}", quick_with("old.bin")));
+    assert!(error.contains("old.bin lacks the mirror images") && error.contains("tal-data blocklist"), "{error}");
     assert!(!folder.path("run").exists(), "a refused run left a folder behind");
+    BlockList::from_keys(vec![start[0], start[1], other]).save(&folder.path("new.bin")).unwrap();
+    succeeds(&folder, &format!("train --run with-new-list {} --stop-after 1", quick_with("new.bin")));
 
     // A list of other positions is fine, and both records say which list it
     // was.

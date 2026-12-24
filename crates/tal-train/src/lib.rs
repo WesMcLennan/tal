@@ -22,6 +22,8 @@
 //! * `settings` - the settings of a run and their defaults
 //! * `recipe`   - the numbers that are fixed in the program, and its version
 //! * `checkpoint` - saving a run after every pass, so it can go on later
+//! * `mirror`   - positions that the network cannot tell apart
+//! * `overlap`  - are the validation positions really new to the network?
 //! * `data`     - the data file: splitting, checking, reading in random order
 //! * `sha256`   - the checksum that names a data file
 //! * `manifest` - the notes on where a data file came from
@@ -46,8 +48,10 @@ pub mod flags;
 pub mod log;
 pub mod manifest;
 pub mod maths;
+pub mod mirror;
 pub mod network;
 pub mod optimizer;
+pub mod overlap;
 pub mod parallel;
 pub mod recipe;
 pub mod settings;
