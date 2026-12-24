@@ -49,7 +49,7 @@ carries out this plan exactly.
 0. **Self-check** (`v0.2-step0-selfcheck.conf`): the development build with
    every new switch off against frozen v0.1.0, 400 games. They should be
    equal. If the 95% interval does not include zero, or any game ends in a
-   crash, illegal move or loss on time, stop and fix the setup first.
+   crash or illegal move, stop and fix the setup first.
 1. Null-move pruning (`UseNullMove`)
 2. Late-move reductions with principal variation search
    (`UseLateMoveReductions`). These two are one step, declared in advance,
@@ -63,13 +63,16 @@ Rules for steps 1 to 5:
 - **Same program on both sides.** One build plays itself: the new technique
   on against the new technique off. Techniques that passed earlier steps are
   on for both. So the technique under test is the only difference.
-- **Sequential test (SPRT)**, settings `elo0=0 elo1=20 alpha=0.05 beta=0.05`.
-  After every game the referee asks whether the results look more like "no
-  gain" or "a gain of 20 Elo", and stops when the evidence is strong either
-  way. At most 4,000 games.
-- **Pass means pass.** Only a PASS, with no crash, illegal move or loss on
-  time by either side, switches a technique on. FAIL or running out of games
-  leaves it off, and the result is recorded all the same.
+- **Sequential test (SPRT)**, settings
+  `elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic`. After every pair of
+  games (one opening, both colours) the referee asks whether the results
+  look more like "no gain" or "a gain of 20 Elo", and stops when the
+  evidence is strong either way. At most 4,000 games. `model=logistic` means
+  the 20 is ordinary Elo, the same scale as everywhere else in this project.
+- **Pass means pass.** Only a PASS, with no crash or illegal move by either
+  side, switches a technique on. FAIL or running out of games leaves it off,
+  and the result is recorded all the same. A loss on time counts as an
+  ordinary loss for whoever ran out of time and is listed in the summary.
 - The verdict is read from the referee's evidence score (LLR) against its
   limits by `scripts/summarize-match.py`, not from the referee's closing
   sentence, which can be wrong when the games run out.

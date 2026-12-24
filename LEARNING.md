@@ -260,7 +260,7 @@ them last in the main search.
 
 A plain 200-game match cannot see a gain of 20 Elo: its error margin is
 about 45. So these use a **sequential test** (SPRT, "sequential probability
-ratio test"). After every game the referee asks: do the results so far look
+ratio test"). After every pair of games the referee asks: do the results so far look
 more like "no gain at all" or like "a gain of 20 Elo"? It keeps a running
 evidence score. When the score is strongly one way or the other, it stops.
 A big gain is confirmed in a couple of hundred games; a useless change is

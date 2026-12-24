@@ -89,6 +89,9 @@ pub struct Features {
     // match shows that it helps (see RESULTS.md).
     pub null_move: bool,
     pub late_move_reductions: bool,
+    /// Only acts in "yes/no" searches, which come almost entirely from
+    /// `late_move_reductions`. Switched on without that, it does next to
+    /// nothing, so it should not be tested alone.
     pub reverse_futility: bool,
     pub aspiration: bool,
     pub see: bool,
@@ -238,6 +241,10 @@ pub struct Searcher<E: Evaluator> {
     /// `reductions[depth][move number]`: how many plies less to search a
     /// late move. Grows slowly with both.
     reductions: Box<[[u8; 64]; 64]>,
+    /// Repetitions are only looked for among `path` entries from this index
+    /// on. It is moved up after a "pass", because a position reached by
+    /// passing cannot really repeat one from before the pass.
+    path_floor: usize,
 }
 
 impl<E: Evaluator> Searcher<E> {
@@ -256,6 +263,7 @@ impl<E: Evaluator> Searcher<E> {
             pv: Box::new(PvTable { moves: [[Move::NULL; MAX_PLY]; MAX_PLY], len: [0; MAX_PLY] }),
             path: Vec::with_capacity(1024),
             reductions: Box::new(reduction_table()),
+            path_floor: 0,
         }
     }
 
@@ -288,6 +296,7 @@ impl<E: Evaluator> Searcher<E> {
         }
         self.tt.new_search();
         self.path.clear();
+        self.path_floor = 0;
         self.path.extend_from_slice(past);
 
         let mut root_moves: Vec<Move> = legal_moves(pos).iter().collect();
@@ -303,7 +312,7 @@ impl<E: Evaluator> Searcher<E> {
 
         // Whatever happens, we have a legal move to play.
         let mut best_move = root_moves[0];
-        let mut best_score = 0;
+        let mut best_score: i32 = 0;
         let mut completed_depth = 0;
         let max_depth = limits.depth.unwrap_or(u32::MAX).clamp(1, MAX_PLY as u32 - 2);
 
@@ -371,7 +380,10 @@ impl<E: Evaluator> Searcher<E> {
             });
 
             // A forced mate has been found, and the search has gone at least as
-            // deep as the mate is long, so no shorter mate was missed.
+            // deep as the mate is long. With only the v0.1.0 techniques that
+            // means no shorter mate was missed. The newer techniques skip
+            // some lines, so with them on a shorter mate could exist; the
+            // mate found is real either way.
             if best_score.abs() >= MATE_BOUND && MATE - best_score.abs() <= depth as i32 {
                 break;
             }
@@ -560,8 +572,11 @@ impl<E: Evaluator> Searcher<E> {
                 let reduction = 3 + depth / 6;
                 let passed = pos.play_null();
                 self.path.push(pos.hash());
+                let floor_before = self.path_floor;
+                self.path_floor = self.path.len();
                 let score =
                     -self.negamax(&passed, -beta, -beta + 1, depth - 1 - reduction, ply + 1, false, control);
+                self.path_floor = floor_before;
                 self.path.pop();
                 if self.aborted {
                     return 0;
@@ -776,7 +791,7 @@ impl<E: Evaluator> Searcher<E> {
         let len = self.path.len();
         // Only positions since the last capture or pawn move can repeat, and
         // only those with the same side to move (every second one).
-        let window = (pos.halfmove_clock() as usize).min(len);
+        let window = (pos.halfmove_clock() as usize).min(len - self.path_floor);
         let mut back = 2;
         while back <= window {
             if self.path[len - back] == hash {

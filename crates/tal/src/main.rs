@@ -96,6 +96,8 @@ impl Engine {
                     "option name UseLateMoveReductions type check default {}",
                     defaults.late_move_reductions
                 );
+                // Note: UseReverseFutility does next to nothing unless
+                // UseLateMoveReductions is on as well.
                 println!("option name UseReverseFutility type check default {}", defaults.reverse_futility);
                 println!("option name UseAspiration type check default {}", defaults.aspiration);
                 println!("option name UseSee type check default {}", defaults.see);
@@ -422,6 +424,8 @@ fn main() {
     if !args.is_empty() {
         let commands: Vec<String> = if args[0] == "perft" {
             vec![format!("go perft {}", args.get(1).map(String::as_str).unwrap_or("5"))]
+        } else if args[0] == "bench" {
+            vec![args.join(" ")]
         } else {
             args
         };

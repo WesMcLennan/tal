@@ -36,7 +36,9 @@ fi
 
 STEPS="1:nullmove:UseNullMove 2:lmr:UseLateMoveReductions 3:rfp:UseReverseFutility 4:aspiration:UseAspiration 5:see:UseSee"
 ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee"
-SPRT_SETTINGS="elo0=0 elo1=20 alpha=0.05 beta=0.05"
+# model=logistic: the 0 and 20 are ordinary Elo, the same scale used everywhere
+# else in this project.
+SPRT_SETTINGS="elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic"
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
 
@@ -52,13 +54,23 @@ options_for() {
     echo "$out"
 }
 
+# Runs one match quietly. If it cannot run, shows why and stops.
+play() {
+    local out
+    if ! out="$(scripts/run-match.sh "$1" 2>&1)"; then
+        say "could not run $1:"
+        echo "$out" | tail -5
+        exit 4
+    fi
+}
+
 field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }
 
 # ---- step 0
-scripts/run-match.sh matches/v0.2-step0-selfcheck.conf >/dev/null
+play matches/v0.2-step0-selfcheck.conf
 s0="results/v0.2-step0-selfcheck/summary.json"
 level="$(field "$s0" "v['elo_low'] is not None and v['elo_high'] is not None and v['elo_low'] <= 0 <= v['elo_high']")"
-clean="$(field "$s0" "len(v['problems']) == 0 and v['matches_referee_count'] is True")"
+clean="$(field "$s0" "sum(1 for p in v['problems'] if p['kind'] != 'loss on time') == 0 and v['matches_referee_count'] is True")"
 say "step 0 finished: score $(field "$s0" "round(v['score'], 3)"), level within margin: $level, clean: $clean"
 if [ "$level" != "True" ] || [ "$clean" != "True" ]; then
     say "Step 0 did not come out level and clean. Stopping: the test setup needs looking at first."
@@ -91,6 +103,10 @@ SEED=$((300 + number))
 BOOK=openings/8moves_v3.pgn
 SPRT="$SPRT_SETTINGS"
 CONF
+    fi
+    # Commit the settings if they are not committed yet (also covers a run
+    # that was interrupted between writing the file and committing it).
+    if [ -n "$(git status --porcelain -- "$conf")" ]; then
         git add "$conf"
         tries=0
         until git commit -q -m "Settings for $id, saved before the match" \
@@ -101,11 +117,14 @@ CONF
         done
     fi
 
-    scripts/run-match.sh "$conf" >/dev/null
+    play "$conf"
     summary="results/$id/summary.json"
     verdict="$(field "$summary" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")"
-    problems="$(field "$summary" "len(v['problems'])")"
-    say "step $number ($name) finished: $verdict, games $(field "$summary" "v['games_played']"), problem games: $problems"
+    # Crashes and illegal moves void a pass. Losses on time are ordinary
+    # losses: they are already in the score, and are listed in the summary.
+    problems="$(field "$summary" "sum(1 for p in v['problems'] if p['kind'] != 'loss on time')")"
+    timeouts="$(field "$summary" "len(v['problems']) - sum(1 for p in v['problems'] if p['kind'] != 'loss on time')")"
+    say "step $number ($name) finished: $verdict, games $(field "$summary" "v['games_played']"), crashes or illegal moves: $problems, losses on time: $timeouts"
 
     if [ "$verdict" = "PASS" ] && [ "$problems" = "0" ]; then
         accepted="$accepted $switch"

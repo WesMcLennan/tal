@@ -112,7 +112,7 @@ def referee_totals(log_text):
     return {"games": games, "wins": wins, "losses": losses, "draws": draws}
 
 
-def sprt_verdict(log_text):
+def sprt_verdict(log_text, ran_out_of_games):
     """Reads the referee's last evidence score and decides PASS, FAIL or NO DECISION.
 
     The referee prints lines such as
@@ -124,6 +124,11 @@ def sprt_verdict(log_text):
     We compare the numbers ourselves. The referee's own closing sentence is not
     used, because this version can print "H1 was accepted" (a pass) when the
     games simply ran out.
+
+    The referee prints the score rounded to two decimals. If it stopped the
+    match itself, a score printed exactly at a limit did cross it. If instead
+    the games ran out, a score printed exactly at a limit may be a hair
+    short, so that case is called NO DECISION.
     """
     found = re.findall(
         r"LLR: (-?[\d.]+) \(-?[\d.]+%\) \((-?[\d.]+), (-?[\d.]+)\) \[(-?[\d.]+), (-?[\d.]+)\]", log_text
@@ -131,9 +136,9 @@ def sprt_verdict(log_text):
     if not found:
         return None
     llr, lower, upper, elo0, elo1 = (float(x) for x in found[-1])
-    if llr >= upper:
+    if llr > upper or (llr == upper and not ran_out_of_games):
         verdict = "PASS"
-    elif llr <= lower:
+    elif llr < lower or (llr == lower and not ran_out_of_games):
         verdict = "FAIL"
     else:
         verdict = "NO DECISION"
@@ -164,6 +169,20 @@ def main():
     expected_games = int(conf["ROUNDS"]) * 2
 
     games, replayed = drop_replayed_games(read_games(folder / "games.pgn"))
+
+    # A sequential test stops the moment the evidence is strong enough. An
+    # opening pair that was only half played at that moment is in the saved
+    # games but not in the referee's count (the referee counts whole pairs).
+    # Set those games aside, so both counts describe the same games.
+    half_pair_games = 0
+    if conf.get("SPRT"):
+        finished_in_round = {}
+        for game in games:
+            if game.get("Result", "*") in ("1-0", "0-1", "1/2-1/2"):
+                finished_in_round[game.get("Round")] = finished_in_round.get(game.get("Round"), 0) + 1
+        kept = [game for game in games if finished_in_round.get(game.get("Round"), 0) == 2]
+        half_pair_games = len(games) - len(kept)
+        games = kept
     wins = draws = losses = unfinished = 0
     endings = {}
     problems = []
@@ -211,6 +230,7 @@ def main():
         "losses": losses,
         "problems": problems,
         "games_replayed_after_interruption": replayed,
+        "games_set_aside_from_unfinished_pairs": half_pair_games,
     }
 
     lines += [
@@ -227,6 +247,12 @@ def main():
             f"- The match was interrupted and restarted. {replayed} game(s) had been played from "
             "an opening pair that was not finished; the referee replayed those pairs and counted "
             "only the replay. The earlier attempts are still in games.pgn but are not counted here."
+        )
+    if half_pair_games:
+        lines.append(
+            f"- The test stopped while {half_pair_games} game(s) belonged to an opening pair whose "
+            "other game was not finished. The referee counts whole pairs only, so those games are "
+            "in games.pgn but are not counted here either."
         )
     lines.append("")
 
@@ -290,7 +316,7 @@ def main():
     if log.exists():
         text = log.read_text(errors="replace")
         if conf.get("SPRT"):
-            sprt = sprt_verdict(text)
+            sprt = sprt_verdict(text, played >= expected_games)
             summary["sprt"] = sprt
             lines += ["## Sequential test (SPRT)", ""]
             if sprt is None:
@@ -302,6 +328,8 @@ def main():
                     f"**{sprt['verdict']}**. Evidence score (LLR) {sprt['llr']:.2f}; the test passes at "
                     f"{sprt['upper']:.2f} or more and fails at {sprt['lower']:.2f} or less.",
                     "",
+                    "The evidence score is updated after each pair of games (one opening, both "
+                    "colours). "
                     "A pass means the games are much better explained by a real gain than by no gain. "
                     "The Elo figure above is not the size of the gain: a test that stops as soon as "
                     "it is convinced tends to stop on a lucky run, which makes the gap look too big.",
