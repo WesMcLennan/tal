@@ -312,7 +312,7 @@ builds, its own seed and the same test openings.
 
 ## The plan for Phase 2, round 2: is a new network better than the kept one?
 
-Fixed on 24 December 2026 at about 19:40, before any network of round 2 was
+Fixed on 24 December 2026 at 19:24 (the time of its commit), before any network of round 2 was
 trained. Round 1's results were known (attempt 1 is kept). None of the games
 of the plan above had been played.
 
