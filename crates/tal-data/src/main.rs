@@ -37,9 +37,11 @@ const BLOCKLIST_HELP: &str = "\
 tal-data blocklist <openings.pgn> [--out FILE] [--results FOLDER]
 
   Plays through every game of the test opening file and writes the key of
-  every position reached, so that training can skip those positions. Every
-  move must fit exactly one legal move. The openings of all saved match games
-  must turn out to be on the list. Otherwise nothing is written.
+  every position reached, so that training can skip those positions. The key
+  of each position's mirror image (colours swapped, board flipped top to
+  bottom) is written too, because the network cannot tell the two apart.
+  Every move must fit exactly one legal move. The openings of all saved match
+  games must turn out to be on the list. Otherwise nothing is written.
 
   <openings.pgn>     the test openings, openings/8moves_v3.pgn
   --out FILE         where to write the list (default: data/blocklist.bin)

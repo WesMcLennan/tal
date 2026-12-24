@@ -6,6 +6,8 @@ use common::{tal_data, Folder};
 
 use tal_core::position::Position;
 use tal_data::blocklist::BlockList;
+use tal_data::buckets::bucket_path;
+use tal_data::record::Record;
 
 const OPENINGS: &str = "\
 [Event \"?\"]\r\n[Result \"1/2-1/2\"]\r\n\r\n1. e4 e5 2.\r\nNf3 Nc6 1/2-1/2\r\n\r\n\
@@ -48,8 +50,9 @@ fn a_good_run_writes_the_list_and_its_manifest() {
     assert!(answer.out.contains("games in the opening file"), "{}", answer.out);
 
     // Two games of four moves: 5 positions each, and both share the start.
+    // With the mirror images that makes twice 9 keys.
     let list = BlockList::load(&folder.path("out/list.bin")).unwrap();
-    assert_eq!(list.len(), 9);
+    assert_eq!(list.len(), 18);
     assert!(list.contains_position(&Position::startpos()).unwrap());
     let last = Position::from_fen("rnbqkbnr/ppp2ppp/4p3/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3").unwrap();
     assert!(list.contains_position(&last).unwrap());
@@ -60,7 +63,8 @@ fn a_good_run_writes_the_list_and_its_manifest() {
         "opening file: openings.pgn",
         "games: 2",
         "positions reached: 10",
-        "different keys: 9",
+        "different positions: 9",
+        "different keys, mirror images included: 18",
         "saved games checked against the list: 3",
         "of these with a FEN tag: 1",
         "of these with moves marked {book}: 2",
@@ -72,6 +76,46 @@ fn a_good_run_writes_the_list_and_its_manifest() {
 
     // A second run must not overwrite the first.
     run(&folder).failed(1, "already exists");
+}
+
+/// Turn the board around and swap the colours: the network gets exactly the
+/// same inputs (section 3.2 of the design). So the mirror image of a test
+/// position is the same exam question, and must be kept out as well.
+#[test]
+fn the_mirror_image_of_a_test_position_is_kept_out_too() {
+    let folder = Folder::new("blocklist-mirror");
+    folder.write("openings.pgn", OPENINGS);
+    folder.write("results/match-1/games.pgn", PLAYED_FROM_THE_BOOK);
+    run(&folder).ok();
+
+    let line = |fen: &str, first_move: &str| {
+        format!(
+            "{{\"fen\":\"{fen}\",\"evals\":[{{\"pvs\":[{{\"cp\":25,\"line\":\"{first_move}\"}}],\"knodes\":9,\"depth\":40}}]}}\n"
+        )
+    };
+    let input = [
+        // The board after 1. d4 d5 2. c4 e6.
+        line("rnbqkbnr/ppp2ppp/4p3/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq -", "b1c3"),
+        // Its mirror image, worked out by hand.
+        line("rnbqkbnr/pp2pppp/8/2pp4/3P4/4P3/PPP2PPP/RNBQKBNR b KQkq -", "b8c6"),
+        // The board of the second line, but White to move. That one is new.
+        line("rnbqkbnr/pp2pppp/8/2pp4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq -", "b1c3"),
+    ]
+    .concat();
+    let (list, out) = (folder.arg("out/list.bin"), folder.arg("buckets"));
+    let settings = ["--blocklist", &list, "--min-depth", "24", "--point-of-view", "white", "--seed", "7", "--out", &out];
+    // Three positions cannot show whose point of view the scores are from,
+    // so the run as a whole fails. What it kept is what matters here.
+    tal_data(&[&["filter-lichess"], settings.as_slice()].concat(), input.as_bytes()).failed(1, "too few positions");
+    let kept: Vec<String> = (0..64)
+        .flat_map(|i| std::fs::read(bucket_path(&folder.path("buckets"), i)).unwrap())
+        .collect::<Vec<u8>>()
+        .chunks(32)
+        .map(|bytes| Record::from_bytes(bytes).unwrap().to_fen())
+        .collect();
+    assert_eq!(kept, ["rnbqkbnr/pp2pppp/8/2pp4/3P4/4P3/PPP2PPP/RNBQKBNR w - - 0 1"]);
+    let manifest = folder.read_text("buckets/manifest.txt");
+    assert!(manifest.contains("dropped by rule 7, the position is on the block-list: 2\n"), "{manifest}");
 }
 
 /// Runs the command on input that must be refused, and checks that no list

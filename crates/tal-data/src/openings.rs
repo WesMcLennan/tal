@@ -5,6 +5,10 @@
 //! every position on the way, from each game's starting position to its
 //! last.
 //!
+//! The mirror image of each position goes on the list as well. The network
+//! cannot tell the two apart (`mirror.rs` explains why), so training on one
+//! would be training on the other.
+//!
 //! Then it checks the list against reality. The matches already played are
 //! saved under `results/`, and the opening of every one of those games came
 //! from the same file. So every opening found there must be on the list. If
@@ -22,10 +26,12 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use crate::blocklist::{position_key, BlockList};
+use crate::blocklist::{record_key, BlockList};
 use crate::manifest::{bare_name, beside, prepare_output, Manifest, VALID};
+use crate::mirror::mirror;
 use crate::pgn::PgnReader;
 use crate::pretty::with_commas;
+use crate::record::{Record, RESULT_UNKNOWN};
 use crate::sha256::sha256;
 
 /// What the opening file contained.
@@ -34,25 +40,34 @@ pub struct Openings {
     pub games: u64,
     /// Positions reached, counting every visit.
     pub positions: u64,
-    /// The different ones among them.
+    /// How many different ones are among them.
+    pub different: u64,
+    /// The keys of these, and of their mirror images.
     pub list: BlockList,
 }
 
-/// Plays through every game and collects the key of every position.
+/// Plays through every game and collects the keys of every position and of its
+/// mirror image.
 pub fn collect(input: impl BufRead) -> Result<Openings, String> {
     let mut reader = PgnReader::new(input);
     let mut keys = Vec::new();
+    let mut mirrored = Vec::new();
     let mut games = 0;
     while let Some(game) = reader.next_game()? {
         for pos in &game.replay()?.positions {
-            keys.push(position_key(pos).map_err(|e| game.blame(&e))?);
+            let record = Record::from_position(pos, 0, RESULT_UNKNOWN, 0, 0).map_err(|e| game.blame(&e))?;
+            keys.push(record_key(&record));
+            mirrored.push(record_key(&mirror(&record)));
         }
         games += 1;
     }
     if games == 0 {
         return Err("there are no games in it".to_string());
     }
-    Ok(Openings { games, positions: keys.len() as u64, list: BlockList::from_keys(keys) })
+    let positions = keys.len() as u64;
+    let reached = BlockList::from_keys(keys);
+    let list = BlockList::from_keys([reached.keys(), &mirrored].concat());
+    Ok(Openings { games, positions, different: reached.len() as u64, list })
 }
 
 /// What the check of the saved games looked at.
@@ -141,7 +156,8 @@ pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, St
     manifest.add("opening file sha256", sha256(&bytes));
     manifest.add("games", openings.games);
     manifest.add("positions reached", openings.positions);
-    manifest.add("different keys", openings.list.len());
+    manifest.add("different positions", openings.different);
+    manifest.add("different keys, mirror images included", openings.list.len());
     manifest.add("saved games checked against the list", saved.games);
     manifest.add("of these with a FEN tag", saved.with_fen);
     manifest.add("of these with moves marked {book}", saved.with_book_moves);
@@ -152,12 +168,14 @@ pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, St
         "Block-list written to {}\n\
          \x20 games in the opening file   {:>10}\n\
          \x20 positions reached           {:>10}\n\
-         \x20 different keys on the list  {:>10}\n\
+         \x20 different positions         {:>10}\n\
+         \x20 different keys on the list  {:>10}   (every position and its mirror image)\n\
          \x20 saved games checked         {:>10}   ({} files; openings given by a FEN tag: {}, by book moves: {})\n\
          Every opening position in the saved games is on the list.\n",
         out.display(),
         with_commas(openings.games),
         with_commas(openings.positions),
+        with_commas(openings.different),
         with_commas(openings.list.len() as u64),
         with_commas(saved.games),
         saved.files,
@@ -178,19 +196,35 @@ mod tests {
         let openings = collect(TWO_GAMES.as_bytes()).unwrap();
         // First game: the start and 3 more. Second: the start and 2 more.
         // The start and the board after 1. e4 occur in both.
-        assert_eq!((openings.games, openings.positions, openings.list.len()), (2, 7, 5));
+        assert_eq!((openings.games, openings.positions, openings.different), (2, 7, 5));
         for fen in [
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
             "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
             "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
             "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            // The mirror images of these five.
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+            "rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+            "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2",
+            "rnbqkbnr/pppp1ppp/8/4p3/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 2",
         ] {
             assert!(openings.list.contains_position(&Position::from_fen(fen).unwrap()).unwrap(), "{fen}");
         }
+        assert_eq!(openings.list.len(), 10);
         // The same board with the other side to move was never reached.
         let other = Position::from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1").unwrap();
         assert!(!openings.list.contains_position(&other).unwrap());
+    }
+
+    #[test]
+    fn a_position_whose_mirror_image_is_played_too_counts_once() {
+        // Both games reach the board with pawns on e4 and e5. In the first it
+        // is White's turn, in the second Black's: mirror images of each other.
+        let openings = collect(&b"1. e4 e5 * 1. e3 e5 2. e4 *"[..]).unwrap();
+        assert_eq!((openings.positions, openings.different), (7, 6));
+        assert_eq!(openings.list.len(), 6 + 6 - 2);
     }
 
     #[test]

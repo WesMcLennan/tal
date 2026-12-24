@@ -11,6 +11,8 @@
 //! * `san`       - reading single moves in the notation people use (`Nf3`)
 //! * `pgn`       - reading whole games from PGN files
 //! * `openings`  - filling the block-list from the test opening file
+//! * `mirror`    - a position with the colours swapped, which the network sees
+//!   as the same one
 //! * `json`      - walking through JSON text without building anything
 //! * `lichess`   - one line of the Lichess file, and the rules for keeping it
 //! * `point_of_view` - finding out whose point of view the scores are from
@@ -36,6 +38,7 @@ pub mod filter;
 pub mod json;
 pub mod lichess;
 pub mod manifest;
+pub mod mirror;
 pub mod openings;
 pub mod pgn;
 pub mod point_of_view;
