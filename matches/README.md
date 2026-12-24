@@ -339,9 +339,10 @@ difference, and a gain is labelled **training**.
   put beside attempt 1's.
 - Three training runs, which differ only in this: (1) attempt 1's settings,
   20 passes with batch 4,096; (2) 30 passes with batch 4,096; (3) 20 passes
-  with batch 8,192. The run with the lowest validation loss plays as the
-  next attempt. The other two do not play. This is chosen before any game
-  and written into `nets/README.md` with all three figures.
+  with batch 8,192. The run with the lowest validation loss after its last
+  pass plays as the next attempt. The other two do not play. This is chosen
+  before any game and written into `nets/README.md` with all three figures.
+  `scripts/train-round2.sh` does exactly this.
 
 **The matches of attempt N** (N from 2 up) are those of round 1, with the
 kept network where round 1 had the hand-typed evaluation:
