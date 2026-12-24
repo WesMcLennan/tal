@@ -267,7 +267,7 @@ impl<R: BufRead> PgnReader<R> {
         let mut number: Option<(u32, u32)> = None;
         loop {
             let Some(byte) = self.peek()? else {
-                return Err("the file ends before the game has a result; it may be cut short".to_string());
+                return Err("the text ends before the game has a result; it may be cut short".to_string());
             };
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => self.step(byte),
