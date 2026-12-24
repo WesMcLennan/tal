@@ -3,6 +3,7 @@ name = "tal-gen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../build-commit.rs"
 description = "Makes training positions for the Tal chess engine by having Tal play itself. A tool, not part of the engine."
 
 # The standard library and Tal's own crates only. No outside libraries.

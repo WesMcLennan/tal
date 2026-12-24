@@ -139,6 +139,11 @@ fn the_manifest_says_how_the_data_was_made() {
     ] {
         assert!(text.lines().any(|l| l == line), "no line '{line}' in:\n{text}");
     }
+    // The commit it was built from, unless these files are a copy without git.
+    // (tal-gen, which asks the same build script, tests that it is the right one.)
+    let commit = manifest(&folder, "buckets").get("program commit").unwrap().to_string();
+    let hash = commit.split(' ').next().unwrap();
+    assert!(commit == "unknown" || hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{commit}");
     assert_eq!(text.lines().filter(|line| line.starts_with("score sign, ")).count(), 5, "{text}");
     assert!(!text.contains(folder.path("").to_str().unwrap()), "a folder name got in:\n{text}");
 }

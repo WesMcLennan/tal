@@ -1,50 +1,51 @@
-//! Cargo runs this small program before it compiles `tal-gen`. It asks git
-//! which commit (saved state of the source code) is being compiled, so that
-//! every manifest can say which version of the program made the data. See
-//! `src/program.rs`.
+//! Cargo runs this small program before it compiles one of the tools that make
+//! training data or networks (`tal-data`, `tal-gen` and `tal-train`). It asks
+//! git which commit (saved state of the source code) is being compiled, so that
+//! the notes these tools leave behind can say which version of them was at work.
 //!
-//! It never stops a build. Somebody may have a plain copy of the files,
-//! without git. Then the answer is "unknown", and the manifests say so.
+//! It never stops a build. Somebody may have a plain copy of the files, without
+//! git. Then the answer is "unknown", and the notes say so.
 
+use std::env::var;
 use std::path::Path;
 use std::process::Command;
 
-/// Everything `tal-gen` is made from, seen from the project's folder.
-const SOURCES: [&str; 5] = ["Cargo.toml", "Cargo.lock", "crates/tal-core", "crates/tal-data", "crates/tal-gen"];
-
 fn main() {
-    let package = std::env::var("CARGO_MANIFEST_DIR").expect("cargo always sets this");
+    let package = var("CARGO_MANIFEST_DIR").expect("cargo always sets this");
     let project = Path::new(&package).join("../..");
+    let own = format!("crates/{}", var("CARGO_PKG_NAME").expect("cargo always sets this"));
+    // Everything the tool is made from, seen from the project's folder. (For
+    // `tal-data` the last one is there twice, which does no harm.)
+    let sources =
+        ["Cargo.toml", "Cargo.lock", "crates/build-commit.rs", "crates/tal-core", "crates/tal-data", own.as_str()];
 
     // Normally cargo runs this once and remembers the answer. These lines tell
     // it when to ask again: if a source file changes, or if git moves to
     // another commit. Git writes a line into "logs/HEAD" whenever it does.
-    for source in SOURCES {
+    for source in sources {
         println!("cargo:rerun-if-changed={}", project.join(source).display());
     }
     for name in ["HEAD", "logs/HEAD"] {
-        if let Some(file) = git(&project, &["rev-parse", "--git-path", name]) {
-            let file = project.join(file);
-            // If a file is missing, cargo would ask again every time.
-            if file.exists() {
-                println!("cargo:rerun-if-changed={}", file.display());
-            }
+        let file = git(&project, &["rev-parse", "--git-path", name]).map(|file| project.join(file));
+        // If a file is missing, cargo would ask again every time.
+        if let Some(file) = file.filter(|file| file.exists()) {
+            println!("cargo:rerun-if-changed={}", file.display());
         }
     }
-    println!("cargo:rustc-env=TAL_GEN_COMMIT={}", commit(&project).unwrap_or(String::from("unknown")));
+    println!("cargo:rustc-env=TAL_COMMIT={}", commit(&project, &sources).unwrap_or(String::from("unknown")));
 }
 
 /// The newest commit that changed any of the sources. Commits that only touch
 /// other parts of the project are passed over: the program is still the same.
 /// If the files have been changed since, a remark says so.
-fn commit(project: &Path) -> Option<String> {
+fn commit(project: &Path, sources: &[&str]) -> Option<String> {
     // If this is a plain copy that happens to lie inside another project, that
     // project's commits have nothing to do with it.
     let top = git(project, &["rev-parse", "--show-toplevel"])?;
     if Path::new(&top).canonicalize().ok()? != project.canonicalize().ok()? {
         return None;
     }
-    let about_sources = |question: &[&str]| git(project, &[question, &["--"], &SOURCES].concat());
+    let about_sources = |question: &[&str]| git(project, &[question, &["--"], sources].concat());
     let commit = about_sources(&["log", "-1", "--format=%H"]).filter(|hash| !hash.is_empty())?;
     let changes = about_sources(&["status", "--porcelain"])?;
     Some(if changes.is_empty() { commit } else { format!("{commit} plus changes that are in no commit") })

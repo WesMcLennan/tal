@@ -266,7 +266,8 @@ fn the_manifest_says_exactly_which_program_made_the_data() {
     }
     // The commit it names must hold the very files that are here now, or it
     // must say that they were changed since.
-    let sources = ["--", "Cargo.toml", "Cargo.lock", "crates/tal-core", "crates/tal-data", "crates/tal-gen"];
+    let sources =
+        ["--", "Cargo.toml", "Cargo.lock", "crates/build-commit.rs", "crates/tal-core", "crates/tal-data", "crates/tal-gen"];
     let about_sources = |question: &[&str]| git(&[question, &sources].concat());
     let (commit, remark) = said.split_once(' ').unwrap_or((said, ""));
     let changed = about_sources(&["diff", "--name-only", commit]).expect("there is no such commit");

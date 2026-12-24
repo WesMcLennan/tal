@@ -42,10 +42,9 @@ pub const INCOMPLETE: &str = "INCOMPLETE";
 ///
 /// The version number is not enough for that. It only changes with a release,
 /// and many builds with different source code carry the same one. So the
-/// manifest also gives the fingerprint of the program file, which is another
-/// one for every build, and the name of the file. Keep a copy of the program
-/// under a name that says from which commit it was built, for example
-/// `tal-data-1a2b3c4`, and the manifest leads straight to the source.
+/// manifest also names the commit (the saved state of the source code in git)
+/// that the program was built from, as found by `crates/build-commit.rs`, and
+/// the fingerprint of the program file, which is another one for every build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     file: String,
@@ -76,6 +75,7 @@ impl Manifest {
         let mut manifest = Manifest { command: command.to_string(), entries: Vec::new() };
         manifest.add("status", status);
         manifest.add("program", concat!("tal-data ", env!("CARGO_PKG_VERSION")));
+        manifest.add("program commit", env!("TAL_COMMIT"));
         manifest.add("program file", &program.file);
         manifest.add("program sha256", &program.sha256);
         manifest

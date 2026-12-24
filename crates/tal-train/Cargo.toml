@@ -3,6 +3,7 @@ name = "tal-train"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+build = "../build-commit.rs"
 description = "Trains the Tal chess engine's neural network. A tool, not part of the engine."
 
 # The standard library and Tal's own crates only. No outside libraries.

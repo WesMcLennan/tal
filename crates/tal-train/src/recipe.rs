@@ -62,8 +62,8 @@ pub fn fingerprint() -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     /// The newest commit that changed anything it was built from, as found by
-    /// `build.rs`. "unknown" if it was built outside the project's git
-    /// repository.
+    /// `crates/build-commit.rs`. "unknown" if it was built outside the
+    /// project's git repository.
     pub commit: String,
     /// The checksum of the program file. It tells two builds apart even if
     /// they say the same about the commit.
@@ -75,7 +75,7 @@ impl Program {
     pub fn running() -> Result<Program, String> {
         let path = std::env::current_exe().map_err(|e| format!("cannot find out which program file this is: {e}"))?;
         let bytes = fs::read(&path).map_err(|e| format!("cannot read the program file {}: {e}", path.display()))?;
-        Ok(Program { commit: env!("TAL_TRAIN_COMMIT").to_string(), checksum: checksum(&bytes) })
+        Ok(Program { commit: env!("TAL_COMMIT").to_string(), checksum: checksum(&bytes) })
     }
 
     /// Names and values for `config.txt`.

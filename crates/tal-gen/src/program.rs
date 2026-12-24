@@ -14,7 +14,8 @@ use tal_core::nnue::checksum;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     /// The newest commit that changed anything it was made from, as found by
-    /// `build.rs`. If the files had been changed since, a remark follows.
+    /// `crates/build-commit.rs`. If the files had been changed since, a remark
+    /// follows.
     /// "unknown" if there was no git to ask.
     pub commit: &'static str,
     /// The checksum of the program file. It tells two builds apart even if
@@ -28,6 +29,6 @@ impl Program {
     pub fn running() -> Result<Program, String> {
         let trouble = |e| format!("cannot read the file of this program, to write down which one it is: {e}");
         let file = std::env::current_exe().and_then(fs::read).map_err(trouble)?;
-        Ok(Program { commit: env!("TAL_GEN_COMMIT"), checksum: checksum(&file) })
+        Ok(Program { commit: env!("TAL_COMMIT"), checksum: checksum(&file) })
     }
 }
