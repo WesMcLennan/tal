@@ -80,6 +80,24 @@ fn a_good_run_writes_the_list_and_its_manifest() {
     run(&folder).failed(1, "already exists");
 }
 
+#[test]
+fn openings_that_start_from_a_set_up_position_work_too() {
+    // Then the usual starting position is not on the list, and neither is its
+    // mirror image. That must not be mistaken for a list without any mirror
+    // images, which every command refuses.
+    let folder = Folder::new("blocklist-set-up");
+    folder.write("openings.pgn", PLAYED_FROM_A_FEN);
+    folder.write("results/match-1/games.pgn", PLAYED_FROM_A_FEN);
+    run(&folder).ok();
+    let list = BlockList::load(&folder.path("out/list.bin")).unwrap();
+    // The position itself, one after each of the two moves, and their mirror
+    // images.
+    assert_eq!(list.len(), 6);
+    assert!(!list.contains_position(&Position::startpos()).unwrap());
+    folder.write("none.bin", "");
+    tal_data(&["stats", &folder.arg("none.bin"), "--blocklist", &folder.arg("out/list.bin")], b"").ok();
+}
+
 /// Turn the board around and swap the colours: the network gets exactly the
 /// same inputs (section 3.2 of the design). So the mirror image of a test
 /// position is the same exam question, and must be kept out as well.
