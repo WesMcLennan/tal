@@ -51,8 +51,8 @@ pub fn check_log(run: &Path, state: &Checkpoint) -> Result<(), String> {
     let path = run.join("log.txt");
     let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let columns = TABLE_HEADER.split_whitespace().count();
-    let lines: Vec<Vec<&str>> =
-        text.lines().map(|line| line.split_whitespace().collect()).filter(|line: &Vec<_>| line.len() == columns).collect();
+    let mut lines: Vec<Vec<&str>> = text.lines().map(|line| line.split_whitespace().collect()).collect();
+    lines.retain(|line| line.len() == columns);
     for pass in 0..=state.passes_done {
         // A pass that was done again has two lines. The last one counts.
         let line = lines.iter().rev().find(|line| line[0] == pass.to_string());

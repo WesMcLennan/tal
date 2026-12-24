@@ -8,12 +8,12 @@
 //! made in seconds.
 //!
 //! So that nobody mistakes it for real data, every example is marked with
-//! source value 0, a text file with a warning is put next to the data file,
-//! and `train`, `export` and `check-net` all point it out.
+//! source value 0, the manifest next to the data file (see `manifest`) starts
+//! with a warning, and `train`, `export` and `check-net` all point it out.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::movegen::legal_moves;
@@ -22,6 +22,7 @@ use tal_data::record::{Record, RECORD_BYTES, RESULT_UNKNOWN};
 use tal_data::rng::Rng;
 
 use crate::data::{RunningChecksum, SOURCE_TEST_DATA};
+use crate::manifest;
 
 /// Shown and logged whenever artificial data is involved.
 pub const ARTIFICIAL_WARNING: &str = "WARNING: this data includes ARTIFICIAL TEST DATA (source value 0). \
@@ -65,21 +66,14 @@ pub fn make_examples(
     Ok(())
 }
 
-/// The name of the text file that goes with an artificial data file.
-pub fn warning_file(data: &Path) -> PathBuf {
-    let mut name = data.as_os_str().to_owned();
-    name.push(".txt");
-    PathBuf::from(name)
-}
-
-/// Writes an artificial data file, and next to it a text file that says what
+/// Writes an artificial data file, and next to it a manifest that says what
 /// it is. Refuses to replace existing files.
 pub fn write_file(path: &Path, count: u64, seed: u64) -> Result<String, String> {
     if count == 0 {
         return Err("a data file needs at least one example".to_string());
     }
-    let warning = warning_file(path);
-    for file in [path, &warning] {
+    let manifest = manifest::path_for(path);
+    for file in [path, &manifest] {
         if file.exists() {
             return Err(format!("{} already exists. Choose another name or delete it first", file.display()));
         }
@@ -101,22 +95,23 @@ pub fn write_file(path: &Path, count: u64, seed: u64) -> Result<String, String> 
     out.flush().map_err(cannot_write)?;
 
     let text = format!(
-        "ARTIFICIAL TEST DATA. NEVER TRAIN A NETWORK THAT WILL PLAY ON THIS FILE.\n\
+        "# ARTIFICIAL TEST DATA. NEVER TRAIN A NETWORK THAT WILL PLAY ON THIS FILE.\n\
+         #\n\
+         # What it is: positions reached by playing random legal moves, scored by Tal's\n\
+         # own hand-typed evaluation. It exists to test the trainer. Every example is\n\
+         # marked with source value {SOURCE_TEST_DATA}.\n\
          \n\
-         What it is: positions reached by playing random legal moves, scored by Tal's\n\
-         own hand-typed evaluation. It exists to test the trainer. Every example is\n\
-         marked with source value {SOURCE_TEST_DATA}.\n\
-         \n\
-         file     = {name}\n\
-         made by  = tal-train {} make-test-data --count {count} --seed {seed}\n\
-         examples = {count}\n\
-         bytes    = {}\n\
-         checksum = {:016x} (FNV-1a, 64 bits)\n",
+         data_file = {name}\n\
+         program = tal-train {} make-test-data\n\
+         count = {count}\n\
+         seed = {seed}\n\
+         data_bytes = {}\n\
+         data_checksum_fnv1a = {:016x}\n",
         env!("CARGO_PKG_VERSION"),
         count * RECORD_BYTES as u64,
         checksum.value()
     );
-    fs::write(&warning, &text).map_err(|e| format!("cannot write {}: {e}", warning.display()))?;
+    fs::write(&manifest, &text).map_err(|e| format!("cannot write {}: {e}", manifest.display()))?;
     Ok(text)
 }
 
@@ -172,9 +167,9 @@ mod tests {
         let folder = TempFolder::new("artificial");
         let path = folder.path("try.bin");
         let text = write_file(&path, 500, 9).unwrap();
-        assert_eq!(fs::read_to_string(folder.path("try.bin.txt")).unwrap(), text);
-        assert!(text.starts_with("ARTIFICIAL TEST DATA. NEVER"));
-        assert!(text.contains("--count 500 --seed 9"));
+        assert_eq!(fs::read_to_string(folder.path("try.bin.manifest.txt")).unwrap(), text);
+        assert!(text.starts_with("# ARTIFICIAL TEST DATA. NEVER"));
+        assert!(text.contains("\ncount = 500\nseed = 9\n"));
         assert!(!text.contains(&folder.root().display().to_string()), "no folder names in the record");
 
         let bytes = fs::read(&path).unwrap();
@@ -186,7 +181,7 @@ mod tests {
 
         assert!(write_file(&path, 10, 1).unwrap_err().contains("already exists"));
         fs::remove_file(&path).unwrap();
-        assert!(write_file(&path, 10, 1).unwrap_err().contains("already exists"), "the text file is still there");
+        assert!(write_file(&path, 10, 1).unwrap_err().contains("already exists"), "the manifest is still there");
         assert!(!path.exists());
         assert!(write_file(&folder.path("none.bin"), 0, 1).is_err());
         assert!(write_file(&folder.path("no-such-folder/x.bin"), 10, 1).is_err());

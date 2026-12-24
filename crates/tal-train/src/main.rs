@@ -28,9 +28,16 @@ tal-train: trains Tal's neural network (see docs/phase2-design.md, section 6)
 The usual order:  train, then export, then check-net.  baseline and
 make-test-data stand on their own.
 
-tal-train train --data <file> --run <folder> --seed <number> [more settings]
-    Trains a network. The data file is a row of 32-byte training examples. The
+tal-train train --data <file> --run <folder> --seed <number>
+                --blocklist <file> [more settings]
+    Trains a network. The data file is a row of 32-byte training examples. If
+    there is a <data file>.manifest.txt next to it, it must fit the file. The
     run folder gets config.txt, log.txt and a checkpoint after every pass.
+      --blocklist <file>   the list of test positions (made by tal-data
+                           blocklist). The run does not start if one of them
+                           is in the data
+      --no-blocklist       instead of --blocklist, to go without that check.
+                           For artificial data
       --train <count>      examples to train on, from the start of the file
                            (default 50000000; if the file has fewer, all but
                            the validation examples)
@@ -50,8 +57,6 @@ tal-train train --data <file> --run <folder> --seed <number> [more settings]
                            which is 32 megabytes)
       --threads <count>    default: one for every processor core. Changes the
                            speed, not the result
-      --blocklist <file>   refuse to train if any example is on this list of
-                           test positions (made by tal-data blocklist)
       --stop-after <pass>  stop after this pass, to go on another time
 
 tal-train train --data <file> --run <folder> --resume
@@ -141,10 +146,22 @@ fn train_command(words: &[String]) -> Result<(), Trouble> {
             "--data", "--run", "--seed", "--train", "--val", "--passes", "--batch", "--lr", "--final-lr", "--decay",
             "--lambda", "--block", "--threads", "--blocklist", "--stop-after",
         ],
-        &["--resume"],
+        &["--resume", "--no-blocklist"],
     )
     .map_err(Trouble::Usage)?;
+    let resume = flags.is_set("--resume");
     let read = || -> Result<(Options, Given), String> {
+        match (flags.text("--blocklist"), flags.is_set("--no-blocklist")) {
+            (Some(_), true) => return Err("--blocklist and --no-blocklist contradict each other".to_string()),
+            // Easy to forget, and nothing would show later that it was. So
+            // going without the check has to be asked for.
+            (None, false) if !resume => {
+                return Err("a new run needs --blocklist <file>, the list of test positions that must not be \
+                            trained on, or --no-blocklist to go without that check"
+                    .to_string());
+            }
+            _ => {}
+        }
         let options = Options {
             data: flags.path("--data")?,
             run: flags.path("--run")?,
@@ -167,7 +184,7 @@ fn train_command(words: &[String]) -> Result<(), Trouble> {
         Ok((options, given))
     };
     let (options, given) = read().map_err(Trouble::Usage)?;
-    if flags.is_set("--resume") {
+    if resume {
         train::resume(&options, &given).map_err(Trouble::Failed)
     } else {
         // Settings that make no sense are the command line's fault.

@@ -86,6 +86,12 @@ impl Checkpoint {
         self.train.sources[0] + self.validation.sources[0]
     }
 
+    /// How many are not, so that a network that will play might be trained
+    /// on them.
+    pub fn real_examples(&self) -> u64 {
+        self.train.examples + self.validation.examples - self.artificial_examples()
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FILE_BYTES);
         out.extend_from_slice(&MAGIC);

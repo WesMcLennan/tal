@@ -10,15 +10,13 @@
 //! from.
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::Path;
 
 use tal_data::record::RECORD_BYTES;
 
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::Checkpoint;
 use crate::data::{Batches, SOURCE_NAMES};
+use crate::manifest::Manifests;
 use crate::recipe::{fixed_parts, Program};
 
 /// How a run was started. None of this changes the result.
@@ -27,10 +25,12 @@ pub struct Start<'a> {
     pub threads: usize,
     /// The name of the data file, without its folder.
     pub data_name: &'a str,
+    /// What came of comparing the data with its manifest.
+    pub origin: &'a str,
     /// What came of comparing the data with the block-list.
     pub blocklist: &'a str,
-    /// The text of the manifest next to the data file.
-    pub manifest: Option<&'a str>,
+    /// The notes about where the data came from, to be copied.
+    pub manifests: &'a Manifests,
 }
 
 /// The text of `config.txt` for a new run.
@@ -135,61 +135,19 @@ fn starting_part(start: &Start) -> String {
     let mut lines = start.program.parts().to_vec();
     lines.push(("threads", start.threads.to_string()));
     lines.push(("data_file", start.data_name.to_string()));
+    lines.push(("manifest", start.origin.to_string()));
     lines.push(("block_list", start.blocklist.to_string()));
     section(&mut text, "How the run was started", &lines);
-    match start.manifest {
-        None => text.push_str(&format!("\n# There is no {MANIFEST} in the folder of the data file\n")),
-        Some(manifest) => {
-            let _ = write!(text, "\n# Copy of {MANIFEST} from the folder of the data file (~ is the home folder)\n");
-            for line in manifest.lines() {
+    for (manifest, about) in [
+        (&start.manifests.own, "the notes on where the data file came from"),
+        (&start.manifests.folder, "notes about the whole folder, which may tell of other files too"),
+    ] {
+        if let Some(manifest) = manifest {
+            let _ = write!(text, "\n# Copy of {}: {about}\n", manifest.name);
+            for line in manifest.text.lines() {
                 let _ = writeln!(text, "{}", format!("| {line}").trim_end());
             }
         }
     }
     text
-}
-
-/// The notes about where the data came from, written by the tools that made
-/// it (design 5.2).
-const MANIFEST: &str = "MANIFEST.txt";
-
-/// Reads the manifest next to the data file, if there is one. `home` is the
-/// user's home folder. Its name is replaced by `~`, because the text is going
-/// to be published and the folder is usually named after a person.
-pub fn read_manifest(data: &Path, home: Option<&str>) -> Result<Option<String>, String> {
-    let path = data.with_file_name(MANIFEST);
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(match home {
-            Some(home) if home.len() > 1 => text.replace(home.trim_end_matches('/'), "~"),
-            _ => text,
-        })),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::TempFolder;
-
-    #[test]
-    fn the_manifest_is_read_without_the_name_of_the_home_folder() {
-        let folder = TempFolder::new("manifest");
-        let data = folder.path("data.bin");
-        assert_eq!(read_manifest(&data, Some("/Users/somebody")), Ok(None));
-        fs::write(folder.path(MANIFEST), "from /Users/somebody/tal/x.zst\nsha256 abc\n").unwrap();
-        for home in ["/Users/somebody", "/Users/somebody/"] {
-            let text = read_manifest(&data, Some(home)).unwrap().unwrap();
-            assert_eq!(text, "from ~/tal/x.zst\nsha256 abc\n");
-        }
-        // Without a home folder, or with the top folder as home, the text
-        // stays as it is.
-        for home in [None, Some("/"), Some("")] {
-            let text = read_manifest(&data, home).unwrap().unwrap();
-            assert_eq!(text, "from /Users/somebody/tal/x.zst\nsha256 abc\n");
-        }
-        fs::write(folder.path(MANIFEST), [0xff, 0xfe]).unwrap();
-        assert!(read_manifest(&data, None).unwrap_err().contains(MANIFEST), "not text");
-    }
 }

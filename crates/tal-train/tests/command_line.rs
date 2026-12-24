@@ -19,6 +19,7 @@ use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT
 use tal_data::rng::Rng;
 use tal_train::checkpoint::{self, Checkpoint};
 use tal_train::recipe;
+use tal_train::sha256::Sha256;
 
 #[path = "../src/testing.rs"]
 mod testing;
@@ -80,9 +81,19 @@ fn read_records(folder: &TempFolder, name: &str) -> Vec<Record> {
     bytes.chunks(RECORD_BYTES).map(|raw| Record::from_bytes(raw).unwrap()).collect()
 }
 
+/// Writes a data file. If the old one had a manifest, that goes, because it
+/// does not fit any more.
 fn write_records(folder: &TempFolder, name: &str, records: &[Record]) {
     let bytes: Vec<u8> = records.iter().flat_map(|r| r.to_bytes()).collect();
+    write_data(folder, name, &bytes);
+}
+
+fn write_data(folder: &TempFolder, name: &str, bytes: &[u8]) {
     fs::write(folder.path(name), bytes).unwrap();
+    let manifest = folder.path(&format!("{name}.manifest.txt"));
+    if manifest.exists() {
+        fs::remove_file(manifest).unwrap();
+    }
 }
 
 fn load(folder: &TempFolder, run: &str, passes: u32) -> Checkpoint {
@@ -118,7 +129,13 @@ fn assert_same_checkpoints(folder: &TempFolder, a: &str, b: &str, passes: u32) {
 /// Settings for quick runs. With the 2,300 training examples most tests use,
 /// that is three blocks and 8 batches of 287 or 288 examples in every pass, so
 /// batches and blocks do not end together.
-const QUICK: &str = "--data data.bin --seed 7 --val 500 --batch 300 --block 1000 --passes 4 --threads 2";
+const QUICK: &str =
+    "--data data.bin --seed 7 --val 500 --batch 300 --block 1000 --passes 4 --threads 2 --no-blocklist";
+
+/// The same with a block-list.
+fn quick_with(blocklist: &str) -> String {
+    QUICK.replace("--no-blocklist", &format!("--blocklist {blocklist}"))
+}
 
 #[test]
 fn a_wrong_command_line_is_refused_with_code_2() {
@@ -136,13 +153,16 @@ fn a_wrong_command_line_is_refused_with_code_2() {
         ("trian --data data.bin", "'trian'"),
         ("train --data d --run r --seed 1 --epochs 5", "'--epochs' is not known"),
         ("train --data d --run r --seed 1 extra", "'extra' is not known"),
-        ("train --data d --run r", "--seed"),
-        ("train --run r --seed 1", "--data is missing"),
-        ("train --data d --seed 1", "--run is missing"),
-        ("train --data d --run r --seed one", "--seed cannot be 'one'"),
-        ("train --data d --run r --seed 1 --batch 0", "--batch"),
-        ("train --data d --run r --seed 1 --lambda 1.5", "--lambda"),
-        ("train --data d --run r --seed 1 --threads 0", "--threads"),
+        ("train --data d --run r --no-blocklist", "--seed"),
+        ("train --run r --seed 1 --no-blocklist", "--data is missing"),
+        ("train --data d --seed 1 --no-blocklist", "--run is missing"),
+        ("train --data d --run r --seed one --no-blocklist", "--seed cannot be 'one'"),
+        ("train --data d --run r --seed 1 --no-blocklist --batch 0", "--batch"),
+        ("train --data d --run r --seed 1 --no-blocklist --lambda 1.5", "--lambda"),
+        ("train --data d --run r --seed 1 --no-blocklist --threads 0", "--threads"),
+        // Training without the block-list check has to be asked for.
+        ("train --data d --run r --seed 1", "needs --blocklist <file>"),
+        ("train --data d --run r --seed 1 --blocklist b --no-blocklist", "contradict each other"),
         ("export --out a.talnet", "either --run <folder> or --checkpoint"),
         ("export --run r --checkpoint c --out a.talnet", "either --run <folder> or --checkpoint"),
         ("export --run r", "--out is missing"),
@@ -169,7 +189,8 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     // wrong sign, a wrong scale or a mixed-up point of view would show.
     assert_eq!(hand_typed_loss(&folder, "baseline --data data.bin --val 3000 --threads 2"), 0.0);
 
-    succeeds(&folder, "train --data data.bin --run run --seed 1 --val 3000 --batch 512 --passes 6 --threads 3");
+    let settings = "--seed 1 --val 3000 --batch 512 --passes 6 --threads 3 --no-blocklist";
+    succeeds(&folder, &format!("train --data data.bin --run run {settings}"));
     let table = table(&folder, "run");
     assert_eq!(table.len(), 7);
     let validation: Vec<f64> = table.iter().map(|line| line[2].parse().unwrap()).collect();
@@ -225,7 +246,7 @@ fn the_same_seed_gives_the_same_bytes_with_any_number_of_threads() {
             &folder,
             &format!(
                 "train --data data.bin --run {run} --seed {seed} --val 500 --batch 700 --block 1000 --passes 3 \
-                 --threads {threads}"
+                 --threads {threads} --no-blocklist"
             ),
         );
         succeeds(&folder, &format!("export --run {run} --out {run}.talnet"));
@@ -286,7 +307,8 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
     let folder = TempFolder::new("killed");
     make_data(&folder, 40_500);
     // Enough passes that the run cannot be over before it is killed.
-    let settings = "--data data.bin --seed 3 --val 500 --batch 500 --block 10000 --passes 30 --threads 2";
+    let settings =
+        "--data data.bin --seed 3 --val 500 --batch 500 --block 10000 --passes 30 --threads 2 --no-blocklist";
     succeeds(&folder, &format!("train --run whole {settings}"));
 
     // Start the same run again, wait until it has finished a few passes, and
@@ -432,11 +454,14 @@ fn the_run_folder_says_exactly_what_was_done() {
     }
     records[2999].result = RESULT_LOSS;
     write_records(&folder, "data.bin", &records);
-    let manifest = "source file: /Users/somebody/data/lichess.zst\nminimum depth: 20\n";
-    fs::write(folder.path("MANIFEST.txt"), manifest).unwrap();
+    // The notes of the tool that made the file, and notes about the folder.
+    let sum = checksum(&fs::read(folder.path("data.bin")).unwrap());
+    let manifest = format!("made from = /Users/somebody/data/lichess.zst\ndata_checksum_fnv1a = {sum:016x}\n");
+    fs::write(folder.path("data.bin.manifest.txt"), &manifest).unwrap();
+    fs::write(folder.path("MANIFEST.txt"), "downloaded: on a Monday\n").unwrap();
 
     let line = "train --data data.bin --run records --seed 7 --train 2000 --val 500 --batch 300 --block 1000 \
-                --passes 2 --lambda 0.75 --threads 2";
+                --passes 2 --lambda 0.75 --threads 2 --no-blocklist";
     let output = command(&folder, line).env("HOME", "/Users/somebody").output().unwrap();
     assert!(output.status.success());
     let warning = String::from_utf8(output.stderr).unwrap();
@@ -481,12 +506,17 @@ fn the_run_folder_says_exactly_what_was_done() {
         "validation_result_unknown = 499",
         &format!("training_checksum = {:016x} (FNV-1a, 64 bits)", checksum(&bytes[..64_000])),
         &format!("validation_checksum = {:016x} (FNV-1a, 64 bits)", checksum(&bytes[80_000..])),
-        "| source file: ~/data/lichess.zst",
-        "| minimum depth: 20",
+        "manifest = data.bin.manifest.txt gives the same FNV-1a checksum as the data file has",
+        "| made from = ~/data/lichess.zst",
+        &format!("| data_checksum_fnv1a = {sum:016x}"),
+        "| downloaded: on a Monday",
+        "block_list = not compared (--no-blocklist)",
     ] {
         assert!(config.lines().any(|line| line == expected), "'{expected}' is not in config.txt:\n{config}");
     }
-    assert!(config.contains("ARTIFICIAL TEST DATA") && config.contains("block_list = not checked"));
+    assert!(config.contains("ARTIFICIAL TEST DATA"));
+    // Notes about a whole folder must not pass for notes about this file.
+    assert!(config.contains("\n# Copy of MANIFEST.txt: notes about the whole folder"), "{config}");
     for (name, value) in recipe::fixed_parts() {
         assert!(config.contains(&format!("\n{name} = {value}\n")), "{name} is not in config.txt");
     }
@@ -706,7 +736,7 @@ fn a_file_that_is_too_small_is_used_up_and_the_log_says_so() {
     assert!(config.contains("\ntraining_examples_asked_for = 50000000\ntraining_examples = 1500\n"), "{config}");
 
     // But if nothing would be left to train on, that is an error.
-    let error = fails(&folder, 1, "train --data data.bin --run other --seed 1");
+    let error = fails(&folder, 1, "train --data data.bin --run other --seed 1 --no-blocklist");
     assert!(error.contains("2000 examples") && error.contains("nothing to train on"), "{error}");
     assert!(!folder.path("other").exists(), "a refused run left a folder behind");
 }
@@ -722,7 +752,7 @@ fn lambda_mixes_in_the_game_results() {
         record.result = if record.score > 0 { RESULT_LOSS } else { RESULT_WIN };
     }
     write_records(&folder, "data.bin", &records);
-    let settings = "--data data.bin --seed 1 --val 1000 --batch 200 --passes 10 --threads 2";
+    let settings = "--data data.bin --seed 1 --val 1000 --batch 200 --passes 10 --threads 2 --no-blocklist";
     succeeds(&folder, &format!("train --run by-score {settings}"));
     succeeds(&folder, &format!("train --run by-result {settings} --lambda 0"));
     let queen_up = Position::from_fen("rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1").unwrap();
@@ -774,35 +804,148 @@ fn scores_from_the_wrong_point_of_view_are_noticed_at_the_start() {
     assert!(log("bad").contains("wrong side's point of view") && !log("good").contains("wrong side's point of view"));
 }
 
+/// A block-list with one position that is not in the artificial data.
+fn harmless_blocklist(folder: &TempFolder, name: &str) {
+    let elsewhere = Position::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+    let elsewhere = Record::from_position(&elsewhere, 0, RESULT_UNKNOWN, 0, 0).unwrap();
+    BlockList::from_keys(vec![record_key(&elsewhere)]).save(&folder.path(name)).unwrap();
+}
+
 #[test]
-fn damaged_data_and_blocked_positions_stop_a_run_before_it_starts() {
+fn test_positions_are_kept_out_at_the_start_and_when_a_run_goes_on() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("block-list");
+    make_data(&folder, 2800);
+    let good = read_records(&folder, "data.bin");
+    let save = |number: usize, name: &str| {
+        BlockList::from_keys(vec![record_key(&good[number])]).save(&folder.path(name)).unwrap();
+    };
+    // One position in the middle of the training part (0 to 2299), and one
+    // in the validation part. The network never sees the second one, but it
+    // is chosen by its loss there.
+    save(1234, "training.bin");
+    save(2790, "validation.bin");
+    for (list, number) in [("training.bin", 1234), ("validation.bin", 2790)] {
+        let error = fails(&folder, 1, &format!("train --run run {}", quick_with(list)));
+        assert!(error.contains("block-list") && error.contains(&good[number].to_fen()), "{list}: {error}");
+    }
+    // An empty list, or a file that is not one, is not a check.
+    BlockList::empty().save(&folder.path("empty.bin")).unwrap();
+    assert!(fails(&folder, 1, &format!("train --run run {}", quick_with("empty.bin"))).contains("empty"));
+    assert!(fails(&folder, 1, &format!("train --run run {}", quick_with("data.bin"))).contains("data.bin"));
+    assert!(!folder.path("run").exists(), "a refused run left a folder behind");
+
+    // A list of other positions is fine, and both records say which list it
+    // was.
+    harmless_blocklist(&folder, "fine.bin");
+    let bytes = fs::read(folder.path("fine.bin")).unwrap();
+    let sum = checksum(&bytes[..bytes.len() - 8]);
+    let expected = format!("fine.bin (1 positions, checksum {sum:016x}): none of them is in the data");
+    succeeds(&folder, &format!("train --run run {} --stop-after 1", quick_with("fine.bin")));
+    let read = |name: &str| fs::read_to_string(folder.path("run").join(name)).unwrap();
+    assert!(read("config.txt").contains(&format!("\nblock_list = {expected}\n")), "{}", read("config.txt"));
+    assert_eq!(read("log.txt").matches(&format!("\n# Block-list: {expected}\n")).count(), 1, "{}", read("log.txt"));
+
+    // The list may be given again when the run goes on. It is looked at again
+    // and that is on record too.
+    let resume = "train --run run --data data.bin --threads 1 --resume";
+    for (list, number) in [("training.bin", 1234), ("validation.bin", 2790)] {
+        let error = fails(&folder, 1, &format!("{resume} --blocklist {list}"));
+        assert!(error.contains("block-list") && error.contains(&good[number].to_fen()), "{list}: {error}");
+    }
+    succeeds(&folder, &format!("{resume} --blocklist fine.bin --stop-after 2"));
+    assert_eq!(read("log.txt").matches(&format!("\n# Block-list: {expected}\n")).count(), 2, "{}", read("log.txt"));
+    succeeds(&folder, resume);
+}
+
+#[test]
+fn data_has_to_fit_its_manifest() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("manifests");
+    make_data(&folder, 3000);
+    let good = fs::read(folder.path("data.bin")).unwrap();
+    let train = |run: &str| format!("train --run {run} {QUICK} --train 2000");
+
+    // `make-test-data` writes a manifest in the style of `tal-gen`. One other
+    // bit anywhere in the file is noticed: in the training part (0 to 1999),
+    // in the part that is not used, and in the validation part.
+    for number in [0, 1999, 2222, 2999] {
+        let mut changed = good.clone();
+        changed[number * RECORD_BYTES + 24] ^= 1; // the lowest bit of its score
+        fs::write(folder.path("data.bin"), &changed).unwrap();
+        let error = fails(&folder, 1, &train("run"));
+        assert!(error.contains("not the file that data.bin.manifest.txt describes"), "example {number}: {error}");
+    }
+    fs::write(folder.path("data.bin"), &good).unwrap();
+    succeeds(&folder, &train("by-gen"));
+
+    // The style of `tal-data`, which uses another checksum.
+    let mut sum = Sha256::new();
+    sum.add(&good);
+    let manifest = format!("[shuffle]\nstatus: VALID\nbytes: 96000\nsha256: {}\n", sum.finish());
+    let path = folder.path("data.bin.manifest.txt");
+    fs::write(&path, &manifest).unwrap();
+    succeeds(&folder, &train("by-data"));
+    let config = fs::read_to_string(folder.path("by-data/config.txt")).unwrap();
+    assert!(config.contains("\nmanifest = data.bin.manifest.txt gives the same SHA-256 checksum as "), "{config}");
+    // Data that its own maker has not finished is refused.
+    fs::write(&path, manifest.replace("VALID", "INCOMPLETE")).unwrap();
+    assert!(fails(&folder, 1, &train("run")).contains("status is INCOMPLETE"));
+    assert!(!folder.path("run").exists(), "a refused run left a folder behind");
+}
+
+#[test]
+fn real_data_without_proof_of_its_origin_gets_warnings() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("origin");
+    make_data(&folder, 2800);
+    harmless_blocklist(&folder, "list.bin");
+    let no_origin = "no manifest proves where this data came from";
+    let no_list = "was not compared with the block-list";
+    let warnings = |run: &str, settings: &str| -> (bool, bool) {
+        let outcome = self::run(&folder, &format!("train --run {run} {settings}"));
+        assert_eq!(outcome.code, Some(0), "{}", outcome.err);
+        let log = fs::read_to_string(folder.path(run).join("log.txt")).unwrap();
+        for text in [no_origin, no_list] {
+            assert_eq!(outcome.err.contains(text), log.contains(text), "screen and log differ about '{text}'");
+        }
+        (log.contains(no_origin), log.contains(no_list))
+    };
+    // Artificial data needs neither.
+    assert_eq!(warnings("artificial", QUICK), (false, false));
+
+    // The same positions, marked as coming from real games.
+    let mut records = read_records(&folder, "data.bin");
+    for record in &mut records {
+        record.source = 1;
+    }
+    write_records(&folder, "data.bin", &records);
+    assert_eq!(warnings("nothing", QUICK), (true, true));
+    assert_eq!(warnings("list", &quick_with("list.bin")), (true, false));
+    // Notes about the folder, or a manifest without a checksum, prove nothing.
+    fs::write(folder.path("MANIFEST.txt"), "sha256: 0123\n").unwrap();
+    assert_eq!(warnings("folder", &quick_with("list.bin")), (true, false));
+    let manifest = folder.path("data.bin.manifest.txt");
+    fs::write(&manifest, "made by hand\n").unwrap();
+    assert_eq!(warnings("by-hand", &quick_with("list.bin")), (true, false));
+    let sum = checksum(&fs::read(folder.path("data.bin")).unwrap());
+    fs::write(&manifest, format!("data_checksum_fnv1a = {sum:016x}\n")).unwrap();
+    assert_eq!(warnings("everything", &quick_with("list.bin")), (false, false));
+    assert_eq!(warnings("no-list", QUICK), (false, true));
+}
+
+#[test]
+fn damaged_data_stops_a_run_before_it_starts() {
     let _turn = one_at_a_time();
     let folder = TempFolder::new("bad-data");
     make_data(&folder, 2800);
     let good = read_records(&folder, "data.bin");
 
-    // One position on the block-list, in the middle of the training part.
-    BlockList::from_keys(vec![record_key(&good[1234])]).save(&folder.path("block.bin")).unwrap();
-    let error = fails(&folder, 1, &format!("train --run run {QUICK} --blocklist block.bin"));
-    assert!(error.contains("block-list") && error.contains(&good[1234].to_fen()), "{error}");
-    // A list of other positions is fine, and the record says it was used.
-    let elsewhere = Position::from_fen("4k3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
-    let elsewhere = Record::from_position(&elsewhere, 0, RESULT_UNKNOWN, 0, 0).unwrap();
-    BlockList::from_keys(vec![record_key(&elsewhere)]).save(&folder.path("fine.bin")).unwrap();
-    succeeds(&folder, &format!("train --run fine {QUICK} --blocklist fine.bin"));
-    let config = fs::read_to_string(folder.path("fine/config.txt")).unwrap();
-    let checked = "block_list = checked against fine.bin: none of its 1 positions is in the data";
-    assert!(config.contains(checked), "{config}");
-    // An empty list, or a file that is not one, is not a check.
-    BlockList::empty().save(&folder.path("empty.bin")).unwrap();
-    assert!(fails(&folder, 1, &format!("train --run run {QUICK} --blocklist empty.bin")).contains("empty"));
-    assert!(fails(&folder, 1, &format!("train --run run {QUICK} --blocklist data.bin")).contains("data.bin"));
-
     // A damaged example in the training part and one in the validation part.
     for number in [777, 2790] {
         let mut bytes: Vec<u8> = good.iter().flat_map(|r| r.to_bytes()).collect();
         bytes[number * RECORD_BYTES + 27] = 0x80; // unknown flags
-        fs::write(folder.path("data.bin"), bytes).unwrap();
+        write_data(&folder, "data.bin", &bytes);
         let error = fails(&folder, 1, &format!("train --run run {QUICK}"));
         assert!(error.contains(&format!("example number {number} ")), "{error}");
     }
@@ -816,7 +959,7 @@ fn damaged_data_and_blocked_positions_stop_a_run_before_it_starts() {
     let error = fails(&folder, 1, &format!("train --run run {QUICK}"));
     assert!(error.contains("example number 2795 ") && error.contains("not a legal position"), "{error}");
     // A file cut off in the middle of an example.
-    fs::write(folder.path("data.bin"), &good[0].to_bytes()[..31]).unwrap();
+    write_data(&folder, "data.bin", &good[0].to_bytes()[..31]);
     assert!(fails(&folder, 1, &format!("train --run run {QUICK}")).contains("31 bytes"));
 
     assert!(!folder.path("run").exists(), "a refused run left a folder behind");

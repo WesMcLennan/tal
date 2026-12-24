@@ -17,14 +17,16 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use tal_core::nnue::checksum;
 use tal_data::blocklist::BlockList;
 use tal_data::rng::Rng;
 
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
-use crate::config::{check_config, config_text, read_manifest, Start};
+use crate::config::{check_config, config_text, Start};
 use crate::data::{Batches, DataFile, PartSummary, Split};
 use crate::log::{check_log, grouped, table_line, Log, Training, TABLE_HEADER};
+use crate::manifest::Manifests;
 use crate::optimizer::{learning_rate, AdamW};
 use crate::recipe::{self, Program};
 use crate::settings::{Given, Settings};
@@ -41,7 +43,8 @@ pub struct Options {
     pub threads: usize,
     /// Stop after this pass, to go on another time.
     pub stop_after: Option<u32>,
-    /// A block-list to check the data against.
+    /// The block-list to compare the data with. For a new run, `None` means
+    /// that somebody asked for no comparison.
     pub blocklist: Option<PathBuf>,
 }
 
@@ -56,8 +59,11 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     let program = Program::running()?;
     let mut data = DataFile::open(&options.data)?;
     let split = Split::new(data.examples(), settings.train, settings.validation)?;
-    let manifest = read_manifest(&options.data, std::env::var("HOME").ok().as_deref())?;
-    let (train, validation, blocklist) = check_data(&mut data, &split, options)?;
+    let manifests = Manifests::find(&options.data, std::env::var("HOME").ok().as_deref())?;
+    println!("Checking the data file ({} examples) ...", grouped(data.examples()));
+    let (origin_is_known, origin) = manifests.compare(&mut data)?;
+    let blocklist = read_blocklist(options)?;
+    let (train, validation) = check_data(&mut data, &split, blocklist.as_ref())?;
 
     let mut rng = Rng::new(settings.seed);
     let mut state = Checkpoint {
@@ -84,8 +90,9 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
         program: &program,
         threads: options.threads,
         data_name: data.name(),
-        blocklist: &blocklist,
-        manifest: manifest.as_deref(),
+        origin: &origin,
+        blocklist: &blocklist.as_ref().map_or("not compared (--no-blocklist)".to_string(), Blocked::line),
+        manifests: &manifests,
     };
     let config = config_text(&state, &start);
     let config_path = options.run.join("config.txt");
@@ -107,8 +114,21 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     if let Some(warning) = program.warning() {
         log.warning(&warning)?;
     }
+    if state.artificial_examples() > 0 {
+        log.warning(ARTIFICIAL_WARNING)?;
+    }
     for note in notes_about_the_data(&state, &split) {
         log.line(&format!("# {note}"))?;
+    }
+    log.line(&format!("# Manifest: {origin}"))?;
+    log.line(&format!("# Block-list: {}", start.blocklist))?;
+    if state.real_examples() > 0 {
+        if !origin_is_known {
+            log.warning(ORIGIN_WARNING)?;
+        }
+        if blocklist.is_none() {
+            log.warning(BLOCKLIST_WARNING)?;
+        }
     }
     log.line(&format!("# Threads: {}", options.threads))?;
     log.line("# For comparison, the validation loss of two simple ways of scoring:")?;
@@ -167,7 +187,9 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
         ));
     }
     let split = Split::new(data.examples(), state.settings.train, state.settings.validation)?;
-    let (train, validation, _) = check_data(&mut data, &split, options)?;
+    println!("Checking the data file ({} examples) ...", grouped(data.examples()));
+    let blocklist = read_blocklist(options)?;
+    let (train, validation) = check_data(&mut data, &split, blocklist.as_ref())?;
     if (train, validation) != (state.train, state.validation) {
         return Err("the contents of the data file have changed since this run was started. A run has to go \
                     on with the data it was started with"
@@ -186,6 +208,12 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
     }
     if !program.parts().iter().all(|(name, value)| config.contains(&format!("\n{name} = {value}\n"))) {
         log.warning(OTHER_PROGRAM_WARNING)?;
+    }
+    if state.artificial_examples() > 0 {
+        log.warning(ARTIFICIAL_WARNING)?;
+    }
+    if let Some(blocklist) = &blocklist {
+        log.line(&format!("# Block-list: {}", blocklist.line()))?;
     }
     run_passes(options, &mut data, &split, state, &mut log)
 }
@@ -296,44 +324,58 @@ fn validation_loss(data: &mut DataFile, split: &Split, state: &Checkpoint, threa
     })
 }
 
+/// Logged when nobody can tell later what a network was trained on.
+const ORIGIN_WARNING: &str = "WARNING: no manifest proves where this data came from, so the records of this run \
+     cannot say what the network was trained on. A data file belongs together with the .manifest.txt that was \
+     written when it was made.";
+
+/// Logged when real data is used without the comparison.
+const BLOCKLIST_WARNING: &str = "WARNING: the data was not compared with the block-list, so positions from the test \
+     openings may be in it. Test matches would then make the network look better than it is.";
+
+/// The block-list, and what to call it in the records.
+struct Blocked {
+    name: String,
+    list: BlockList,
+}
+
+impl Blocked {
+    /// What the records say once the data has passed. The checksum is the one
+    /// that `tal-gen` writes into its manifests too.
+    fn line(&self) -> String {
+        let bytes = self.list.to_bytes();
+        let sum = checksum(&bytes[..bytes.len() - 8]);
+        format!("{} ({} positions, checksum {sum:016x}): none of them is in the data", self.name, self.list.len())
+    }
+}
+
+/// Reads the block-list, if one was given.
+fn read_blocklist(options: &Options) -> Result<Option<Blocked>, String> {
+    let Some(path) = &options.blocklist else { return Ok(None) };
+    let list = BlockList::load(path)?;
+    if list.is_empty() {
+        return Err(format!("the block-list {} is empty, so comparing with it proves nothing", path.display()));
+    }
+    Ok(Some(Blocked { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), list }))
+}
+
 /// Reads both parts of the data from end to end, so that anything damaged is
-/// found now and not hours later. Also returns a note on the block-list.
+/// found now and not hours later. Refuses positions that are on the
+/// block-list, in either part: a network is chosen by its validation loss, so
+/// test positions must not play a part there either.
 fn check_data(
     data: &mut DataFile,
     split: &Split,
-    options: &Options,
-) -> Result<(PartSummary, PartSummary, String), String> {
-    let (blocked, note) = match &options.blocklist {
-        None => (None, "not checked by tal-train (no --blocklist was given)".to_string()),
-        Some(path) => {
-            let list = BlockList::load(path)?;
-            if list.is_empty() {
-                return Err(format!(
-                    "the block-list {} is empty, so checking against it proves nothing",
-                    path.display()
-                ));
-            }
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let note = format!("checked against {name}: none of its {} positions is in the data", list.len());
-            (Some(list), note)
-        }
-    };
-    println!("Checking the data file ({} examples) ...", grouped(data.examples()));
-    let train = data.check_part(split.train.clone(), blocked.as_ref())?;
-    let validation = data.check_part(split.validation.clone(), blocked.as_ref())?;
-    if train.sources[0] + validation.sources[0] > 0 {
-        eprintln!("{ARTIFICIAL_WARNING}");
-    }
-    Ok((train, validation, note))
+    blocklist: Option<&Blocked>,
+) -> Result<(PartSummary, PartSummary), String> {
+    let list = blocklist.map(|blocked| &blocked.list);
+    Ok((data.check_part(split.train.clone(), list)?, data.check_part(split.validation.clone(), list)?))
 }
 
 /// What a reader of the log should know about the data.
 fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
     let settings = &state.settings;
     let mut notes = Vec::new();
-    if state.artificial_examples() > 0 {
-        notes.push(ARTIFICIAL_WARNING.to_string());
-    }
     let used = state.train.examples;
     let mut training = format!("Training on {} examples from the start of the data file.", grouped(used));
     if used < settings.train {
