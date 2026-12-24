@@ -124,6 +124,38 @@ fn the_networks_are_recorded_copied_and_handed_to_the_referee() {
 }
 
 #[test]
+fn the_sizes_of_the_programs_and_networks_go_on_record() {
+    // Tal is meant to be strong for its size, so a result is only half the story
+    // without the sizes of the files that played.
+    let project = Project::new();
+    // Homebrew's stockfish is a link to the real file. The link itself is tiny.
+    std::os::unix::fs::symlink("old", project.root.join("builds/linked")).unwrap();
+    let bytes = |name: &str| fs::metadata(project.root.join(name)).unwrap().len();
+    assert_eq!(bytes("builds/linked"), OLD_ENGINE.len() as u64);
+
+    let network = "option.EvalFile=nets/constant.talnet";
+    for (id, program, options) in [("one", "builds/tal", [network, ""]), ("two", "builds/linked", ["", network])] {
+        project.settle(id, program, options[0], options[1]);
+        let run = project.play(id, "");
+        assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+
+        // Each size stands under its own engine, and there is none for a network
+        // that an engine does not have.
+        let versions = project.read(&format!("results/{id}/versions.txt"));
+        let (first, second) = versions.split_once("\nengine 2: ").expect("two engines");
+        for (number, part, program) in [(1, first, program), (2, second, "builds/tal")] {
+            let mut expected = vec![format!("  size:       {} bytes", bytes(program))];
+            if !options[number - 1].is_empty() {
+                let copy = format!("results/{id}/network-{number}.talnet");
+                expected.push(format!("  net {number} size: {} bytes", bytes(&copy)));
+            }
+            let sizes: Vec<&str> = part.lines().filter(|line| line.contains("size:")).collect();
+            assert_eq!(sizes, expected, "{versions}");
+        }
+    }
+}
+
+#[test]
 fn a_result_counts_only_for_the_settings_it_was_played_with() {
     let project = Project::new();
     project.settle("nets", "builds/tal", "option.Hash=8", "");

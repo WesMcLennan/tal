@@ -10,7 +10,8 @@
 #
 #   games.pgn             every game
 #   log.txt               what fastchess printed
-#   versions.txt          exact versions of everything involved
+#   versions.txt          exact versions of everything involved, and the sizes
+#                         of the programs and networks in bytes
 #   match.conf            copy of the settings used
 #   network-1.talnet      copy of the neural network of engine 1, if it has one,
 #   network-2.talnet      and of engine 2. The match is played with these copies.
@@ -105,6 +106,11 @@ done
 [ -f "$BOOK" ] || refuse "opening file not found: $BOOK (run scripts/setup-tools.sh)"
 
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# How many bytes a file has. A program can be a link to the real file, as
+# Homebrew's stockfish is. Then the real file is what counts. (`wc` puts spaces
+# in front of the number.)
+bytes_of() { wc -c <"$1" | tr -d ' '; }
 
 # --- Engine options
 #
@@ -365,14 +371,18 @@ else
         echo "  program:    ${E1#"$PWD"/}"
         echo "  reports as: $(engine_id "$E1")"
         echo "  sha256:     $(sha256 "$E1")"
+        echo "  size:       $(bytes_of "$E1") bytes"
         network_line 1 "$NETWORK1" "$(own_copy 1)"
+        [ -z "$NETWORK1" ] || echo "  net 1 size: $(bytes_of "$(own_copy 1)") bytes"
         [ -z "$WARNING1" ] || echo "  warning:    $WARNING1"
         [ -f "$E1.commit" ] && echo "  built from: git commit $(cat "$E1.commit")"
         echo "engine 2:     $ENGINE2_NAME"
         echo "  program:    ${E2#"$PWD"/}"
         echo "  reports as: $(engine_id "$E2")"
         echo "  sha256:     $(sha256 "$E2")"
+        echo "  size:       $(bytes_of "$E2") bytes"
         network_line 2 "$NETWORK2" "$(own_copy 2)"
+        [ -z "$NETWORK2" ] || echo "  net 2 size: $(bytes_of "$(own_copy 2)") bytes"
         [ -z "$WARNING2" ] || echo "  warning:    $WARNING2"
         [ -f "$E2.commit" ] && echo "  built from: git commit $(cat "$E2.commit")"
         echo "referee:      $("$FASTCHESS" --version | head -1)"

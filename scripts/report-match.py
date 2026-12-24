@@ -16,7 +16,7 @@ Numbers in RESULTS.md come from a script, never from a tally by eye. This is
 that script. Where it takes them from:
 
 * match.conf     the settings the match was played with
-* versions.txt   the programs, the networks and the git commits
+* versions.txt   the programs, the networks, their sizes and the git commits
 * summary.json   the score, the Elo difference, the verdict of a sequential
                  test, and the problems (made by scripts/summarize-match.py)
 * games.pgn      the times and the speeds. The results in it are counted too,
@@ -55,15 +55,17 @@ WIDTH = 78        # characters in a line of RESULTS.md
 
 # What the referee saves with a move is the last count of positions that the
 # engine had printed. When engines print one, as of 24 December 2026:
-# * Tal: only after each search depth it finishes (search.rs, main.rs; the same
-#   in v0.1.0). When its time is up in the middle of a depth, that part is lost.
+# * Tal: after each search depth it finishes, and once more when it stops in the
+#   middle of one (crates/tal/src/last_info.rs). The builds v0.1.0, v0.2-dev and
+#   p2r1 are older than that file. What they did in the middle of a depth is lost.
 # * Stockfish 19: once more when it stops. In 5,889 moves of the ladder matches
 #   its own clock at that moment was within 5 ms of the referee's in 98%.
 # If that changes, change it here.
 HOW_IT_COUNTS = {
-    "Tal": "Tal searches one move deep, then two, then three and so on, and prints its count only after a finished "
-           "step. What it searched in the step that its clock cut short is missing, so its true speed is higher than "
-           "shown.",
+    "Tal": "Tal searches one move deep, then two, then three and so on. The builds v0.1.0, v0.2-dev and p2r1 print "
+           "their count only after a finished step. What they searched in the step that their clock cut short is "
+           "missing, so their true speed is higher than shown. Later builds print the full count when they stop. That "
+           "alone makes them look faster than those three.",
     "Stockfish": "Stockfish prints a last count when it stops, so hardly anything is missing there.",
 }
 # The speed also depends on the positions. In the ladder matches at 1320 and 1600
@@ -339,9 +341,9 @@ def engine_facts(number, conf, versions):
     network = None
     if noted.get(f"network {number}"):
         path, _, sha256 = noted[f"network {number}"].partition(" sha256 ")
-        network = {"file": path, "sha256": sha256 or None}
+        network = {"file": path, "sha256": sha256 or None, "bytes": bytes_in(noted.get(f"net {number} size"))}
     elif "EvalFile" in options_in(options):
-        network = {"file": options_in(options)["EvalFile"], "sha256": None}
+        network = {"file": options_in(options)["EvalFile"], "sha256": None, "bytes": None}
     commit = noted.get("built from")
     calls_itself = noted.get("reports as")
     return {
@@ -349,11 +351,18 @@ def engine_facts(number, conf, versions):
         "program": noted.get("program") or conf.get(f"ENGINE{number}_CMD"),
         "calls_itself": re.sub(r"^id name ", "", calls_itself) if calls_itself else None,
         "sha256": noted.get("sha256"),
+        "bytes": bytes_in(noted.get("size")),
         "commit": commit.replace("git commit ", "") if commit else None,
         "options": options,
         "network": network,
         "warning": noted.get("warning"),
     }
+
+
+def bytes_in(text):
+    """The number in "569840 bytes", or None."""
+    match = re.match(r"^(\d+) bytes$", text or "")
+    return int(match[1]) if match else None
 
 
 def options_in(text):
@@ -667,6 +676,11 @@ def settings_part(facts):
             return "none set"
         return f"`{engine['network']['file']}`, sha256 {known(engine['network']['sha256'], '`{}`')}"
 
+    def size(*files):
+        """The bytes of all these files together."""
+        sizes = [file["bytes"] for file in files]
+        return known(None if None in sizes else sum(sizes), "{:,} bytes")
+
     rows = [
         row("Name in this match", lambda e: code(e["name"])),
         row("Program", lambda e: known(e["program"], "`{}`")),
@@ -677,6 +691,14 @@ def settings_part(facts):
     ]
     if any(engine["network"] for engine in engines):
         rows.append(row("Neural network", network))
+    # The first matches have no sizes on record.
+    if any(engine["bytes"] for engine in engines):
+        rows.append(row("Size of the program", size))
+        if any(engine["network"] for engine in engines):
+            # Stockfish has networks too, but they are inside its program file.
+            rows.append(row("Size of the network file",
+                            lambda e: size(e["network"]) if e["network"] else "no network file"))
+            rows.append(row("Size of both together", lambda e: size(e, e["network"]) if e["network"] else size(e)))
     if any(engine["warning"] for engine in engines):
         rows.append(row("Warning when it was loaded", lambda e: e["warning"] or "none"))
 
@@ -763,7 +785,9 @@ def result_part(facts):
         head, players = ["Match", "First engine", "Second engine"], [f"`{first['name']}`", f"`{second['name']}`"]
     row = [f"`{facts['match']}`", *players, time_control, known(result["games"], "{:,}"),
            " / ".join(known(result[key]) for key in ("wins", "draws", "losses")), percent(result["score"]),
-           known(result["elo_text"])]
+           # By the plan (matches/README.md) the Elo figure of a sequential test is
+           # not quoted as the size of a gain. `sequential_part` says why.
+           "not quoted" if settings["sprt"] else known(result["elo_text"])]
     parts = ["**Result**", paragraph(text),
              table(head + ["Time", "Games", "W / D / L", "Score", "Elo difference"], [row])]
     if settings["sprt"]:
@@ -774,8 +798,11 @@ def result_part(facts):
 def sequential_part(setting, sprt, problems):
     """What a sequential test said, and what that does and does not mean."""
     chosen = options_in(setting)
+    not_quoted = ("Do not quote the Elo difference above as the size of the gain. A test that stops as soon as it is "
+                  "convinced tends to stop on a lucky run.")
     if not sprt:
-        return bullet("**Sequential test (SPRT): NO DECISION.** The referee printed no evidence score.")
+        lines = ["**Sequential test (SPRT): NO DECISION.** The referee printed no evidence score.", not_quoted]
+        return "\n".join(map(bullet, lines))
     # The referee has three scales. Only "logistic" is the Elo used everywhere else.
     model = chosen.get("model", "normalized")
     unit = "Elo" if model == "logistic" else f"Elo on the \"{model}\" scale"
@@ -796,8 +823,7 @@ def sequential_part(setting, sprt, problems):
         f"**Sequential test (SPRT): {sprt['verdict']}.** The evidence score (log-likelihood ratio, LLR) is "
         f"{sprt['llr']:.2f}. {sprt['upper']:.2f} or more is a pass, {sprt['lower']:.2f} or less a fail.",
         f"In plain words: {meaning}",
-        "Do not quote the Elo difference above as the size of the gain. A test that stops as soon as it is convinced "
-        "tends to stop on a lucky run.",
+        not_quoted,
     ]
     if problems and sprt["verdict"] == "PASS":
         lines.append("There are problem games, listed below. The rules in `matches/README.md` say when a PASS does not "
@@ -957,12 +983,15 @@ engine 1:     Tal-x
   program:    builds/tal-x
   reports as: id name Tal 0.0.1
   sha256:     aaaaaaaaaaaaaaaa
+  size:       1000000 bytes
   network 1:  nets/x.talnet sha256 bbbbbbbbbbbbbbbb
+  net 1 size: 234567 bytes
   built from: git commit fedcba9876543210
 engine 2:     Fish-1500
   program:    /somewhere/stockfish
   reports as: id name Stockfish 19
   sha256:     cccccccccccccccc
+  size:       99771448 bytes
 referee:      fastchess 1.8.3
 """
 
@@ -1050,13 +1079,21 @@ def self_test():
     check("warnings", good["warnings"], [])
     for part in ("**Tal scored 83.3% against Stockfish 19 set to 1500 at time control 10+0.1**: 2 wins, 1 draw and "
                  "0 losses in 3 games.", "+280 (95% interval +12 to beyond measuring)", "sha256 `bbbbbbbbbbbbbbbb`",
-                 "| `made-up` | Stockfish 19, `UCI_Elo` 1500 | 10+0.1 | 3 | 2 / 1 / 0 | 83.3% |",
+                 "| Size of the program | 1,000,000 bytes | 99,771,448 bytes |",
+                 "| Size of the network file | 234,567 bytes | no network file |",
+                 "| Size of both together | 1,234,567 bytes | 99,771,448 bytes |",
+                 "| `made-up` | Stockfish 19, `UCI_Elo` 1500 | 10+0.1 | 3 | 2 / 1 / 0 | 83.3% | +280 (95% ",
                  "of which 11 minutes without a game (2 Jan 23:58 to 3 Jan 00:10)", "**6.00 (+50.0%)**",
                  "| 2 | 3 Jan 00:10 to 3 Jan 00:10 |", "`Fish-1500`: 1 loss on time.",
                  "agrees with the referee's own count",
                  "Kind of gain: code change / training / measurement only"):
         check(f"the section says {part!r}", part in text, True)
     check("the JSON can be read back", json.loads(as_json([good]))[0]["result"]["wins"], 2)
+    without = "\n".join(line for line in TEST_VERSIONS.splitlines() if "size:" not in line)
+    check("a record without sizes", "Size" in report(facts(TEST_SUMMARY, versions=without)), False)
+    text = report(facts(TEST_SUMMARY, versions=TEST_VERSIONS.replace("  net 1 size: 234567 bytes\n", "")))
+    check("one size is missing", ["| Size of the network file | not recorded | no network file |" in text,
+                                  "| Size of both together | not recorded | 99,771,448 bytes |" in text], [True, True])
 
     bad = facts({**TEST_SUMMARY, "wins": 3, "problems": []})
     check("two disagreements", [warning.split(".")[0] for warning in bad["warnings"]],
@@ -1066,6 +1103,12 @@ def self_test():
     check("spoiled", report(facts(None, spoiled="A network\nis gone.")).splitlines()[0], "### `made-up`: SPOILED")
     sprt = {"verdict": "PASS", "llr": 2.96, "lower": -2.94, "upper": 2.94, "elo0": 0.0, "elo1": 10.0}
     conf = TEST_CONF + 'SPRT="elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic"\n'
+    for verdict in (sprt, None):
+        text = " ".join(report(facts({**TEST_SUMMARY, "sprt": verdict}, conf=conf)).split())
+        check("no Elo figure in the table", "| 3 | 2 / 1 / 0 | 83.3% | not quoted |" in text, True)
+        check("the reason for that", "Do not quote the Elo difference above as the size of the gain. A test that "
+              "stops as soon as it is convinced tends to stop on a lucky run." in text, True)
+    check("a sequential test without evidence", "**Sequential test (SPRT): NO DECISION.**" in text, True)
     text = " ".join(report(facts({**TEST_SUMMARY, "sprt": sprt}, conf=conf)).split())
     check("a sequential test", "**Sequential test (SPRT): PASS.** The evidence score (log-likelihood ratio, LLR) is "
           "2.96. 2.94 or more is a pass, -2.94 or less a fail." in text, True)
