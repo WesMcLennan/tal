@@ -518,7 +518,8 @@ is. So the list is public in the end, and nothing private may be in it.
   to move. `source` is 2.
 - **With `--label-engine <program>`** (for example `stockfish`): each saved
   position is also sent to that program as a full FEN, including castling
-  rights, and searched to `--label-depth`. Its score replaces Tal's and
+  rights but with the 50-move counter set to 0, and searched to
+  `--label-depth`. Its score replaces Tal's and
   `source` becomes 3. Positions it scores as mate or beyond 2,000 centipawns,
   or in which its best move is a capture or a promotion (5.3 rule 5), are
   dropped and counted. The program is run as a separate process and spoken to
@@ -534,6 +535,14 @@ is. So the list is public in the end, and nothing private may be in it.
   a count of 20 or more, and their scores were 9% to 31% smaller (medians).
   Left as it is for round 1 (changed 24 December 2026: measured during the
   review).
+- **The limit is gone** (changed 24 December 2026, evening): the label engine
+  is now told that the counter is 0. The study in
+  `docs/research/network-exam.md`, section 7, found that the scores of positions
+  with a count of 80 or more were only about half as large as they should be,
+  and that 12% to 13% of the positions in the network's own games have a count
+  of 20 or more. The line `label_half_move_counter` in the manifest of a batch
+  says that it was made with the new rule. Batches without that line have the
+  old one. Networks 1 and 2 were trained on the old kind only.
 - **Evaluation:** hand-typed by default, or `--net <file.talnet>`, which uses
   the engine's own `NetEval`. The manifest next to every data file names all
   settings, the git commit and the checksum of the program that made it

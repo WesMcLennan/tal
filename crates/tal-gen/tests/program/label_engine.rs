@@ -169,13 +169,19 @@ fn nothing_is_said_beyond_what_is_needed() {
     for game in &games {
         expected.push_str("ucinewgame\nisready\n");
         for fen in &game.fens {
-            expected.push_str(&format!("position fen {fen}\ngo depth 6\n"));
+            // The board, the side to move, castling rights, en passant and the
+            // move number are the real ones. The 50-move counter is always 0.
+            let [board, side, castling, en_passant, _counter, number] =
+                fen.split(' ').collect::<Vec<_>>()[..] else { panic!("not a full FEN: {fen}") };
+            let sent = format!("{board} {side} {castling} {en_passant} 0 {number}");
+            expected.push_str(&format!("position fen {sent}\ngo depth 6\n"));
         }
     }
     assert_eq!(log, expected);
 
-    // A record does not know about castling rights, en passant or the 50-move
-    // counter, so the positions above can only have come from the real game.
+    // A record does not know about castling rights or en passant, so the
+    // positions above can only have come from the real game. And some of those
+    // had a counter other than 0, so leaving it out made a difference.
     let mut parts: Vec<Vec<&str>> = Vec::new();
     for fen in games.iter().flat_map(|game| &game.fens) {
         parts.push(fen.split(' ').collect());

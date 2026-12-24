@@ -33,6 +33,17 @@
 //! if the engine sees a forced checkmate, if its score is beyond the limit, or
 //! if its best move takes a piece or promotes a pawn.
 //!
+//! # The 50-move counter is always sent as 0
+//!
+//! A game is drawn after 50 moves by each side without a capture or a pawn
+//! move, and a position carries a counter for that. Stockfish lowers its scores
+//! as the counter rises, because a draw comes nearer. Tal's network cannot see
+//! the counter. To it, the same board would have a different right answer every
+//! time. So the training scores are asked for with the counter at 0. (Tal's
+//! search knows the 50-move rule by itself.) Batches made before the evening of
+//! 24 December 2026 were scored with the real counter; the line
+//! `label_half_move_counter` in a batch's manifest says which rule was used.
+//!
 //! # The same scores every time
 //!
 //! An engine remembers what it has searched, so its score for a position
@@ -139,7 +150,7 @@ impl LabelEngine {
         self.forget()?;
         let mut kept = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let (score, best_move) = self.ask_about(&candidate.pos)?;
+            let (score, best_move) = self.ask_about(&candidate.pos, &fen_with_counter_at_0(&candidate.pos))?;
             match usable_score(score, best_move) {
                 Ok(score) => kept.push(Candidate { pos: candidate.pos, score, depth: self.depth }),
                 Err(reason) => dropped.push(reason),
@@ -152,9 +163,12 @@ impl LabelEngine {
     /// to move. It has to forget everything first, so the score does not depend
     /// on what it was asked before. There must be a legal move: an engine cannot
     /// say anything useful about a game that is over.
+    ///
+    /// Here the engine is a judge of moves and not a teacher, so it is told the
+    /// position exactly as it is, with the real 50-move counter.
     pub fn score_alone(&mut self, pos: &Position) -> Result<Score, String> {
         self.forget()?;
-        Ok(self.ask_about(pos)?.0)
+        Ok(self.ask_about(pos, &pos.to_fen())?.0)
     }
 
     /// Makes the engine forget everything it has been asked so far.
@@ -212,13 +226,14 @@ impl LabelEngine {
     /// The engine's score for one position and its best move there. The score
     /// is from the point of view of the side to move. That is how UCI scores
     /// are always given, and also how training records store them, so nothing
-    /// is turned round.
-    fn ask_about(&mut self, pos: &Position) -> Result<(Score, Move), String> {
-        self.ask(pos).map_err(|problem| format!("{problem} (asked about {})", pos.to_fen()))
+    /// is turned round. `fen` is the text that is sent: `pos`, with the 50-move
+    /// counter that the engine shall believe in.
+    fn ask_about(&mut self, pos: &Position, fen: &str) -> Result<(Score, Move), String> {
+        self.ask(pos, fen).map_err(|problem| format!("{problem} (asked about {fen})"))
     }
 
-    fn ask(&mut self, pos: &Position) -> Result<(Score, Move), String> {
-        self.say(&format!("position fen {}", pos.to_fen()))?;
+    fn ask(&mut self, pos: &Position, fen: &str) -> Result<(Score, Move), String> {
+        self.say(&format!("position fen {fen}"))?;
         self.say(&format!("go depth {}", self.depth))?;
         let mut last_score = None;
         let best_move = loop {
@@ -333,6 +348,15 @@ impl Drop for LabelEngine {
     }
 }
 
+/// The position as text (FEN), with its 50-move counter set to 0. In a FEN the
+/// counter is the fifth of six parts. Everything else stays as it is.
+fn fen_with_counter_at_0(pos: &Position) -> String {
+    let fen = pos.to_fen();
+    let mut parts: Vec<&str> = fen.split(' ').collect();
+    parts[4] = "0";
+    parts.join(" ")
+}
+
 /// The label engine's score in centipawns, if the position may be saved with
 /// it. Otherwise the reason why not. The rules are checked in the order of
 /// `DropReason::ALL`, and only the first one broken is counted.
@@ -424,8 +448,19 @@ mod tests {
     use super::*;
 
     // The conversation with a running engine is tested in
-    // tests/program/label_engine.rs. Here: reading a single line, and
-    // deciding what to do with the answer.
+    // tests/program/label_engine.rs. Here: reading a single line, deciding
+    // what to do with the answer, and the text of the question.
+
+    #[test]
+    fn only_the_counter_is_set_to_0() {
+        for (fen, sent) in [
+            ("r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 9", "r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 9"),
+            ("8/5k2/8/8/8/2R5/5K2/8 b - - 87 131", "8/5k2/8/8/8/2R5/5K2/8 b - - 0 131"),
+            ("r3k2r/8/8/8/8/8/8/R3K2R w Kq - 9 40", "r3k2r/8/8/8/8/8/8/R3K2R w Kq - 0 40"),
+        ] {
+            assert_eq!(fen_with_counter_at_0(&Position::from_fen(fen).unwrap()), sent);
+        }
+    }
 
     #[test]
     fn an_answer_is_used_only_if_all_three_rules_allow_it() {

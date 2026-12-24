@@ -81,6 +81,7 @@ impl Manifest<'_> {
                 page.line("label_depth", label.depth);
                 page.line("label_threads", LABEL_THREADS);
                 page.line("label_hash_mb", LABEL_HASH_MB);
+                page.line("label_half_move_counter", "always 0 (the 50-move counter that the label engine was told)");
                 page.line("label_timeout_seconds", label.timeout_seconds);
             }
             None => page.line("label_engine", "none (the scores are Tal's own)"),
@@ -280,6 +281,7 @@ mod tests {
             ("label_depth", "9"),
             ("label_threads", "1"),
             ("label_hash_mb", "16"),
+            ("label_half_move_counter", "always 0 (the 50-move counter that the label engine was told)"),
             ("label_timeout_seconds", "30"),
         ] {
             assert_eq!(found[name], value, "{name}");
