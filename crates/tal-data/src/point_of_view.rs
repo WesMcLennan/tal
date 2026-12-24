@@ -26,10 +26,11 @@
 //! middle of an exchange a side can be a whole queen behind for one move,
 //! until it takes back, and then the count of pieces says nothing about who
 //! is better. Rule 5 (the best move is not a capture) has already removed
-//! those positions. How much that helps was measured on the engine scores in
-//! our own 800 saved match games: with all positions, the sign was wrong for
-//! up to 9% of the positions in a group, dangerously close to the limit of
-//! 10%. With only the quiet ones it was 0.2% for Tal's scores.
+//! those positions. `tests/real_scores.rs` measures how much that helps, on
+//! the engine scores in our own 800 saved match games. With all positions the
+//! sign is wrong for up to 8.4% of a group, dangerously close to the limit of
+//! 10%. With only the quiet ones it is 3.9% at worst, and those scores come
+//! from weak and hurried engines.
 
 use tal_core::position::Position;
 use tal_core::types::{Color, PieceType};
@@ -212,9 +213,10 @@ mod tests {
         Position::from_fen(&format!("{board} {side} - -")).unwrap()
     }
 
-    /// A check fed with `right` sensible scores and `wrong` senseless ones in
-    /// each group, written from the given point of view.
-    fn fed(from: ScoresFrom, right: u64, wrong: u64) -> PointOfViewCheck {
+    /// A check fed with `total` scores in each of the four groups, written
+    /// from the given point of view. `wrong[side to move][side ahead]` of
+    /// them have the wrong sign.
+    fn fed(from: ScoresFrom, total: u64, wrong: [[u64; 2]; 2]) -> PointOfViewCheck {
         let mut check = PointOfViewCheck::default();
         for side in [Color::White, Color::Black] {
             for ahead in [Color::White, Color::Black] {
@@ -224,11 +226,9 @@ mod tests {
                     ScoresFrom::Mover if side == Color::White => good_for_white,
                     ScoresFrom::Mover => -good_for_white,
                 };
-                for _ in 0..right {
-                    check.add(&position(side, ahead), score);
-                }
-                for _ in 0..wrong {
-                    check.add(&position(side, ahead), -score);
+                for i in 0..total {
+                    let is_wrong = i < wrong[side.idx()][ahead.idx()];
+                    check.add(&position(side, ahead), if is_wrong { -score } else { score });
                 }
             }
         }
@@ -238,24 +238,29 @@ mod tests {
     #[test]
     fn both_points_of_view_are_recognised() {
         for from in [ScoresFrom::White, ScoresFrom::Mover] {
-            assert_eq!(fed(from, 200, 0).finding(), Ok(from));
-            // Exactly at the limit of 90% against 10%: still clear.
-            assert_eq!(fed(from, 180, 20).finding(), Ok(from));
-            // Just over it: not clear any more.
-            assert!(fed(from, 179, 21).finding().is_err());
+            assert_eq!(fed(from, 200, [[0; 2]; 2]).finding(), Ok(from));
+            // 20 of 200 is exactly the limit of 90% against 10%: still clear.
+            assert_eq!(fed(from, 200, [[20; 2]; 2]).finding(), Ok(from));
+            // One more, in any single one of the four groups: not clear.
+            for group in 0..4 {
+                let mut wrong = [[0; 2]; 2];
+                wrong[group / 2][group % 2] = 21;
+                let finding = fed(from, 200, wrong).finding();
+                assert!(finding.as_ref().is_err_and(|e| e.contains("neither")), "{from:?} {wrong:?} {finding:?}");
+            }
         }
     }
 
     #[test]
     fn unclear_data_is_never_given_a_verdict() {
         // Signs at random.
-        assert!(fed(ScoresFrom::White, 500, 500).finding().is_err());
+        assert!(fed(ScoresFrom::White, 1000, [[500; 2]; 2]).finding().is_err());
         // Every sign turned around: fits neither reading.
-        assert!(fed(ScoresFrom::White, 0, 500).finding().is_err());
-        assert!(fed(ScoresFrom::Mover, 0, 500).finding().is_err());
+        assert!(fed(ScoresFrom::White, 500, [[500; 2]; 2]).finding().is_err());
+        assert!(fed(ScoresFrom::Mover, 500, [[500; 2]; 2]).finding().is_err());
         // Too little to go on, and nothing at all.
-        assert_eq!(fed(ScoresFrom::White, 100, 0).finding(), Ok(ScoresFrom::White));
-        assert!(fed(ScoresFrom::White, 99, 0).finding().unwrap_err().contains("too few"));
+        assert_eq!(fed(ScoresFrom::White, 100, [[0; 2]; 2]).finding(), Ok(ScoresFrom::White));
+        assert!(fed(ScoresFrom::White, 99, [[0; 2]; 2]).finding().unwrap_err().contains("too few"));
         assert!(PointOfViewCheck::default().finding().unwrap_err().contains("too few"));
 
         // Scores that have lost their sign (always above zero) would look
