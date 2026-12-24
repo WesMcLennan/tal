@@ -13,6 +13,7 @@ use tal_data::blocklist::BlockList;
 use tal_data::filter::{self, Settings};
 use tal_data::input::InputFile;
 use tal_data::point_of_view::ScoresFrom;
+use tal_data::shuffle::VALIDATION_SET;
 use tal_data::stream::Report;
 use tal_data::{openings, shuffle, stats, survey};
 
@@ -116,7 +117,12 @@ tal-data shuffle --in FOLDER --seed N --out FILE
 
   Loads the 64 buckets made by filter-lichess one at a time, shuffles each one
   and writes them all into one file, the pool. The pool is then in random order
-  as a whole. Never needs more memory than the largest bucket.
+  as a whole. Needs as much memory as the largest bucket and 10 MB more.
+
+  The last 1,000,000 records of a pool are the validation set, which is never
+  trained on. The report and the manifest say how many of its positions also
+  occur in the rest of the pool, with other castling rights for example, or
+  mirrored. The network is not really tested on those.
 
   Refuses buckets whose manifest does not say VALID or that are not exactly
   what the filter wrote. FILE.manifest.txt tells the whole story of the data,
@@ -233,7 +239,7 @@ fn shuffle(args: &Args) -> Result<(), Failure> {
     let folder = args.required("--in").map_err(usage)?;
     let seed = number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?;
     let out = args.required("--out").map_err(usage)?;
-    show(&shuffle::run(Path::new(folder), seed, Path::new(out)).map_err(Failure::Job)?)
+    show(&shuffle::run(Path::new(folder), seed, Path::new(out), VALIDATION_SET).map_err(Failure::Job)?)
 }
 
 fn stats(args: &Args) -> Result<(), Failure> {

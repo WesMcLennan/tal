@@ -5,12 +5,14 @@ mod common;
 use common::samples::{blocklist, Samples};
 use common::{filter_args, tal_data, Answer, Folder};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 use tal_core::position::Position;
 use tal_data::buckets::{bucket_path, BucketWriter};
 use tal_data::manifest::{Manifest, Program, VALID};
+use tal_data::mirror::mirror;
+use tal_data::overlap::seen_before;
 use tal_data::point_of_view::ScoresFrom;
 use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS};
 use tal_data::sha256::sha256;
@@ -140,7 +142,9 @@ fn the_same_seed_gives_the_same_pool() {
 fn the_pools_manifest_tells_the_whole_story() {
     let folder = Folder::new("shuffle-manifest");
     let expected = fill_buckets(&folder, 5_000);
-    shuffle(&folder, "3", "pool.bin").ok();
+    let report = shuffle(&folder, "3", "pool.bin").ok().out;
+    // Far fewer records than the 1,000,000 that are set aside.
+    assert!(report.contains("Validation set: TOO FEW RECORDS."), "{report}");
     let text = folder.read_text("pool.bin.manifest.txt");
     let (filtered, shuffled) = text.split_once("\n\n").unwrap();
     assert_eq!(format!("{filtered}\n"), folder.read_text("buckets/manifest.txt"));
@@ -152,9 +156,99 @@ fn the_pools_manifest_tells_the_whole_story() {
         format!("records: {}", expected.len()),
         format!("bytes: {}", expected.len() * 32),
         format!("sha256: {sha256}"),
+        "validation set, records at the end: 1000000".to_string(),
+        "positions in it that also occur before it: not counted, there is nothing before it".to_string(),
     ] {
         assert!(shuffled.lines().any(|l| l == line), "no line '{line}' in:\n{shuffled}");
     }
+}
+
+/// A record of this position with this score.
+fn scored(fen: &str, score: i32) -> Record {
+    Record::from_position(&Position::from_fen(fen).unwrap(), score, RESULT_UNKNOWN, 30, SOURCE_LICHESS_EVALS).unwrap()
+}
+
+#[test]
+fn positions_that_are_not_new_are_counted() {
+    let folder = Folder::new("overlap");
+    let castling = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1";
+    let no_castling = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w - - 0 1";
+    let rook_ahead = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1";
+    let mirrored = "r3k3/8/8/8/8/8/8/4K3 b - - 0 1";
+    let rook_behind = "4k3/8/8/8/8/8/8/R3K3 b - - 0 1";
+    let knight_ahead = "4k3/8/8/8/8/8/8/N3K3 w - - 0 1";
+    let bytes: Vec<u8> = [
+        scored(castling, 40),
+        scored(rook_ahead, 480),
+        scored(rook_ahead, 500),
+        // The last six. The network has seen this one before: castling rights
+        // are not among its inputs.
+        scored(no_castling, 5),
+        // And these two, because a mirror image is the same to it.
+        scored(mirrored, 470),
+        scored(mirrored, 471),
+        // It has never seen the other side to move here.
+        scored(rook_behind, -480),
+        // Twice, but only among the last ones. So it is new.
+        scored(knight_ahead, 300),
+        scored(knight_ahead, 310),
+    ]
+    .iter()
+    .flat_map(|record| record.to_bytes())
+    .collect();
+    folder.write("nine.bin", bytes);
+    let count = |last| seen_before(&folder.path("nine.bin"), last);
+    assert_eq!(count(6), Ok(3));
+    // One fewer: the board with castling is not among the last ones any more.
+    assert_eq!(count(5), Ok(2));
+    // One more: the second record of the rook joins them. The first one is
+    // still before the border, so that position is not new either.
+    assert_eq!(count(7), Ok(4));
+    // The two knights: both among the last ones, or one on each side.
+    assert_eq!((count(2), count(1)), (Ok(0), Ok(1)));
+    // Nothing at the end, and nothing before it.
+    assert_eq!((count(0), count(9)), (Ok(0), Ok(0)));
+    assert!(count(10).unwrap_err().contains("holds only 9 records"));
+}
+
+/// A position as the player to move sees it, as text: if it is Black, the
+/// ranks in reverse order and capital letters for small ones.
+fn as_the_mover_sees_it(fen: &str) -> String {
+    let (board, rest) = fen.split_once(' ').unwrap();
+    if rest.starts_with('w') {
+        return board.to_string();
+    }
+    let swapped = |c: char| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
+    board.split('/').rev().map(|rank| rank.chars().map(swapped).collect::<String>()).collect::<Vec<_>>().join("/")
+}
+
+#[test]
+fn the_manifest_says_how_new_the_validation_set_is() {
+    let folder = Folder::new("shuffle-validation");
+    // Positions of random games. Every fifth one is in the pool a second time,
+    // as its mirror image and with another score.
+    let mut samples = Samples::new(78, ScoresFrom::White);
+    let once: Vec<Record> = (0..8_000).filter_map(|_| samples.next_sample().answer.ok()).collect();
+    let again = once.iter().step_by(5).map(|record| Record { score: record.score / 2, ..mirror(record) });
+    deal(&folder, 11, once.iter().copied().chain(again));
+    let pool = folder.path("pool.bin");
+    let report = tal_data::shuffle::run(&folder.path("buckets"), 5, &pool, 1_000).unwrap();
+
+    // The same question answered with text instead of keys.
+    let seen: Vec<String> = records(&folder.read("pool.bin"))
+        .iter()
+        .map(|bytes| as_the_mover_sees_it(&Record::from_bytes(bytes).unwrap().to_fen()))
+        .collect();
+    let (training, validation) = seen.split_at(seen.len() - 1_000);
+    let training: HashSet<&String> = training.iter().collect();
+    let expected = validation.iter().filter(|position| training.contains(position)).count();
+    assert!((200..800).contains(&expected), "{expected} of 1,000 is not much of a test");
+
+    let manifest = folder.read_text("pool.bin.manifest.txt");
+    assert!(manifest.contains("\nvalidation set, records at the end: 1000\n"), "{manifest}");
+    let line = format!("\npositions in it that also occur before it: {expected}\n");
+    assert!(manifest.contains(&line), "no {line} in:\n{manifest}");
+    assert!(report.contains(&format!("the last 1,000 records. {expected} of them")), "{report}");
 }
 
 /// Fills the buckets, lets `spoil` do something to them, and checks that

@@ -22,6 +22,8 @@
 //! * `filter`    - turning the Lichess file into training examples
 //! * `buckets`   - the 64 files between filtering and shuffling
 //! * `shuffle`   - from the buckets to one file in random order
+//! * `record_file` - reading a file of examples, one after the other
+//! * `overlap`   - how many validation positions also occur in the training data
 //! * `stats`     - looking into a finished file of examples
 //! * `manifest`  - the note next to every data file that says how it was made
 //! * `sha256`    - fingerprints, to say exactly which file was used
@@ -42,10 +44,12 @@ pub mod lichess;
 pub mod manifest;
 pub mod mirror;
 pub mod openings;
+pub mod overlap;
 pub mod pgn;
 pub mod point_of_view;
 pub mod pretty;
 pub mod record;
+pub mod record_file;
 pub mod rng;
 pub mod san;
 pub mod sha256;

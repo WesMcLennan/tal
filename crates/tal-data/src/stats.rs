@@ -9,50 +9,14 @@
 //! Both work on every file of records: a bucket, a pool, or games Tal played
 //! against itself.
 
-use std::fs::File;
-use std::io::{BufReader, Read};
 use std::path::Path;
 
 use crate::pretty::{percent, with_commas};
 use crate::record::{
-    Record, RECORD_BYTES, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS,
-    SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY,
+    RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
+    SOURCE_TAL_SELFPLAY,
 };
-
-/// Reads a file of records from its start, one record after the other.
-struct Records {
-    input: BufReader<File>,
-    name: String,
-    total: u64,
-    read: u64,
-}
-
-impl Records {
-    fn open(path: &Path) -> Result<Records, String> {
-        let name = path.display().to_string();
-        let file = File::open(path).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let bytes = file.metadata().map_err(|e| format!("cannot read {name}: {e}"))?.len();
-        if bytes % RECORD_BYTES as u64 != 0 {
-            return Err(format!(
-                "{name} is {bytes} bytes long, which is not a whole number of {RECORD_BYTES}-byte records. It is \
-                 damaged, or something else"
-            ));
-        }
-        let input = BufReader::with_capacity(1 << 20, file);
-        Ok(Records { input, name, total: bytes / RECORD_BYTES as u64, read: 0 })
-    }
-
-    /// The next record, or `None` after the last one.
-    fn next(&mut self) -> Result<Option<Record>, String> {
-        if self.read == self.total {
-            return Ok(None);
-        }
-        self.read += 1;
-        let mut bytes = [0; RECORD_BYTES];
-        self.input.read_exact(&mut bytes).map_err(|e| format!("cannot read {}: {e}", self.name))?;
-        Record::from_bytes(&bytes).map(Some).map_err(|e| format!("{}, record {}: {e}", self.name, self.read))
-    }
-}
+use crate::record_file::RecordFile;
 
 /// How wide the steps in the table of scores are, in centipawns, and how many
 /// there are on each side of 0 before everything else is lumped together.
@@ -113,8 +77,8 @@ pub fn stats(path: &Path) -> Result<String, String> {
     let mut sum = 0i64;
     let mut sum_of_sizes = 0u64;
 
-    let mut records = Records::open(path)?;
-    while let Some(record) = records.next()? {
+    let mut records = RecordFile::open(path)?;
+    while let Some(record) = records.next_record()? {
         scores[score_row(record.score)] += 1;
         pieces[record.piece_count() as usize] += 1;
         depths[usize::from(record.depth)] += 1;
@@ -125,8 +89,9 @@ pub fn stats(path: &Path) -> Result<String, String> {
         sum_of_sizes += u64::from(record.score.unsigned_abs());
     }
 
-    let mut text = format!("Records: {}\n", with_commas(records.total));
-    if records.total == 0 {
+    let total = records.total();
+    let mut text = format!("Records: {}\n", with_commas(total));
+    if total == 0 {
         return Ok(text);
     }
     text.push_str(&table(
@@ -136,8 +101,8 @@ pub fn stats(path: &Path) -> Result<String, String> {
     ));
     text.push_str(&format!(
         "  Average {:.1}. Average distance from 0: {:.1}.\n",
-        sum as f64 / records.total as f64,
-        sum_of_sizes as f64 / records.total as f64
+        sum as f64 / total as f64,
+        sum_of_sizes as f64 / total as f64
     ));
     text.push_str(&table("Pieces on the board, pawns and kings included", &pieces, |n| n.to_string()));
     text.push_str(&table("How deep the teacher searched", &depths, |depth| match depth {
@@ -173,17 +138,18 @@ pub fn dump(
     count: u64,
     mut print: impl FnMut(&str) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let mut records = Records::open(path)?;
-    let shown = count.min(records.total);
+    let mut records = RecordFile::open(path)?;
+    let total = records.total();
+    let shown = count.min(total);
     let mut go_on = print(&format!(
         "The first {} of {} records. Scores are in hundredths of a pawn; above 0 is good for\n\
          the side to move (w or b). Castling rights and en passant are not stored.\n\n\
          \x20 score  depth  position\n",
         with_commas(shown),
-        with_commas(records.total)
+        with_commas(total)
     ))?;
-    while go_on && records.read < shown {
-        let Some(record) = records.next()? else { break };
+    while go_on && records.left() > total - shown {
+        let Some(record) = records.next_record()? else { break };
         go_on = print(&format!("{:>+7}  {:>5}  {}\n", record.score, record.depth, record.to_fen()))?;
     }
     Ok(())
