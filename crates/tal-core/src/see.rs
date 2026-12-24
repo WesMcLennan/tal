@@ -27,25 +27,6 @@ use crate::types::*;
 /// letting it be captured never is.
 pub const SEE_VALUES: [i32; 6] = [100, 325, 325, 500, 900, 20_000];
 
-/// Every piece of either colour that attacks `sq`, given which squares are
-/// occupied. Passing a changed `occupied` is how pieces lined up behind one
-/// another (a rook behind a rook, say) come into view once the front one
-/// has captured.
-fn attackers_to(pos: &Position, sq: Square, occupied: Bitboard) -> Bitboard {
-    let s = sq as usize;
-    let queens = pos.pieces_of_type(PieceType::Queen);
-    let diagonal = pos.pieces_of_type(PieceType::Bishop) | queens;
-    let straight = pos.pieces_of_type(PieceType::Rook) | queens;
-    // A white pawn attacks `sq` exactly when a black pawn standing on `sq`
-    // would attack the white pawn's square, and the other way round.
-    (PAWN_ATTACKS[Color::Black.idx()][s] & pos.pieces(Color::White, PieceType::Pawn))
-        | (PAWN_ATTACKS[Color::White.idx()][s] & pos.pieces(Color::Black, PieceType::Pawn))
-        | (KNIGHT_ATTACKS[s] & pos.pieces_of_type(PieceType::Knight))
-        | (KING_ATTACKS[s] & pos.pieces_of_type(PieceType::King))
-        | (bishop_attacks(sq, occupied) & diagonal)
-        | (rook_attacks(sq, occupied) & straight)
-}
-
 /// The material the side to move expects to win (positive) or lose
 /// (negative) by playing `mv`, in centipawns, if both sides then capture on
 /// the destination square as long as it pays.
@@ -85,7 +66,9 @@ pub fn see(pos: &Position, mv: Move) -> i32 {
     let diagonal = pos.pieces_of_type(PieceType::Bishop) | queens;
     let straight = pos.pieces_of_type(PieceType::Rook) | queens;
 
-    let mut attackers = attackers_to(pos, to, occupied) & occupied;
+    // `attackers_to` is given the changed `occupied`, so a piece lined up behind
+    // the first capturer (a rook behind a rook, say) is already in view.
+    let mut attackers = pos.attackers_to(to, occupied) & occupied;
     let mut side = us.flip();
 
     while count < gains.len() - 1 {

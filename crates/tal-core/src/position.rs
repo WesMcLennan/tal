@@ -174,28 +174,39 @@ impl Position {
         self.hash ^= ZOBRIST.pieces[color.idx()][pt.idx()][sq as usize];
     }
 
-    /// Is `sq` attacked by any piece of colour `by`?
+    /// Every piece of either colour that attacks `sq`, given which squares are
+    /// occupied.
     ///
     /// The trick: stand on `sq` and look outwards. If a knight's jump away from
-    /// `sq` there is an enemy knight, that knight attacks `sq`. Same for every
-    /// other piece kind.
-    pub fn is_square_attacked(&self, sq: Square, by: Color) -> bool {
+    /// `sq` there is a knight, that knight attacks `sq`. Same for every other
+    /// piece kind.
+    ///
+    /// `occupied` is asked for separately because the exchange counter in `see`
+    /// takes pieces off the board as it goes.
+    #[inline]
+    pub fn attackers_to(&self, sq: Square, occupied: Bitboard) -> Bitboard {
         let s = sq as usize;
-        if PAWN_ATTACKS[by.flip().idx()][s] & self.pieces(by, PieceType::Pawn) != 0 {
-            return true;
-        }
-        if KNIGHT_ATTACKS[s] & self.pieces(by, PieceType::Knight) != 0 {
-            return true;
-        }
-        if KING_ATTACKS[s] & self.pieces(by, PieceType::King) != 0 {
-            return true;
-        }
-        let occupied = self.occupancy();
-        let queens = self.pieces(by, PieceType::Queen);
-        if bishop_attacks(sq, occupied) & (self.pieces(by, PieceType::Bishop) | queens) != 0 {
-            return true;
-        }
-        rook_attacks(sq, occupied) & (self.pieces(by, PieceType::Rook) | queens) != 0
+        let queens = self.pieces_of_type(PieceType::Queen);
+        let diagonal = self.pieces_of_type(PieceType::Bishop) | queens;
+        let straight = self.pieces_of_type(PieceType::Rook) | queens;
+        // A white pawn attacks `sq` exactly when a black pawn standing on `sq`
+        // would attack the white pawn's square, and the other way round.
+        (PAWN_ATTACKS[Color::Black.idx()][s] & self.pieces(Color::White, PieceType::Pawn))
+            | (PAWN_ATTACKS[Color::White.idx()][s] & self.pieces(Color::Black, PieceType::Pawn))
+            | (KNIGHT_ATTACKS[s] & self.pieces_of_type(PieceType::Knight))
+            | (KING_ATTACKS[s] & self.pieces_of_type(PieceType::King))
+            | (bishop_attacks(sq, occupied) & diagonal)
+            | (rook_attacks(sq, occupied) & straight)
+    }
+
+    /// Is `sq` attacked by any piece of colour `by`?
+    ///
+    /// This looks up all piece kinds every time, and does not stop at the first
+    /// attacker it finds. That sounds wasteful but is faster. The answer is
+    /// nearly always "no", so everything has to be looked up anyway, and every
+    /// "can I stop here?" costs a little extra.
+    pub fn is_square_attacked(&self, sq: Square, by: Color) -> bool {
+        self.attackers_to(sq, self.occupancy()) & self.color_bb(by) != 0
     }
 
     /// Is the side to move in check?
@@ -735,6 +746,54 @@ mod tests {
         let after = before.play(Move::new(e2, e4, FLAG_DOUBLE_PUSH)).unwrap();
         assert_eq!(after.ep_square(), parse_square("e3").unwrap());
         assert_eq!(after.hash(), after.compute_hash());
+    }
+
+    /// The slow and obvious way to find the attackers of a square: go to every
+    /// piece in turn and look whether the square is among those it attacks.
+    fn attackers_one_by_one(pos: &Position, target: Square) -> Bitboard {
+        let occupied = pos.occupancy();
+        let mut attackers = 0;
+        for sq in 0..64u8 {
+            let Some((color, pt)) = pos.piece_on(sq) else { continue };
+            let reach = match pt {
+                PieceType::Pawn => PAWN_ATTACKS[color.idx()][sq as usize],
+                PieceType::Knight => KNIGHT_ATTACKS[sq as usize],
+                PieceType::Bishop => bishop_attacks(sq, occupied),
+                PieceType::Rook => rook_attacks(sq, occupied),
+                PieceType::Queen => queen_attacks(sq, occupied),
+                PieceType::King => KING_ATTACKS[sq as usize],
+            };
+            if reach & bit(target) != 0 {
+                attackers |= bit(sq);
+            }
+        }
+        attackers
+    }
+
+    #[test]
+    fn attackers_agree_with_asking_every_piece() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        ] {
+            let start = Position::from_fen(fen).unwrap();
+            // The position itself, and every position one move later.
+            let mut positions = vec![start];
+            positions.extend(crate::movegen::legal_moves(&start).iter().filter_map(|mv| start.play(mv)));
+            for pos in positions {
+                for sq in 0..64u8 {
+                    let expected = attackers_one_by_one(&pos, sq);
+                    assert_eq!(pos.attackers_to(sq, pos.occupancy()), expected, "square {sq} of {}", pos.to_fen());
+                    for color in [Color::White, Color::Black] {
+                        let attacked = expected & pos.color_bb(color) != 0;
+                        assert_eq!(pos.is_square_attacked(sq, color), attacked, "square {sq} of {}", pos.to_fen());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
