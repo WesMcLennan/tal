@@ -13,6 +13,7 @@ mod common;
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use common::project::*;
 use common::*;
@@ -189,11 +190,8 @@ fn a_network_and_a_build_changed_during_the_experiment_do_not_play() {
         ("echo '# changed' >>builds/frozen", "builds/frozen"),
     ] {
         let project = ready_for_an_experiment(RIGHT_BENCH);
-        // The trial has to be clean, so the referee must report the two games.
-        // (Their players are not called like the ones of the trial, so the
-        // summary takes the network's side for the loser of the first one.)
-        let referee_also = format!("{change}; echo 'Games: 2, Wins: 0, Losses: 1, Draws: 1'");
-        let run = project.run("run-net-experiment.sh", &EXPERIMENT, &referee_also);
+        make_up(&project, "net-a1-trial", "WDL", 20, 0, None);
+        let run = project.run("run-net-experiment.sh", &EXPERIMENT, &format!("{change}; {AS_MADE_UP}"));
         assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{file}: {}", run.out);
         assert!(run.out.contains("Stopping before matches/net-a1-sprt.conf") && run.out.contains(file), "{file}: {}", run.out);
         assert_eq!(matches_played(&project), ["net-a1-trial"], "{file}");
@@ -234,6 +232,147 @@ fn the_experiment_wants_a_network_and_a_frozen_build_by_their_names() {
         expect_no_experiment(&project, &args, complaint);
         assert!(!project.exists("matches/net-a1-trial.conf"), "{args:?}: it wrote settings all the same");
     }
+}
+
+/// Makes up how a match of the first attempt ends. `games` are the results from
+/// the network's side (W, D or L), repeated until there are `count` games. The
+/// other side crashes in the first `crashes` games that it loses. `score` is the
+/// evidence score that the referee prints, if there is one.
+fn make_up(project: &Project, id: &str, games: &str, count: usize, crashes: usize, score: Option<&str>) {
+    let (mut pgn, mut crashes) = (String::new(), crashes);
+    let mut totals = [0; 3];
+    for (i, result) in games.chars().cycle().take(count).enumerate() {
+        let network_is_white = i % 2 == 0;
+        let (white, black) =
+            if network_is_white { ("Tal-net-a1", "Tal-handtyped") } else { ("Tal-handtyped", "Tal-net-a1") };
+        let (column, points) = match (result, network_is_white) {
+            ('W', true) => (0, "1-0"),
+            ('W', false) => (0, "0-1"),
+            ('L', true) => (1, "0-1"),
+            ('L', false) => (1, "1-0"),
+            _ => (2, "1/2-1/2"),
+        };
+        totals[column] += 1;
+        let crashed = result == 'W' && crashes > 0;
+        crashes -= usize::from(crashed);
+        let ending = if crashed { "abandoned" } else { "normal" };
+        pgn += &format!(
+            "[Event \"?\"]\n[Round \"{}\"]\n[White \"{white}\"]\n[Black \"{black}\"]\n\
+             [Result \"{points}\"]\n[Termination \"{ending}\"]\n\n1. e4 {{book}} {points}\n\n",
+            i / 2 + 1
+        );
+    }
+    let [wins, losses, draws] = totals;
+    let mut report = format!("Games: {count}, Wins: {wins}, Losses: {losses}, Draws: {draws}, Points: 0.0 (0.00 %)\n");
+    if let Some(score) = score {
+        report += &format!("LLR: {score} (0.0%) (-2.94, 2.94) [0.00, 10.00]\n");
+    }
+    project.write(&format!("tools/{id}.pgn"), pgn.as_bytes());
+    project.write(&format!("tools/{id}.txt"), report.as_bytes());
+}
+
+/// Makes the stand-in referee end every match in the way that was made up for it.
+const AS_MADE_UP: &str = r#"id="$(basename "$(dirname "$state")")"; cp "tools/$id.pgn" tools/two-games.pgn; cat "tools/$id.txt""#;
+
+#[test]
+fn every_way_an_attempt_can_end_has_its_own_verdict() {
+    struct Case {
+        trial: usize,                        // games played, of 20
+        test: (&'static str, usize, usize), // results, games played, crashes
+        score: Option<&'static str>,
+        confirmation: (&'static str, usize), // results, crashes
+        code: i32,
+        verdict: &'static [&'static str],
+        not: &'static str,
+    }
+    let good = Case {
+        trial: 20,
+        test: ("WWDL", 300, 0),
+        score: Some("2.95"),
+        confirmation: ("WWDL", 0),
+        code: 3, // the ladder is not finished in this project
+        verdict: &["KEPT: ", "(attempt 1 of 2 listed in nets/README.md", "400 of 400 games", "allows the sentence 'training made Tal stronger': the whole 95% interval is above zero.\n"],
+        not: "NOT",
+    };
+    let cases = [
+        // The gain has to be clear in the confirmation match, not only in the test.
+        Case {
+            confirmation: ("WDLWDLWDLWDLWDLWDLWLWLWLW", 0),
+            verdict: &["KEPT: ", "Elo +13.9 (95% interval -15.8 to +43.8)", "does NOT allow the sentence"],
+            not: "NOT KEPT",
+            ..good
+        },
+        Case {
+            confirmation: ("WWDL", 1),
+            verdict: &["KEPT: ", "allows the sentence", "But the match was not clean. Find the cause"],
+            ..good
+        },
+        Case { trial: 6, code: 2, verdict: &["STOPPED AFTER TRIAL: "], not: "KEPT", ..good },
+        Case { score: Some("-2.94"), code: 0, verdict: &["NOT KEPT: the test said FAIL."], not: "CONFIRMATION", ..good },
+        // Running out of games is an answer. Stopping before that is none.
+        Case { score: Some("2.93"), test: ("WDL", 4000, 0), code: 0, verdict: &["NOT KEPT: the test said NO DECISION."], not: "CONFIRMATION", ..good },
+        Case { score: Some("2.93"), code: 2, verdict: &["NO VERDICT: the test ended after 300 of 4000 games"], not: "KEPT", ..good },
+        Case { score: None, code: 2, verdict: &["NO VERDICT: the test ended after 300 of 4000 games"], not: "KEPT", ..good },
+        Case { test: ("WWDL", 300, 1), code: 2, verdict: &["HELD: ", "crashes or illegal moves: 1"], not: "KEPT", ..good },
+        good,
+    ];
+    for (number, case) in cases.iter().enumerate() {
+        let project = ready_for_an_experiment(RIGHT_BENCH);
+        list_attempts(&project, &[(1, "constant", CONSTANT_SHA256), (2, "material", MATERIAL_SHA256)]);
+        make_up(&project, "net-a1-trial", "WDL", case.trial, 0, None);
+        make_up(&project, "net-a1-sprt", case.test.0, case.test.1, case.test.2, case.score);
+        make_up(&project, "net-a1-confirm", case.confirmation.0, 400, case.confirmation.1, None);
+        // Asked again after a PASS (the last case), the script says the same and
+        // plays nothing more.
+        for time in 1..=(if number + 1 == cases.len() { 2 } else { 1 }) {
+            let run = project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP);
+            assert_eq!((run.code, run.err.as_str()), (Some(case.code), ""), "case {number}, {time}: {}", run.out);
+            let verdict = project.read("results/net-a1-verdict.txt");
+            assert!(case.verdict.iter().all(|part| verdict.contains(part)), "case {number}, {time}: {verdict}");
+            assert!(!verdict.contains(case.not), "case {number}, {time}: {verdict}");
+        }
+        let played = matches_played(&project).len();
+        let expected = if case.trial < 20 { 1 } else if case.code == 3 { 3 } else { 2 };
+        assert_eq!(played, expected, "case {number}");
+    }
+}
+
+#[test]
+fn the_outside_check_uses_the_stockfish_of_the_ladder() {
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    let fish = "#!/bin/bash\nwhile read -r line; do case \"$line\" in uci) echo 'id name Stockfish'\n\
+                echo 'option name Hash type spin default 16 min 1 max 64'\n\
+                echo 'option name Threads type spin default 1 min 1 max 8'\n\
+                echo 'option name UCI_LimitStrength type check default false'\n\
+                echo 'option name UCI_Elo type spin default 1320 min 1320 max 3190'\n\
+                echo uciok ;; quit) exit ;; esac; done\n";
+    project.write_program("tools/bin/stockfish", fish.as_bytes());
+    make_up(&project, "net-a1-trial", "WDL", 20, 0, None);
+    make_up(&project, "net-a1-sprt", "WWDL", 300, 0, Some("2.95"));
+    make_up(&project, "net-a1-confirm", "WWDL", 400, 0, None);
+    make_up(&project, "net-a1-vs-sf19-elo1320-fast", "WD", 200, 0, None);
+
+    // The last level of the ladder, played with another Stockfish.
+    let ladder = "results/v0.1.0-vs-sf19-elo1320-fast";
+    project.write(&format!("{ladder}/DONE"), b"");
+    project.write(&format!("{ladder}/summary.json"), b"{\"score\": 0.5}");
+    let openings = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"; // of an empty file
+    let versions = |stockfish: &str| format!("  sha256:     {stockfish}\nopenings:     x sha256 {openings}\n");
+    project.write(&format!("{ladder}/versions.txt"), versions(&"0".repeat(64)).as_bytes());
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    assert!(run.out.contains("stockfish is not the one that results/v0.1.0-vs-sf19-elo1320-fast was played with"), "{}", run.out);
+    assert!(!project.exists("matches/net-a1-vs-sf1320-fast.conf"));
+
+    // With the same one, the two results are put side by side.
+    let mut command = Command::new("shasum");
+    command.args(["-a", "256", "tools/bin/stockfish"]);
+    let sum = finish(project.at_home(command), "").out;
+    project.write(&format!("{ladder}/versions.txt"), versions(&sum[..64]).as_bytes());
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    let verdict = project.read("results/net-a1-verdict.txt");
+    assert!(verdict.contains("OUTSIDE CHECK: scored 0.75 against Stockfish 19 set to 1320 (200 of 200 games); v0.1.0 scored 0.5"), "{verdict}");
 }
 
 #[test]

@@ -127,6 +127,21 @@ crashes() { field "$1" "sum(1 for p in v['problems'] if p['kind'] != 'loss on ti
 my_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == '$ME')"; }
 all_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time')"; }
 agrees() { field "$1" "v['matches_referee_count'] is True"; }
+# "20 of 20"
+games() { field "$1" "'%d of %d' % (v['games_played'], v['games_expected'])"; }
+all_played() { field "$1" "v['games_played'] == v['games_expected']"; }
+problems() { # one line about everything that went wrong in a match
+    echo "crashes or illegal moves: $(crashes "$1"), losses on time by the network side: $(my_timeouts "$1") (all sides: $(all_timeouts "$1")), count agrees with referee: $(agrees "$1")"
+}
+clean() { # <summary>: true if nothing went wrong that the plan forbids
+    [ "$(crashes "$1")" = "0" ] && [ "$(my_timeouts "$1")" = "0" ] && [ "$(agrees "$1")" = "True" ]
+}
+
+elo() { field "$1" "'beyond measuring' if v['$2'] is None else '%+.1f' % v['$2']"; } # <summary> <which>
+
+# At a 5% error rate about one useless network in twenty passes, so a PASS is
+# never reported without the number of attempts.
+ATTEMPTS="attempt $N of $(grep -cE '^\| *[0-9]+ *\|' nets/README.md) listed in nets/README.md"
 
 # ---- 1. trial
 
@@ -151,8 +166,8 @@ BOOK=openings/8moves_v3.pgn
 CONF
 play_ours "matches/net-a$N-trial.conf" "net-a$N-trial"
 t="results/net-a$N-trial/summary.json"
-say "trial finished: $(field "$t" "v['games_played']") games, crashes or illegal moves: $(crashes "$t"), losses on time by the network side: $(my_timeouts "$t") (all sides: $(all_timeouts "$t")), count agrees with referee: $(agrees "$t")"
-if [ "$(crashes "$t")" != "0" ] || [ "$(my_timeouts "$t")" != "0" ] || [ "$(agrees "$t")" != "True" ]; then
+say "trial finished: $(games "$t") games, $(problems "$t")"
+if ! clean "$t" || [ "$(all_played "$t")" != "True" ]; then
     echo "STOPPED AFTER TRIAL: the trial was not clean. Find the cause before any test." >"$VERDICT_FILE"
     say "The trial was not clean. Stopping before the test: the cause has to be found first."
     exit 2
@@ -183,20 +198,26 @@ CONF
 play_ours "matches/net-a$N-sprt.conf" "net-a$N-sprt"
 s="results/net-a$N-sprt/summary.json"
 verdict="$(field "$s" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")"
-say "test finished: $verdict after $(field "$s" "v['games_played']") games, crashes or illegal moves: $(crashes "$s"), losses on time by the network side: $(my_timeouts "$s") (all sides: $(all_timeouts "$s")), count agrees with referee: $(agrees "$s")"
+say "test finished: $verdict after $(games "$s") games, $(problems "$s")"
 
+# Without a decision, the plan has an answer only for a test that ran out of games.
+if [ "$verdict" = "NO DECISION" ] && [ "$(all_played "$s")" != "True" ]; then
+    echo "NO VERDICT: the test ended after $(games "$s") games without a decision. Find the cause." >"$VERDICT_FILE"
+    say "The test ended early without a decision. That is no result. Needs a look."
+    exit 2
+fi
 if [ "$verdict" != "PASS" ]; then
     echo "NOT KEPT: the test said $verdict. The hand-typed evaluation stays." >"$VERDICT_FILE"
     say "Not kept ($verdict). The hand-typed evaluation stays. No further matches for this attempt."
     exit 0
 fi
-if [ "$(crashes "$s")" != "0" ] || [ "$(my_timeouts "$s")" != "0" ] || [ "$(agrees "$s")" != "True" ]; then
-    echo "HELD: the test said PASS but was not clean. Nothing is switched on until the cause is found." >"$VERDICT_FILE"
+if ! clean "$s"; then
+    echo "HELD: the test said PASS but was not clean ($ATTEMPTS). Nothing is switched on until the cause is found. $(problems "$s")" >"$VERDICT_FILE"
     say "PASS on the evidence score, but HELD: the match was not clean. Needs a look."
     exit 2
 fi
-echo "KEPT: the test said PASS and was clean. Confirmation matches follow." >"$VERDICT_FILE"
-say "Kept. Playing the two confirmation matches."
+echo "KEPT: the test said PASS and was clean ($ATTEMPTS; at a 5% error rate about one useless network in twenty passes). Losses on time by the other side, which counted as wins: $(($(all_timeouts "$s") - $(my_timeouts "$s")))." >"$VERDICT_FILE"
+say "Kept: $ATTEMPTS. Playing the two confirmation matches."
 
 # ---- 3a. confirmation against the hand-typed evaluation
 
@@ -221,7 +242,18 @@ BOOK=openings/8moves_v3.pgn
 CONF
 play_ours "matches/net-a$N-confirm.conf" "net-a$N-confirm"
 c="results/net-a$N-confirm/summary.json"
-say "confirmation finished: score $(field "$c" "round(v['score'], 4)"), Elo $(field "$c" "v['elo'] if v['elo'] is None else round(v['elo'])") (95% interval $(field "$c" "v['elo_low'] if v['elo_low'] is None else round(v['elo_low'])") to $(field "$c" "v['elo_high'] if v['elo_high'] is None else round(v['elo_high'])")), problems: $(field "$c" "len(v['problems'])")"
+say "confirmation finished: $(games "$c") games, score $(field "$c" "round(v['score'], 4)"), Elo $(elo "$c" elo) (95% interval $(elo "$c" elo_low) to $(elo "$c" elo_high)), $(problems "$c")"
+# The plan's rule for the sentence "training made Tal stronger".
+if [ "$(field "$c" "(v['elo_low'] or 0) > 0 or v['wins'] == v['games_played']")" = "True" ]; then
+    claim="The confirmation match allows the sentence 'training made Tal stronger': the whole 95% interval is above zero."
+else
+    claim="The confirmation match does NOT allow the sentence 'training made Tal stronger': the 95% interval is not all above zero."
+fi
+if ! clean "$c" || [ "$(all_played "$c")" != "True" ]; then
+    claim="$claim But the match was not clean. Find the cause before anybody uses its result."
+fi
+echo "CONFIRMATION: Elo $(elo "$c" elo) (95% interval $(elo "$c" elo_low) to $(elo "$c" elo_high)), $(games "$c") games. $claim" >>"$VERDICT_FILE"
+say "$claim"
 
 # ---- 3b. outside check against Stockfish, at the last level of the v0.1.0 ladder
 
@@ -241,6 +273,12 @@ if [ "$complete" != "yes" ]; then
     say "The v0.1.0 ladder is not finished (last level done: ${last:-none}), so the outside check cannot be set up yet. Finish the ladder, then run this command again."
     exit 3
 fi
+
+# Side by side means the same Stockfish and the same openings.
+for file in "$(command -v stockfish)" openings/8moves_v3.pgn; do
+    grep -qE "sha256:? +$(sha256 "$file")" "results/$id/versions.txt" ||
+        stop "$file is not the one that results/$id was played with, so the outside check could not be put side by side with it."
+done
 
 settings "matches/net-a$N-vs-sf$last-fast.conf" <<CONF
 # Network attempt $N, outside check: 200 games against Stockfish 19 with its
@@ -265,5 +303,7 @@ BOOK=openings/8moves_v3.pgn
 CONF
 play_ours "matches/net-a$N-vs-sf$last-fast.conf" "net-a$N-vs-sf19-elo$last-fast"
 o="results/net-a$N-vs-sf19-elo$last-fast/summary.json"
-say "outside check finished: scored $(field "$o" "round(v['score'], 4)") against Stockfish set to $last, problems: $(field "$o" "len(v['problems'])")"
+outside="scored $(field "$o" "round(v['score'], 4)") against Stockfish 19 set to $last ($(games "$o") games); v0.1.0 scored $(field "results/$id/summary.json" "round(v['score'], 4)") in the same match. $(problems "$o")"
+echo "OUTSIDE CHECK: $outside" >>"$VERDICT_FILE"
+say "outside check finished: $outside"
 say "network attempt $N complete"
