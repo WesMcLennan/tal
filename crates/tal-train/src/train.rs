@@ -22,7 +22,7 @@ use tal_data::blocklist::BlockList;
 use tal_data::rng::Rng;
 
 use crate::checkpoint::{self, Checkpoint};
-use crate::data::{DataFile, PartSummary, Split, SOURCE_NAMES};
+use crate::data::{Batches, DataFile, PartSummary, Split, SOURCE_NAMES};
 use crate::optimizer::{learning_rate, AdamW};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
@@ -167,7 +167,8 @@ fn run_passes(
 ) -> Result<(), String> {
     let settings = state.settings;
     let examples = split.train.end - split.train.start;
-    let steps_per_pass = examples.div_ceil(u64::from(settings.batch));
+    let batches = Batches::new(examples, settings.batch);
+    let steps_per_pass = batches.count();
     let all_steps = steps_per_pass * u64::from(settings.passes);
     if state.steps_done != steps_per_pass * u64::from(state.passes_done) {
         return Err(format!(
@@ -176,8 +177,8 @@ fn run_passes(
         ));
     }
 
-    let largest_batch = u64::from(settings.batch).min(examples) as usize;
-    let mut trainer = Trainer::new(state.weights.clone(), state.optimizer.clone(), largest_batch);
+    let mut trainer =
+        Trainer::new(state.weights.clone(), state.optimizer.clone(), batches.largest() as usize);
     let mut rng = Rng::from_state(state.rng);
     while !state.is_finished() {
         let pass = state.passes_done + 1;
@@ -186,7 +187,7 @@ fn run_passes(
         let mut loss = 0.0;
         let mut seen = 0;
         let mut rate = settings.first_rate;
-        data.for_each_batch(split.train.clone(), settings.block, largest_batch, &mut rng, |batch| {
+        data.for_each_batch(split.train.clone(), settings.block, &batches, &mut rng, |batch| {
             rate = learning_rate(state.steps_done, all_steps, settings.first_rate, settings.last_rate);
             loss += trainer.step(batch, settings.lambda, rate, settings.decay, options.threads)?;
             state.steps_done += 1;
@@ -323,7 +324,7 @@ fn config_text(
     manifest: Option<&str>,
 ) -> String {
     let s = &state.settings;
-    let steps_per_pass = state.train.examples.div_ceil(u64::from(s.batch));
+    let batches = Batches::new(state.train.examples, s.batch);
     let mut text = String::from("# One training run of tal-train: every setting, the seed and the data.\n");
     if state.artificial_examples() > 0 {
         let _ = writeln!(text, "# {ARTIFICIAL_WARNING}");
@@ -345,13 +346,14 @@ fn config_text(
             ("validation_examples", s.validation.to_string()),
             ("passes", s.passes.to_string()),
             ("batch", s.batch.to_string()),
+            ("batches_are_between", format!("{} and {} examples", batches.smallest(), batches.largest())),
             ("block", s.block.to_string()),
             ("learning_rate_first", s.first_rate.to_string()),
             ("learning_rate_last", s.last_rate.to_string()),
             ("weight_decay", s.decay.to_string()),
             ("lambda", s.lambda.to_string()),
-            ("steps_per_pass", steps_per_pass.to_string()),
-            ("steps", (steps_per_pass * u64::from(s.passes)).to_string()),
+            ("steps_per_pass", batches.count().to_string()),
+            ("steps", (batches.count() * u64::from(s.passes)).to_string()),
         ],
     );
     section(

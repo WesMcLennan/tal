@@ -127,9 +127,8 @@ impl DataFile {
         Ok(())
     }
 
-    /// Goes once through a part of the file in a random order and hands out
-    /// batches of `batch` examples. Every example turns up exactly once. If
-    /// the numbers do not divide evenly, the last batch is smaller.
+    /// Goes once through a part of the file in a random order and hands it out
+    /// in batches (see `Batches`). Every example turns up exactly once.
     ///
     /// The order is made in two steps, so that only one block has to be in
     /// memory: the blocks are taken in a random order, and the examples
@@ -142,18 +141,21 @@ impl DataFile {
         &mut self,
         range: Range<u64>,
         block: u64,
-        batch: usize,
+        batches: &Batches,
         rng: &mut Rng,
         mut use_batch: impl FnMut(&[RawRecord]) -> Result<(), String>,
     ) -> Result<(), String> {
-        assert!(block > 0 && batch > 0, "blocks and batches cannot be empty");
-        let mut blocks: Vec<u64> = (0..(range.end - range.start).div_ceil(block)).collect();
+        let examples = range.end - range.start;
+        assert!(block > 0, "blocks cannot be empty");
+        assert_eq!(batches.examples(), examples, "these batches are for another number of examples");
+        let mut blocks: Vec<u64> = (0..examples.div_ceil(block)).collect();
         rng.shuffle(&mut blocks);
 
         let mut loaded = Vec::new();
         // A batch may need examples from two blocks or more, so it is
         // collected here.
-        let mut collected: Vec<RawRecord> = Vec::with_capacity(batch);
+        let mut collected: Vec<RawRecord> = Vec::with_capacity(batches.largest() as usize);
+        let mut done = 0;
         for number in blocks {
             let start = range.start + number * block;
             let end = range.end.min(start + block);
@@ -161,18 +163,18 @@ impl DataFile {
             rng.shuffle(&mut loaded);
             let mut rest: &[RawRecord] = &loaded;
             while !rest.is_empty() {
-                let (now, later) = rest.split_at(rest.len().min(batch - collected.len()));
+                let size = batches.size(done) as usize;
+                let (now, later) = rest.split_at(rest.len().min(size - collected.len()));
                 collected.extend_from_slice(now);
                 rest = later;
-                if collected.len() == batch {
+                if collected.len() == size {
                     use_batch(&collected)?;
                     collected.clear();
+                    done += 1;
                 }
             }
         }
-        if !collected.is_empty() {
-            use_batch(&collected)?;
-        }
+        assert!(collected.is_empty() && done == batches.count(), "the batches do not add up");
         Ok(())
     }
 
@@ -261,6 +263,53 @@ impl Split {
         }
         let first_validation = examples - validation;
         Ok(Split { train: 0..train.min(first_validation), validation: first_validation..examples })
+    }
+}
+
+/// How the examples of one pass are cut into batches.
+///
+/// The numbers rarely divide evenly. Making the last batch as short as it
+/// comes out would be simple but harmful. The weights move by about the same
+/// amount after every batch, however few examples are in it, so a last batch
+/// of a single example would push the whole network towards that one
+/// position. In test runs a file with one example too many ended with a loss
+/// about a tenth higher. So all batches are made as equal as possible: none
+/// is larger than was asked for, and no two differ by more than one example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batches {
+    examples: u64,
+    count: u64,
+}
+
+impl Batches {
+    /// Cuts `examples` examples into batches of at most `most`, using as few
+    /// batches as possible.
+    pub fn new(examples: u64, most: u32) -> Batches {
+        assert!(examples > 0 && most > 0, "a pass and its batches cannot be empty");
+        Batches { examples, count: examples.div_ceil(u64::from(most)) }
+    }
+
+    pub fn examples(&self) -> u64 {
+        self.examples
+    }
+
+    /// How many batches there are. The weights change once for each.
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The size of batch number `number`, counted from 0. What is left over
+    /// after an equal division is spread over the first batches, one each.
+    fn size(&self, number: u64) -> u64 {
+        self.examples / self.count + u64::from(number < self.examples % self.count)
+    }
+
+    pub fn largest(&self) -> u64 {
+        self.size(0)
+    }
+
+    pub fn smallest(&self) -> u64 {
+        self.size(self.count - 1)
     }
 }
 
@@ -375,14 +424,42 @@ mod tests {
     }
 
     /// The numbers of the examples in each batch, in the order they came.
-    fn one_pass(data: &mut DataFile, range: Range<u64>, block: u64, batch: usize, rng: &mut Rng) -> Vec<Vec<u16>> {
-        let mut batches = Vec::new();
-        data.for_each_batch(range, block, batch, rng, |examples| {
-            batches.push(examples.iter().map(number_of).collect());
+    fn one_pass(data: &mut DataFile, range: Range<u64>, block: u64, batch: u32, rng: &mut Rng) -> Vec<Vec<u16>> {
+        let mut seen = Vec::new();
+        let batches = Batches::new(range.end - range.start, batch);
+        data.for_each_batch(range, block, &batches, rng, |examples| {
+            seen.push(examples.iter().map(number_of).collect());
             Ok(())
         })
         .unwrap();
-        batches
+        seen
+    }
+
+    #[test]
+    fn batches_are_as_equal_as_possible() {
+        let sizes = |examples, most| {
+            let batches = Batches::new(examples, most);
+            let all: Vec<u64> = (0..batches.count()).map(|number| batches.size(number)).collect();
+            assert_eq!(all.iter().sum::<u64>(), examples, "every example has a place");
+            assert_eq!(all.iter().max(), Some(&batches.largest()));
+            assert_eq!(all.iter().min(), Some(&batches.smallest()));
+            assert!(batches.largest() <= u64::from(most) && batches.largest() - batches.smallest() <= 1);
+            all
+        };
+        assert_eq!(sizes(6, 3), [3, 3]);
+        assert_eq!(sizes(7, 3), [3, 2, 2]);
+        assert_eq!(sizes(8, 3), [3, 3, 2]);
+        assert_eq!(sizes(2, 3), [2]);
+        assert_eq!(sizes(1, 1), [1]);
+        // One example too many for a single batch: two halves, not 300 and 1.
+        assert_eq!(sizes(301, 300), [151, 150]);
+        // The numbers of round 1. Worked out by hand: 50,000,000 / 16,384 is
+        // 3051.8, so 3052 batches. 3052 * 16,382 = 49,997,864, and the 2,136
+        // examples left over make that many batches one larger.
+        let round_1 = sizes(50_000_000, 16_384);
+        assert_eq!(round_1.len(), 3052);
+        assert_eq!(round_1.iter().filter(|size| **size == 16_383).count(), 2136);
+        assert_eq!(round_1.iter().filter(|size| **size == 16_382).count(), 916);
     }
 
     #[test]
@@ -394,10 +471,11 @@ mod tests {
         for (block, batch) in [(128, 32), (100, 64), (7, 50), (1000, 1000), (5000, 300), (1, 1), (33, 7)] {
             let mut rng = Rng::new(1);
             let batches = one_pass(&mut data, 0..900, block, batch, &mut rng);
-            let (last, full) = batches.split_last().unwrap();
-            assert!(full.iter().all(|b| b.len() == batch), "block {block}, batch {batch}");
-            assert!(!last.is_empty() && last.len() <= batch);
-            assert_eq!(batches.len(), 900usize.div_ceil(batch));
+            // As few batches as possible, all of nearly the same size.
+            assert_eq!(batches.len(), 900usize.div_ceil(batch as usize));
+            let sizes = || batches.iter().map(Vec::len);
+            let (smallest, largest) = (sizes().min().unwrap(), sizes().max().unwrap());
+            assert!(largest <= batch as usize && largest - smallest <= 1, "batch {batch}: {smallest} to {largest}");
             let mut seen: Vec<u16> = batches.concat();
             assert_ne!(seen, (0..900).collect::<Vec<u16>>(), "not shuffled at all");
             seen.sort_unstable();
@@ -442,7 +520,7 @@ mod tests {
         let folder = TempFolder::new("data-stop");
         let mut data = write(&folder, &(0..100).map(numbered).collect::<Vec<_>>());
         let mut calls = 0;
-        let result = data.for_each_batch(0..100, 50, 10, &mut Rng::new(1), |_| {
+        let result = data.for_each_batch(0..100, 50, &Batches::new(100, 10), &mut Rng::new(1), |_| {
             calls += 1;
             if calls == 3 { Err("trouble".to_string()) } else { Ok(()) }
         });

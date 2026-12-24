@@ -226,8 +226,8 @@ mod tests {
     fn a_step_is_the_optimiser_applied_to_the_average_slopes() {
         // The same step done the slow way: one example after another, with no
         // pieces and no threads. Rounding differs, so compare closely but not
-        // exactly. 700 examples are more than two pieces, and the last batch
-        // is smaller than the largest one allowed.
+        // exactly. 700 examples are more than two pieces, and fewer than the
+        // largest batch allowed.
         let examples = artificial(700, 5);
         let mut trainer = new_trainer(3, 1000);
         let mut weights = trainer.weights.clone();

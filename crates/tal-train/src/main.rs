@@ -36,7 +36,9 @@ tal-train train --data <file> --run <folder> --seed <number> [more settings]
       --val <count>        examples to set aside for validation, from the end
                            of the file (default 1000000)
       --passes <count>     how often to go through the examples (default 20)
-      --batch <count>      examples per change of the weights (default 16384)
+      --batch <count>      examples per change of the weights (default 16384).
+                           If that does not divide evenly, all batches are made
+                           a little smaller, so that they stay equal
       --lr <number>        learning rate at the first step (default 0.001)
       --final-lr <number>  learning rate at the last step (default 0.00001)
       --decay <number>     weight decay (default 0.01)

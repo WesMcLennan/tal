@@ -22,7 +22,7 @@
 //!
 //! | Bytes | Content |
 //! |---|---|
-//! | 8 | the text `TALTRN01` |
+//! | 8 | the text `TALTRN02` |
 //! | 10 x 8 | the settings, in the order of `Settings` |
 //! | 8 | size of the data file in bytes |
 //! | 2 x 56 | what the training part and the validation part hold |
@@ -48,7 +48,7 @@ use crate::settings::Settings;
 /// The first bytes of every checkpoint. The number at the end must go up
 /// whenever the file or the arithmetic of the training changes, so that an
 /// old run is refused instead of being continued differently.
-const MAGIC: [u8; 8] = *b"TALTRN01";
+const MAGIC: [u8; 8] = *b"TALTRN02";
 
 const WEIGHTS: usize = Params::<f32, HIDDEN>::COUNT;
 
@@ -363,6 +363,8 @@ mod tests {
 
         assert!(error(&[]).contains("not a checkpoint"));
         assert!(error(b"TALNET01 and more").contains("not a checkpoint"));
+        // A run of an older version, which went through the data differently.
+        assert!(error(&[b"TALTRN01", &good[8..]].concat()).contains("this version"));
         assert!(error(&good[..good.len() - 1]).contains("bytes long"));
         for at in [8, 100, 5_000, good.len() / 2, good.len() - 9, good.len() - 1] {
             let mut bad = good.clone();
@@ -427,7 +429,7 @@ mod tests {
     fn problems_with_files_are_reported_with_their_name() {
         let folder = TempFolder::new("checkpoint-errors");
         assert!(Checkpoint::load(&folder.path("gone.bin")).unwrap_err().contains("gone.bin"));
-        fs::write(folder.path("bad.bin"), b"TALTRN01").unwrap();
+        fs::write(folder.path("bad.bin"), MAGIC).unwrap();
         assert!(Checkpoint::load(&folder.path("bad.bin")).unwrap_err().contains("bad.bin"));
         assert!(example().save(&folder.path("missing")).unwrap_err().contains("cannot write"));
     }

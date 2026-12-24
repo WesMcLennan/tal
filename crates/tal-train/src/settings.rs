@@ -14,7 +14,8 @@ pub struct Settings {
     pub validation: u64,
     /// How many times to go through the training examples.
     pub passes: u32,
-    /// How many examples are averaged before the weights change once.
+    /// How many examples are averaged before the weights change once. This is
+    /// the most a batch may hold; see `data::Batches`.
     pub batch: u32,
     /// How many examples are read into memory and shuffled at a time.
     pub block: u64,

@@ -113,8 +113,9 @@ fn assert_same_checkpoints(folder: &TempFolder, a: &str, b: &str, passes: u32) {
     }
 }
 
-/// Settings for quick runs: three blocks, batches that do not divide them
-/// evenly, 8 changes of the weights in every pass.
+/// Settings for quick runs. With the 2,300 training examples most tests use,
+/// that is three blocks and 8 batches of 287 or 288 examples in every pass, so
+/// batches and blocks do not end together.
 const QUICK: &str = "--data data.bin --seed 7 --val 500 --batch 300 --block 1000 --passes 4 --threads 2";
 
 #[test]
@@ -446,6 +447,7 @@ fn the_run_folder_says_exactly_what_was_done() {
         "validation_examples = 500",
         "passes = 2",
         "batch = 300",
+        "batches_are_between = 285 and 286 examples",
         "block = 1000",
         "learning_rate_first = 0.001",
         "learning_rate_last = 0.00001",
