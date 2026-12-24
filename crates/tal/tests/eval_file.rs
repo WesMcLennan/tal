@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::*;
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::nnue::{checksum, feature_index, FILE_BYTES, HIDDEN};
@@ -372,4 +374,35 @@ fn a_line_that_makes_no_sense_changes_nothing_but_is_not_ignored_in_silence() {
     assert_eq!(run.out.matches("hreads").count(), 1, "{}", run.out);
     assert!(!run.out.contains("total"), "{}", run.out);
     assert!(run.line("static evaluation").contains(HAND_TYPED));
+}
+
+#[test]
+fn a_number_outside_the_range_of_its_option_is_not_changed_in_silence() {
+    // `uci` announces the ranges, but an app that sends the same value to all
+    // its engines may go beyond them. The ends of a range belong to it.
+    let run = tal(
+        &[
+            "setoption name Hash value 0",
+            "setoption name Hash value 1",
+            "setoption name Move Overhead value 5000",
+            "setoption name Move Overhead value 1000",
+            "setoption name Move Overhead value 0",
+        ],
+        "",
+    );
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert_eq!(
+        run.out,
+        "info string option 'hash': 0 is not from 1 to 1024, so Tal uses 1\n\
+         info string option 'move overhead': 5000 is not from 0 to 1000, so Tal uses 1000\n"
+    );
+
+    // It also does what it says. Of 1,500 ms for a move, an overhead of 1,000 ms
+    // leaves 500 to think. With 5,000 nothing would be left, and the answer
+    // would come at once.
+    let started = Instant::now();
+    let run = tal(&["setoption name Move Overhead value 5000", "go movetime 1500"], "");
+    let took = started.elapsed();
+    assert!(run.line("bestmove ").len() >= "bestmove e2e4".len(), "{}", run.out);
+    assert!(took >= Duration::from_millis(500), "the answer came after {took:?}");
 }

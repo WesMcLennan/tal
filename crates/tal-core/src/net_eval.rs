@@ -152,6 +152,12 @@ impl NetEval {
                     // can then keep all 128 totals in the processor's own
                     // fast slots ("registers") from the first row to the
                     // last, instead of going to memory after each one.
+                    //
+                    // Can a total overflow on the way? No. First pieces only
+                    // go, then they only arrive. So in between, the totals
+                    // always belong to a board that has some of the pieces of
+                    // `before` or some of the pieces of `pos`, never more than
+                    // 32. `check_ranges` has made sure that those fit.
                     let mut totals = self.totals[view.idx()];
                     for_each_row(&self.net, view, before, gone, |row| sub_row(&mut totals, row));
                     for_each_row(&self.net, view, pos, arrived, |row| add_row(&mut totals, row));

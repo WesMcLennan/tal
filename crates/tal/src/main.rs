@@ -186,12 +186,22 @@ impl Engine {
         }
 
         let explain = |problem: String| format!("option '{name}' not changed: {problem}");
-        let number = || read_number(value).map_err(explain);
         let switch = || read_switch(value).map_err(explain);
+        // An app may send the same number to all its engines. If it is outside
+        // the range that `uci` announces, Tal takes the nearest one that is
+        // allowed, and says so.
+        let number = |min: u64, max: u64| {
+            let asked = read_number(value).map_err(explain)?;
+            let used = asked.clamp(min, max);
+            if used != asked {
+                println!("info string option '{name}': {asked} is not from {min} to {max}, so Tal uses {used}");
+            }
+            Ok::<u64, String>(used)
+        };
         let mut searcher = self.searcher.lock().unwrap();
         match name.as_str() {
-            "hash" => searcher.tt.resize(number()?.clamp(1, 1024) as usize),
-            "move overhead" => self.overhead_ms = number()?.min(1000),
+            "hash" => searcher.tt.resize(number(1, 1024)? as usize),
+            "move overhead" => self.overhead_ms = number(0, 1000)?,
             "usequiescence" => searcher.features.quiescence = switch()?,
             "usehashtable" => searcher.features.hash_table = switch()?,
             "usemoveordering" => searcher.features.move_ordering = switch()?,
@@ -201,11 +211,8 @@ impl Engine {
             "useaspiration" => searcher.features.aspiration = switch()?,
             "usesee" => searcher.features.see = switch()?,
             // Listed because chess apps expect it. 1 is the only choice.
-            "threads" => {
-                if number()? != 1 {
-                    return Err(explain(String::from("Tal searches with one thread")));
-                }
-            }
+            "threads" if value == "1" => {}
+            "threads" => return Err(explain(String::from("Tal searches with one thread"))),
             _ => return Err(format!("there is no option called '{name}'")),
         }
         Ok(())
