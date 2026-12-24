@@ -5,6 +5,7 @@
 #   2. the engine core contains no file, network, thread or clock code
 #   3. the engine core builds for WebAssembly (so it can run in a browser later)
 #   4. the release build compiles without warnings
+#   5. without a neural network, Tal still searches exactly as v0.1.0 did
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,6 +38,25 @@ output="$(cargo build --release 2>&1)"
 if echo "$output" | grep -q '^warning'; then
     echo "$output"
     echo "FAIL: the release build has warnings."
+    exit 1
+fi
+echo "ok"
+
+echo "== 5. fingerprint of the search"
+# How many positions the search visits in total on the twelve bench positions.
+# Any change to how Tal searches or scores changes this number. With no
+# network loaded and every switch at its default, it must stay what it was in
+# version 0.1.0. If you change the search on purpose, change it here too and say
+# so in the commit message.
+expected="total 236965677 nodes"
+output="$(target/release/tal bench)" || {
+    echo "$output"
+    echo "FAIL: bench ended with an error."
+    exit 1
+}
+if ! grep -qx "$expected" <<<"$output"; then
+    echo "$output"
+    echo "FAIL: bench should say '$expected'. The search has changed."
     exit 1
 fi
 echo "ok"
