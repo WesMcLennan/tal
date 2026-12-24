@@ -1,0 +1,242 @@
+#!/bin/bash
+# Tests one trained network, unattended, by the rules in matches/README.md
+# ("The plan for Phase 2, round 1"):
+#
+#   1. trial    20 games, network against hand-typed evaluation. Does a
+#               match with a network run cleanly? Its score decides nothing.
+#   2. test     sequential test (SPRT), 0 against 10 Elo, at most 4,000 games.
+#   3. only after a PASS:
+#      confirm  400 games against the hand-typed evaluation (the Elo figure)
+#      outside  200 games against Stockfish at the last level of the v0.1.0
+#               ladder, same settings, seed and openings as that match
+#
+# usage:   scripts/run-net-experiment.sh <attempt number> <network file> <frozen build>
+# example: scripts/run-net-experiment.sh 1 nets/tal-r1-a1.talnet builds/tal-p2r1
+#
+# Both sides are the same frozen build. The network is the only difference.
+# The settings file for each match is written and committed just before it
+# is played; the rules for writing it are fixed here, in advance.
+#
+# Safe to interrupt: run the same command again and it carries on.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/env.sh
+
+N="${1:?usage: scripts/run-net-experiment.sh <attempt number> <network file> <frozen build>}"
+NET="${2:?missing the network file, for example nets/tal-r1-a1.talnet}"
+BUILD="${3:?missing the frozen build, for example builds/tal-p2r1}"
+
+# Keep the Mac awake for as long as this script runs.
+if [ -z "${TAL_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
+    TAL_AWAKE=1 exec caffeinate -i "$PWD/scripts/run-net-experiment.sh" "$@"
+fi
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
+stop() { say "$*"; exit 1; }
+field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }
+
+# ---- checks before anything is played
+
+case "$N" in ''|*[!0-9]*|0*) stop "The attempt number must be a whole number from 1 up, got '$N'." ;; esac
+case "$NET" in *[[:space:]]*) stop "The network path must not contain spaces." ;; esac
+[ -f "$NET" ] || stop "Network file not found: $NET"
+[ -x "$BUILD" ] || stop "Frozen build not found: $BUILD (make it with scripts/build-release.sh)"
+
+# The network's exact bytes must be on record before it plays.
+if ! git ls-files --error-unmatch "$NET" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$NET"; then
+    stop "Refusing to run: $NET must be committed to git first, unchanged."
+fi
+NET_SHA="$(shasum -a 256 "$NET" | cut -d' ' -f1)"
+if ! git diff --quiet HEAD -- nets/README.md || ! grep -q "$NET_SHA" nets/README.md; then
+    stop "Refusing to run: nets/README.md (committed) must list this network's sha256 $NET_SHA first."
+fi
+
+# One network, one attempt. A network that has already played under another
+# attempt number may not be tested again.
+for other in results/net-a*/versions.txt; do
+    [ -f "$other" ] || continue
+    case "$other" in results/net-a"$N"-*) continue ;; esac
+    if grep -q "$NET_SHA" "$other"; then
+        stop "Refusing to run: this network already played in $(dirname "$other"). The same network is never tested twice."
+    fi
+done
+
+ME="Tal-net-a$N"
+OLD="Tal-handtyped"
+WITH_NET="option.Hash=32 option.EvalFile=$NET"
+WITHOUT="option.Hash=32"
+VERDICT_FILE="results/net-a$N-verdict.txt"
+
+# Writes a settings file if it is not there yet, and commits it if needed.
+# Arguments: file, then the text on standard input.
+settings() {
+    local conf="$1" tries=0
+    if [ ! -f "$conf" ]; then
+        cat >"$conf.tmp"
+        mv "$conf.tmp" "$conf"
+    else
+        cat >/dev/null
+    fi
+    if [ -n "$(git status --porcelain -- "$conf")" ]; then
+        git add "$conf"
+        until git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
+            -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
+            tries=$((tries + 1))
+            [ "$tries" -lt 5 ] || stop "could not commit $conf"
+            sleep 5
+        done
+    fi
+}
+
+# Runs one match quietly. If it cannot run, shows why and stops.
+play() {
+    local out
+    if ! out="$(scripts/run-match.sh "$1" 2>&1)"; then
+        say "could not run $1:"
+        echo "$out" | tail -5
+        exit 4
+    fi
+}
+
+# Counts for the keep-or-discard rule, read from a match summary.
+crashes() { field "$1" "sum(1 for p in v['problems'] if p['kind'] != 'loss on time')"; }
+my_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == '$ME')"; }
+all_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time')"; }
+agrees() { field "$1" "v['matches_referee_count'] is True"; }
+
+# ---- 1. trial
+
+settings "matches/net-a$N-trial.conf" <<CONF
+# Network attempt $N, trial: 20 games to confirm that a match with a network
+# runs cleanly. Its score decides nothing. Rules: matches/README.md.
+# Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Saved to git before the match is played. Do not edit afterwards.
+MATCH_ID=net-a$N-trial
+ENGINE1_NAME=$ME
+ENGINE1_CMD=$BUILD
+ENGINE1_OPTIONS="$WITH_NET"
+ENGINE2_NAME=$OLD
+ENGINE2_CMD=$BUILD
+ENGINE2_OPTIONS="$WITHOUT"
+TC=10+0.1
+ROUNDS=10
+CONCURRENCY=2
+SEED=$((1000 * N + 1))
+BOOK=openings/8moves_v3.pgn
+CONF
+play "matches/net-a$N-trial.conf"
+t="results/net-a$N-trial/summary.json"
+say "trial finished: $(field "$t" "v['games_played']") games, crashes or illegal moves: $(crashes "$t"), losses on time by the network side: $(my_timeouts "$t") (all sides: $(all_timeouts "$t")), count agrees with referee: $(agrees "$t")"
+if [ "$(crashes "$t")" != "0" ] || [ "$(my_timeouts "$t")" != "0" ] || [ "$(agrees "$t")" != "True" ]; then
+    echo "STOPPED AFTER TRIAL: the trial was not clean. Find the cause before any test." >"$VERDICT_FILE"
+    say "The trial was not clean. Stopping before the test: the cause has to be found first."
+    exit 2
+fi
+
+# ---- 2. the test
+
+settings "matches/net-a$N-sprt.conf" <<CONF
+# Network attempt $N, the test: does the trained network make Tal stronger
+# than the hand-typed evaluation? Sequential test (SPRT). Rules: matches/README.md.
+# Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Saved to git before the match is played. Do not edit afterwards.
+MATCH_ID=net-a$N-sprt
+ENGINE1_NAME=$ME
+ENGINE1_CMD=$BUILD
+ENGINE1_OPTIONS="$WITH_NET"
+ENGINE2_NAME=$OLD
+ENGINE2_CMD=$BUILD
+ENGINE2_OPTIONS="$WITHOUT"
+TC=10+0.1
+ROUNDS=2000
+CONCURRENCY=2
+SEED=$((1000 * N + 2))
+BOOK=openings/8moves_v3.pgn
+SPRT="elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic"
+CONF
+play "matches/net-a$N-sprt.conf"
+s="results/net-a$N-sprt/summary.json"
+verdict="$(field "$s" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")"
+say "test finished: $verdict after $(field "$s" "v['games_played']") games, crashes or illegal moves: $(crashes "$s"), losses on time by the network side: $(my_timeouts "$s") (all sides: $(all_timeouts "$s")), count agrees with referee: $(agrees "$s")"
+
+if [ "$verdict" != "PASS" ]; then
+    echo "NOT KEPT: the test said $verdict. The hand-typed evaluation stays." >"$VERDICT_FILE"
+    say "Not kept ($verdict). The hand-typed evaluation stays. No further matches for this attempt."
+    exit 0
+fi
+if [ "$(crashes "$s")" != "0" ] || [ "$(my_timeouts "$s")" != "0" ] || [ "$(agrees "$s")" != "True" ]; then
+    echo "HELD: the test said PASS but was not clean. Nothing is switched on until the cause is found." >"$VERDICT_FILE"
+    say "PASS on the evidence score, but HELD: the match was not clean. Needs a look."
+    exit 2
+fi
+echo "KEPT: the test said PASS and was clean. Confirmation matches follow." >"$VERDICT_FILE"
+say "Kept. Playing the two confirmation matches."
+
+# ---- 3a. confirmation against the hand-typed evaluation
+
+settings "matches/net-a$N-confirm.conf" <<CONF
+# Network attempt $N, confirmation: 400 games against the hand-typed
+# evaluation, for the Elo figure. Played only after the test passed.
+# Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Saved to git before the match is played. Do not edit afterwards.
+MATCH_ID=net-a$N-confirm
+ENGINE1_NAME=$ME
+ENGINE1_CMD=$BUILD
+ENGINE1_OPTIONS="$WITH_NET"
+ENGINE2_NAME=$OLD
+ENGINE2_CMD=$BUILD
+ENGINE2_OPTIONS="$WITHOUT"
+TC=10+0.1
+ROUNDS=200
+CONCURRENCY=2
+SEED=$((1000 * N + 3))
+BOOK=openings/8moves_v3.pgn
+CONF
+play "matches/net-a$N-confirm.conf"
+c="results/net-a$N-confirm/summary.json"
+say "confirmation finished: score $(field "$c" "round(v['score'], 4)"), Elo $(field "$c" "v['elo'] if v['elo'] is None else round(v['elo'])") (95% interval $(field "$c" "v['elo_low'] if v['elo_low'] is None else round(v['elo_low'])") to $(field "$c" "v['elo_high'] if v['elo_high'] is None else round(v['elo_high'])")), problems: $(field "$c" "len(v['problems'])")"
+
+# ---- 3b. outside check against Stockfish, at the last level of the v0.1.0 ladder
+
+last="" complete="no"
+for elo in 1320 1600 1800 2000; do
+    id="v0.1.0-vs-sf19-elo$elo-fast"
+    # Level 1600 was replayed because its first run was disturbed; the replay counts.
+    [ "$elo" = "1600" ] && id="v0.1.0-vs-sf19-elo1600-fast-replay"
+    [ -f "results/$id/DONE" ] || break
+    last="$elo"
+    if [ "$(field "results/$id/summary.json" "v['score'] > 0.70")" != "True" ] || [ "$elo" = "2000" ]; then
+        complete="yes"
+        break
+    fi
+done
+if [ "$complete" != "yes" ]; then
+    say "The v0.1.0 ladder is not finished (last level done: ${last:-none}), so the outside check cannot be set up yet. Finish the ladder, then run this command again."
+    exit 3
+fi
+
+settings "matches/net-a$N-vs-sf$last-fast.conf" <<CONF
+# Network attempt $N, outside check: 200 games against Stockfish 19 with its
+# strength dial at $last, the last level of the v0.1.0 ladder. Same time,
+# seed and openings as matches/ladder-sf$last-fast.conf, so the two results
+# can be put side by side. Played only after the test passed.
+# Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Saved to git before the match is played. Do not edit afterwards.
+MATCH_ID=net-a$N-vs-sf19-elo$last-fast
+ENGINE1_NAME=$ME
+ENGINE1_CMD=$BUILD
+ENGINE1_OPTIONS="$WITH_NET"
+ENGINE2_NAME=Stockfish19-Elo$last
+ENGINE2_CMD=stockfish
+ENGINE2_OPTIONS="option.Hash=32 option.Threads=1 option.UCI_LimitStrength=true option.UCI_Elo=$last"
+TC=10+0.1
+ROUNDS=100
+CONCURRENCY=2
+SEED=20261224
+BOOK=openings/8moves_v3.pgn
+CONF
+play "matches/net-a$N-vs-sf$last-fast.conf"
+o="results/net-a$N-vs-sf19-elo$last-fast/summary.json"
+say "outside check finished: scored $(field "$o" "round(v['score'], 4)") against Stockfish set to $last, problems: $(field "$o" "len(v['problems'])")"
+say "network attempt $N complete"

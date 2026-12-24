@@ -96,6 +96,90 @@ The settings file for each step is written by the script just before its
 match, because it depends on which earlier steps passed. It is committed
 before the first game like every other.
 
+## The plan for Phase 2, round 1: does training make Tal stronger?
+
+Fixed on 23 December 2026, before any network had been trained, and before
+the training data had even been downloaded. `scripts/run-net-experiment.sh`
+carries out this plan exactly. The design of the network and its training is
+in `docs/phase2-design.md`.
+
+**What is compared.** One program playing itself: with a trained network as
+its evaluation, against the same program with the hand-typed evaluation. Same
+search (the v0.1.0 search, every later switch off), same time, same memory.
+The network is the only difference, so any gain is labelled **training**.
+
+The program is a frozen build of the Phase 2 code. Before it plays, its
+`bench` total with no network loaded must equal v0.1.0's (236,965,677
+positions), which shows the search itself is unchanged.
+
+**An attempt** is one network file that plays a recorded game. Attempts are
+numbered from 1 and every one is listed in `nets/README.md` with its data,
+settings, seed and result, including the failures. The script refuses a
+network whose checksum is not in that list, and refuses to test the same
+network twice.
+
+For attempt number N:
+
+1. **Trial** (`net-aN-trial`): 20 games, only to confirm that a match with a
+   network runs cleanly. Its score decides nothing. If there is a crash, an
+   illegal move, or a loss on time by the side using the network, stop and
+   find the cause before going on.
+2. **Test** (`net-aN-sprt`): a sequential test (SPRT, explained in the v0.2
+   plan above) with settings
+   `elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games.
+3. **Only after a PASS**, two fixed-length matches:
+   - **Confirmation** (`net-aN-confirm`): 400 games against the hand-typed
+     evaluation. This gives the Elo figure. We say "training made Tal
+     stronger" only if the whole 95% interval is above zero.
+   - **Outside check** (`net-aN-vs-sf19-eloL-fast`): 200 games against
+     Stockfish 19 at the last level L that the v0.1.0 ladder reached, with
+     that match's exact settings, seed and openings, so the two results can
+     be put side by side.
+
+All four are played at 10 seconds + 0.1 per move, and follow the rules at the
+top of this file. Seeds: trial `1000*N + 1`, test `1000*N + 2`, confirmation
+`1000*N + 3`; the outside check uses the ladder's seed.
+
+**Keep or discard, decided in advance:**
+
+- **Kept:** the test says PASS, with no crash or illegal move by either side
+  and no loss on time by the side using the network.
+- **Not kept:** the test says FAIL, or the games run out (that is "not shown
+  to be better", and the hand-typed evaluation stays).
+- A PASS with a crash, illegal move, or a loss on time by the network side
+  is **held**: nothing is switched on until the cause is found and written
+  up.
+- Never rerun the same network hoping for a better draw of luck. A changed
+  network is a new attempt with a new number. At a 5% error rate, twenty
+  useless attempts would produce about one false PASS, so the number of
+  attempts is always reported next to any PASS.
+- The test's own Elo figure is not quoted as the size of the gain, because a
+  test that stops when convinced tends to stop on a lucky run. The
+  confirmation match gives the figure.
+
+**What may be chosen by looking, and what may not.** Training settings and
+the choice between candidate networks may be decided by **validation loss**
+(how well a network predicts the teacher's scores on positions it never
+trained on), before any game. Nothing may be chosen by looking at game
+results, except through a numbered attempt under the rules above.
+
+**If the network is not kept:** a diagnostic match with an equal number of
+*positions searched* per move, instead of equal time, shows why. Winning that
+means the network judges positions better but runs too slowly. Losing it
+points at the data, the training or a bug. This is a diagnosis, not a second
+chance: it changes no verdict.
+
+**Honest limits, known in advance:**
+
+- Both sides are the same engine, so they share blind spots. That is why the
+  outside check against Stockfish exists.
+- The test openings are kept out of the training data (see the block-list in
+  `docs/phase2-design.md`), but they are ordinary openings, so the training
+  data certainly contains positions that arise *after* them.
+- The network's teacher is Stockfish. A gain here means "Tal copied a strong
+  teacher's judgement well enough to play better", which is **supervised
+  learning**. It is not yet Tal improving from its own games.
+
 ## What each setting means
 
 | Setting | Meaning |
