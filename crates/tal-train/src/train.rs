@@ -13,7 +13,7 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,10 +22,11 @@ use tal_data::rng::Rng;
 
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
-use crate::config::{config_text, read_manifest};
+use crate::config::{config_text, read_manifest, Start};
 use crate::data::{Batches, DataFile, PartSummary, Split};
 use crate::log::{grouped, table_line, Log, Training, TABLE_HEADER};
 use crate::optimizer::{learning_rate, AdamW};
+use crate::recipe::{self, Program};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
 use crate::validation::{average_loss, decimal_answer, Baselines};
@@ -52,6 +53,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     let settings = given.for_new_run()?;
     check_stop_after(options, &settings, 0)?;
     refuse_a_used_folder(&options.run)?;
+    let program = Program::running()?;
     let mut data = DataFile::open(&options.data)?;
     let split = Split::new(data.examples(), settings.train, settings.validation)?;
     let manifest = read_manifest(&options.data, std::env::var("HOME").ok().as_deref())?;
@@ -59,6 +61,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
 
     let mut rng = Rng::new(settings.seed);
     let mut state = Checkpoint {
+        recipe: recipe::fingerprint(),
         settings,
         data_bytes: data.bytes(),
         train,
@@ -77,7 +80,14 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
 
     let cannot_make = |e| format!("cannot make the run folder {}: {e}", options.run.display());
     fs::create_dir_all(&options.run).map_err(cannot_make)?;
-    let config = config_text(&state, &data, &split, options.threads, &blocklist, manifest.as_deref());
+    let start = Start {
+        program: &program,
+        threads: options.threads,
+        data_name: data.name(),
+        blocklist: &blocklist,
+        manifest: manifest.as_deref(),
+    };
+    let config = config_text(&state, &start);
     let config_path = options.run.join("config.txt");
     let cannot_write = |e| format!("cannot write {}: {e}", config_path.display());
     let mut config_file = File::create_new(&config_path).map_err(cannot_write)?;
@@ -91,6 +101,10 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     log.line("#   validation_loss  after the pass, on examples that are never trained on")?;
     log.line("#   examples/s and seconds are for the training only, without the validation")?;
     log.line("#   learning_rate    at the last step of the pass")?;
+    log.line(&format!("# {}", program.line()))?;
+    if let Some(warning) = program.warning() {
+        log.warning(&warning)?;
+    }
     for note in notes_about_the_data(&state, &split) {
         log.line(&format!("# {note}"))?;
     }
@@ -100,8 +114,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
         log.line(&format!("# {line}"))?;
     }
     if let Some(warning) = baselines.warning() {
-        eprintln!("{warning}");
-        log.line(&format!("# {warning}"))?;
+        log.warning(warning)?;
     }
     log.line(TABLE_HEADER)?;
     log.line(&table_line(0, None, state.validation_loss))?;
@@ -112,9 +125,11 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
 /// Goes on with a run that was interrupted or stopped.
 pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
     let config_path = options.run.join("config.txt");
-    let config_file = File::open(&config_path)
-        .map_err(|e| format!("cannot open {}, so there is no run to go on with: {e}", config_path.display()))?;
+    let cannot_open = |e| format!("cannot open {}, so there is no run to go on with: {e}", config_path.display());
+    let mut config_file = File::open(&config_path).map_err(cannot_open)?;
     reserve(&config_file, &options.run)?;
+    let mut config = String::new();
+    config_file.read_to_string(&mut config).map_err(cannot_open)?;
 
     let path = checkpoint::newest(&options.run)?;
     let state = Checkpoint::load(&path).map_err(|e| {
@@ -128,6 +143,9 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
         ));
     }
     given.must_agree_with(&state.settings)?;
+    if state.recipe != recipe::fingerprint() {
+        return Err(other_recipe(&config));
+    }
     if state.is_finished() {
         println!("Nothing to do: all {} passes of this run are done.", state.settings.passes);
         return Ok(());
@@ -151,12 +169,41 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
             .to_string());
     }
 
+    let program = Program::running()?;
     let mut log = Log::reopen(&options.run)?;
     log.line(&format!(
         "# Going on after pass {} with {} threads. Any later line above this one is done again",
         state.passes_done, options.threads
     ))?;
+    log.line(&format!("# {}", program.line()))?;
+    if let Some(warning) = program.warning() {
+        log.warning(&warning)?;
+    }
+    if !program.parts().iter().all(|(name, value)| config.contains(&format!("\n{name} = {value}\n"))) {
+        log.warning(OTHER_PROGRAM_WARNING)?;
+    }
     run_passes(options, &mut data, &split, state, &mut log)
+}
+
+/// Logged when a run goes on with another build of the program.
+const OTHER_PROGRAM_WARNING: &str = "WARNING: this run was started by another build of tal-train (config.txt says \
+     which one). Both have the same fixed recipe, but only the program that started a run is certain to end it with \
+     the network its records describe.";
+
+/// Explains why a run cannot go on with this version of the program: the
+/// fixed parts of its recipe have changed. `config` is the run's own record.
+fn other_recipe(config: &str) -> String {
+    let changed: Vec<String> = recipe::fixed_parts()
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .filter(|line| !config.lines().any(|old| old == line))
+        .collect();
+    format!(
+        "this run was started by a version of tal-train with other fixed parts of the recipe, so this version would \
+         turn it into a network that no record describes. Go on with the program named in config.txt, or start a new \
+         run in another folder. New or different in this version: {}",
+        if changed.is_empty() { "nothing that config.txt could show".to_string() } else { changed.join("; ") }
+    )
 }
 
 /// Does all the passes that are still missing.

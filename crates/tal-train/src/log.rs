@@ -63,8 +63,19 @@ impl Log {
 
     pub fn line(&mut self, text: &str) -> Result<(), String> {
         println!("{text}");
+        self.write(text)
+    }
+
+    /// A line that somebody has to see. It goes to standard error instead of
+    /// the ordinary output, so that it does not drown in it.
+    pub fn warning(&mut self, text: &str) -> Result<(), String> {
+        eprintln!("{text}");
+        self.write(&format!("# {text}"))
+    }
+
+    fn write(&mut self, line: &str) -> Result<(), String> {
         self.file
-            .write_all(format!("{text}\n").as_bytes())
+            .write_all(format!("{line}\n").as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", self.path.display()))
     }
 }

@@ -16,7 +16,9 @@ use tal_core::nnue::{checksum, Network};
 use tal_core::position::Position;
 use tal_data::blocklist::{record_key, BlockList};
 use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
+use tal_data::rng::Rng;
 use tal_train::checkpoint::{self, Checkpoint};
+use tal_train::recipe;
 
 #[path = "../src/testing.rs"]
 mod testing;
@@ -455,6 +457,13 @@ fn the_run_folder_says_exactly_what_was_done() {
         "lambda = 0.75",
         "steps_per_pass = 7",
         "steps = 14",
+        // The numbers that are written in the program itself. `recipe` has a
+        // test that compares all of them with the design.
+        "start_w1 = random between -0.035 and 0.035",
+        "beta2 = 0.999",
+        "epsilon = 0.00000001",
+        "weight_limit = 1.98 either way for W1, b1, W2",
+        "learning_rate_curve = half a cosine wave, from the first step to the last",
         "threads = 2",
         "data_file = data.bin",
         "data_bytes = 96000",
@@ -476,6 +485,9 @@ fn the_run_folder_says_exactly_what_was_done() {
         assert!(config.lines().any(|line| line == expected), "'{expected}' is not in config.txt:\n{config}");
     }
     assert!(config.contains("ARTIFICIAL TEST DATA") && config.contains("block_list = not checked"));
+    for (name, value) in recipe::fixed_parts() {
+        assert!(config.contains(&format!("\n{name} = {value}\n")), "{name} is not in config.txt");
+    }
 
     let log = fs::read_to_string(folder.path("records/log.txt")).unwrap();
     assert!(log.contains("ARTIFICIAL TEST DATA"));
@@ -507,6 +519,91 @@ fn the_run_folder_says_exactly_what_was_done() {
     let end = load(&folder, "records", 2);
     assert_eq!(format!("{:.8}", end.validation_loss), table[2][2]);
     assert_eq!((end.steps_done, end.train.unknown_results), (14, 1900));
+}
+
+/// Examples that depend on nothing but the shared record format and random
+/// numbers. The usual artificial data would not do for the test below: it
+/// changes whenever the engine's evaluation or the order of its move list
+/// does.
+fn unchanging_records(count: usize) -> Vec<Record> {
+    let boards = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w - - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b - - 0 1",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 b - - 0 10",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "2r3k1/pp3ppp/8/3p4/3P4/8/PP3PPP/2R3K1 b - - 0 25",
+        "4k3/8/8/8/8/8/4P3/4K3 b - - 0 60",
+    ];
+    let mut rng = Rng::new(20);
+    (0..count)
+        .map(|_| {
+            let board = Position::from_fen(boards[rng.below(8) as usize]).unwrap();
+            let score = rng.below(4001) as i32 - 2000;
+            let result = [RESULT_LOSS, 1, RESULT_WIN, RESULT_UNKNOWN][rng.below(4) as usize];
+            Record::from_position(&board, score, result, 0, 0).unwrap()
+        })
+        .collect()
+}
+
+/// The version number of checkpoints, and the checksum of what a certain
+/// small training run gives with that version.
+const PINNED: ([u8; 8], u64) = (*b"TALTRN03", 0xab53_cb11_eaaa_7e17);
+
+#[test]
+fn a_run_gives_the_same_bytes_as_it_did_when_this_version_was_made() {
+    // If this fails, the trainer does its sums differently than before, or
+    // stores them differently. That may be intended. But then a run that was
+    // started with the old version must not be continued with the new one:
+    // raise the number at the end of `checkpoint::MAGIC`, and write down that
+    // number and the new checksum together.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("pinned");
+    write_records(&folder, "data.bin", &unchanging_records(2800));
+    succeeds(&folder, &format!("train --run run {QUICK} --lambda 0.75"));
+    let bytes = fs::read(folder.path("run").join(checkpoint::file_name(4))).unwrap();
+    let found = (checkpoint::MAGIC, checksum(&bytes));
+    assert!(found == PINNED, "the run gave ({:?}, {:#018x})", String::from_utf8_lossy(&found.0), found.1);
+}
+
+#[test]
+fn a_run_only_goes_on_with_the_recipe_it_began_with() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("recipe");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run run {QUICK} --stop-after 1"));
+    let resume = "train --run run --data data.bin --threads 1 --resume --stop-after 2";
+
+    // A checkpoint as a program with other fixed numbers would have made it,
+    // together with that program's record.
+    let good = load(&folder, "run", 1);
+    let other = Checkpoint { recipe: good.recipe ^ 1, ..good.clone() };
+    other.save(&folder.path("run")).unwrap();
+    let path = folder.path("run/config.txt");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, config.replace("\nbeta2 = 0.999\n", "\nbeta2 = 0.99\n")).unwrap();
+    let error = fails(&folder, 1, resume);
+    assert!(error.contains("other fixed parts of the recipe") && error.contains("beta2 = 0.999"), "{error}");
+    assert!(!error.contains("beta1"), "only what differs should be named: {error}");
+    assert!(!folder.path("run").join(checkpoint::file_name(2)).exists());
+
+    // Everything back as it was: the run goes on.
+    good.save(&folder.path("run")).unwrap();
+    fs::write(&path, &config).unwrap();
+    assert!(!run(&folder, resume).err.contains("another build"));
+
+    // The records name the program at every start. If it is not the one that
+    // started the run, that is no reason to stop, but it must not go unsaid.
+    let line = config.lines().find(|line| line.starts_with("program_checksum = ")).unwrap();
+    fs::write(&path, config.replace(line, "program_checksum = 0123456789abcdef (FNV-1a, 64 bits)")).unwrap();
+    let outcome = run(&folder, "train --run run --data data.bin --threads 1 --resume");
+    assert_eq!(outcome.code, Some(0), "{}", outcome.err);
+    assert!(outcome.err.contains("started by another build of tal-train"), "{}", outcome.err);
+    let log = fs::read_to_string(folder.path("run/log.txt")).unwrap();
+    assert_eq!(log.matches("# Program: tal-train ").count(), 3, "{log}");
+    assert_eq!(log.matches("started by another build of tal-train").count(), 1, "{log}");
+    assert!(config.contains("\nprogram_commit = "), "{config}");
 }
 
 #[test]

@@ -17,12 +17,12 @@ use crate::parallel::in_order;
 /// up one after another (see `parallel`). The cut depends only on the batch
 /// size, never on the number of threads: that is what makes the result
 /// independent of the number of threads.
-const PIECE: usize = 256;
+pub const PIECE: usize = 256;
 
 /// Every piece needs its own copy of the gradient (395 kilobytes). For a very
 /// large batch the pieces get bigger instead of more numerous, so that this
 /// never takes much memory.
-const MOST_PIECES: usize = 64;
+pub const MOST_PIECES: usize = 64;
 
 /// The ranges the starting weights are drawn from.
 ///
@@ -43,9 +43,9 @@ const MOST_PIECES: usize = 64;
 /// each). Compared with a first guess of 0.1, 0..0.5 and 0.1 the loss was
 /// about 6% lower, and the error made by rounding about half as large. Nearby
 /// values did equally well, so there is nothing magic about these.
-const START_W1: (f64, f64) = (-0.035, 0.035);
-const START_B1: (f64, f64) = (0.0, 0.1);
-const START_W2: (f64, f64) = (-0.5, 0.5);
+pub const START_W1: (f64, f64) = (-0.035, 0.035);
+pub const START_B1: (f64, f64) = (0.0, 0.1);
+pub const START_W2: (f64, f64) = (-0.5, 0.5);
 
 /// Random weights for a network that has not been trained yet. `b2` starts at
 /// 0. All the numbers come from `rng`.

@@ -11,7 +11,8 @@
 //! * how many passes and steps are done (this decides the learning rate),
 //! * the state of the random-number generator (this decides the order of the
 //!   examples in the passes still to come),
-//! * the settings, and enough about the data to notice if the file changed.
+//! * the settings, a fingerprint of the fixed parts of the recipe (see
+//!   `recipe`), and enough about the data to notice if the file changed.
 //!
 //! Nothing that depends on the clock or on the number of threads is saved.
 //! That is why two checkpoints can be compared byte for byte.
@@ -22,7 +23,8 @@
 //!
 //! | Bytes | Content |
 //! |---|---|
-//! | 8 | the text `TALTRN02` |
+//! | 8 | the text `TALTRN03` |
+//! | 8 | fingerprint of the fixed parts of the recipe |
 //! | 10 x 8 | the settings, in the order of `Settings` |
 //! | 8 | size of the data file in bytes |
 //! | 2 x 56 | what the training part and the validation part hold |
@@ -48,17 +50,19 @@ use crate::settings::Settings;
 /// The first bytes of every checkpoint. The number at the end must go up
 /// whenever the file or the arithmetic of the training changes, so that an
 /// old run is refused instead of being continued differently.
-const MAGIC: [u8; 8] = *b"TALTRN02";
+pub const MAGIC: [u8; 8] = *b"TALTRN03";
 
 const WEIGHTS: usize = Params::<f32, HIDDEN>::COUNT;
 
 /// Exact size of a checkpoint file.
-const FILE_BYTES: usize = 8 + 10 * 8 + 8 + 2 * PART_BYTES + 2 * 8 + 4 * 8 + 8 + 2 * 8 + 8 + 3 * WEIGHTS * 4 + 8;
+const FILE_BYTES: usize = 8 + 8 + 10 * 8 + 8 + 2 * PART_BYTES + 2 * 8 + 4 * 8 + 8 + 2 * 8 + 8 + 3 * WEIGHTS * 4 + 8;
 const PART_BYTES: usize = (3 + SOURCES) * 8;
 
 /// The state of a training run between two passes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checkpoint {
+    /// `recipe::fingerprint` of the program that started the run.
+    pub recipe: u64,
     pub settings: Settings,
     pub data_bytes: u64,
     pub train: PartSummary,
@@ -87,6 +91,7 @@ impl Checkpoint {
         out.extend_from_slice(&MAGIC);
         let s = &self.settings;
         for number in [
+            self.recipe,
             s.train,
             s.validation,
             u64::from(s.passes),
@@ -144,6 +149,7 @@ impl Checkpoint {
         }
 
         let mut read = Reader { rest: &body[8..] };
+        let recipe = read.u64();
         let settings = Settings {
             train: read.u64(),
             validation: read.u64(),
@@ -196,6 +202,7 @@ impl Checkpoint {
             return Err("the checkpoint holds weights that are not normal numbers".to_string());
         }
         Ok(Checkpoint {
+            recipe,
             settings,
             data_bytes,
             train,
@@ -326,6 +333,7 @@ mod tests {
             seed: Some(20),
         };
         Checkpoint {
+            recipe: 10,
             settings: given.for_new_run().unwrap(),
             data_bytes: 21,
             train: part(100),
@@ -364,7 +372,7 @@ mod tests {
         assert!(error(&[]).contains("not a checkpoint"));
         assert!(error(b"TALNET01 and more").contains("not a checkpoint"));
         // A run of an older version, which went through the data differently.
-        assert!(error(&[b"TALTRN01", &good[8..]].concat()).contains("this version"));
+        assert!(error(&[b"TALTRN02", &good[8..]].concat()).contains("this version"));
         assert!(error(&good[..good.len() - 1]).contains("bytes long"));
         for at in [8, 100, 5_000, good.len() / 2, good.len() - 9, good.len() - 1] {
             let mut bad = good.clone();

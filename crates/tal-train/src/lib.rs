@@ -20,6 +20,7 @@
 //! * `optimizer` - turning slopes into changes to the weights
 //! * `trainer`  - one training step, spread over several threads
 //! * `settings` - the settings of a run and their defaults
+//! * `recipe`   - the numbers that are fixed in the program, and its version
 //! * `checkpoint` - saving a run after every pass, so it can go on later
 //! * `data`     - the data file: splitting, checking, reading in random order
 //! * `validation` - measuring how well something predicts the teacher
@@ -45,6 +46,7 @@ pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
+pub mod recipe;
 pub mod settings;
 pub mod train;
 pub mod trainer;

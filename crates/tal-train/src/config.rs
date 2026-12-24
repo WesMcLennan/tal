@@ -2,42 +2,68 @@
 //!
 //! It is written once, at the start of the run, and published with the
 //! results. So no folder names go into it, only the names of files.
+//!
+//! It has two parts. The first one holds everything that decides what network
+//! comes out: the settings, the fixed parts of the recipe and the contents of
+//! the data file. The second one tells how the run was started: by which
+//! version of the program, with how many threads, and where the data came
+//! from.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use tal_data::record::RECORD_BYTES;
+
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::Checkpoint;
-use crate::data::{Batches, DataFile, Split, SOURCE_NAMES};
+use crate::data::{Batches, SOURCE_NAMES};
+use crate::recipe::{fixed_parts, Program};
 
-/// Everything that is needed to do this run again.
-pub fn config_text(
-    state: &Checkpoint,
-    data: &DataFile,
-    split: &Split,
-    threads: usize,
-    blocklist: &str,
-    manifest: Option<&str>,
-) -> String {
-    let s = &state.settings;
-    let batches = Batches::new(state.train.examples, s.batch);
-    let mut text = String::from("# One training run of tal-train: every setting, the seed and the data.\n");
+/// How a run was started. None of this changes the result.
+pub struct Start<'a> {
+    pub program: &'a Program,
+    pub threads: usize,
+    /// The name of the data file, without its folder.
+    pub data_name: &'a str,
+    /// What came of comparing the data with the block-list.
+    pub blocklist: &'a str,
+    /// The text of the manifest next to the data file.
+    pub manifest: Option<&'a str>,
+}
+
+/// The text of `config.txt` for a new run.
+pub fn config_text(state: &Checkpoint, start: &Start) -> String {
+    let mut text = String::from(
+        "# One training run of tal-train.\n\
+         # The settings, the fixed parts of the recipe and the data together decide the\n\
+         # network, byte for byte. How the run was started, at the end, does not.\n",
+    );
     if state.artificial_examples() > 0 {
         let _ = writeln!(text, "# {ARTIFICIAL_WARNING}");
     }
-    let mut section = |title: &str, lines: &[(&str, String)]| {
-        let _ = write!(text, "\n# {title}\n");
-        for (key, value) in lines {
-            let _ = writeln!(text, "{key} = {value}");
-        }
-    };
+    text + &deciding_part(state) + &starting_part(start)
+}
+
+/// Adds a title and lines of the form `name = value`.
+fn section(text: &mut String, title: &str, lines: &[(&str, String)]) {
+    let _ = write!(text, "\n# {title}\n");
+    for (name, value) in lines {
+        let _ = writeln!(text, "{name} = {value}");
+    }
+}
+
+/// The part that decides what network comes out. It follows from the
+/// checkpoint and the program alone.
+pub fn deciding_part(state: &Checkpoint) -> String {
+    let mut text = String::new();
+    let s = &state.settings;
+    let batches = Batches::new(state.train.examples, s.batch);
     section(
-        "Settings. Together with the data they decide the network, byte for byte",
+        &mut text,
+        "Settings",
         &[
-            ("program", format!("tal-train {}", env!("CARGO_PKG_VERSION"))),
-            ("network", "(768 -> 128) x 2 -> 1".to_string()),
             ("seed", s.seed.to_string()),
             ("training_examples_asked_for", s.train.to_string()),
             ("training_examples", state.train.examples.to_string()),
@@ -54,23 +80,22 @@ pub fn config_text(
             ("steps", (batches.count() * u64::from(s.passes)).to_string()),
         ],
     );
+    section(&mut text, "Fixed parts of the recipe. They can only be changed in the program itself", &fixed_parts());
+
+    let examples = state.data_bytes / RECORD_BYTES as u64;
+    let not_used = examples - state.train.examples - state.validation.examples;
     section(
-        "The number of threads when the run was started. It changes the speed, not the result",
-        &[("threads", threads.to_string())],
-    );
-    section(
-        "The data file",
+        &mut text,
+        "The data",
         &[
-            ("data_file", data.name().to_string()),
-            ("data_bytes", data.bytes().to_string()),
-            ("data_examples", data.examples().to_string()),
-            ("data_examples_not_used", (split.validation.start - split.train.end).to_string()),
-            ("block_list", blocklist.to_string()),
+            ("data_bytes", state.data_bytes.to_string()),
+            ("data_examples", examples.to_string()),
+            ("data_examples_not_used", not_used.to_string()),
         ],
     );
     for (title, name, part) in [
-        ("The training part, from the start of the file", "training", &state.train),
-        ("The validation part, from the end of the file", "validation", &state.validation),
+        ("The training part, from the start of the data file", "training", &state.train),
+        ("The validation part, from the end of the data file", "validation", &state.validation),
     ] {
         let mut lines = vec![(format!("{name}_checksum"), format!("{:016x} (FNV-1a, 64 bits)", part.checksum))];
         for ((value, meaning), count) in SOURCE_NAMES.iter().zip(part.sources) {
@@ -78,9 +103,20 @@ pub fn config_text(
         }
         lines.push((format!("{name}_result_unknown"), part.unknown_results.to_string()));
         let lines: Vec<(&str, String)> = lines.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        section(title, &lines);
+        section(&mut text, title, &lines);
     }
-    match manifest {
+    text
+}
+
+/// The part about how the run was started.
+fn starting_part(start: &Start) -> String {
+    let mut text = String::new();
+    let mut lines = start.program.parts().to_vec();
+    lines.push(("threads", start.threads.to_string()));
+    lines.push(("data_file", start.data_name.to_string()));
+    lines.push(("block_list", start.blocklist.to_string()));
+    section(&mut text, "How the run was started", &lines);
+    match start.manifest {
         None => text.push_str(&format!("\n# There is no {MANIFEST} in the folder of the data file\n")),
         Some(manifest) => {
             let _ = write!(text, "\n# Copy of {MANIFEST} from the folder of the data file (~ is the home folder)\n");

@@ -45,7 +45,7 @@ pub const THEM: usize = 1;
 /// The sum in `forward` is split into this many separate sums, which are
 /// added together at the end. The processor can then work on several at once.
 /// The number of totals `H` has to be a multiple of it.
-const LANES: usize = 16;
+pub const LANES: usize = 16;
 
 /// A kind of decimal number: `f32` (about 7 digits) or `f64` (about 16).
 pub trait Real:

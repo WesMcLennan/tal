@@ -131,6 +131,7 @@ mod tests {
     fn checkpoint_with(weights: Params<f32, HIDDEN>) -> Checkpoint {
         let part = PartSummary { examples: 1, sources: [1, 0, 0, 0], unknown_results: 1, checksum: 1 };
         Checkpoint {
+            recipe: 1,
             settings: Given { seed: Some(1), ..Given::default() }.for_new_run().unwrap(),
             data_bytes: 64,
             train: part,

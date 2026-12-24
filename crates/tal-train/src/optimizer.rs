@@ -33,7 +33,7 @@ pub const WEIGHT_LIMIT: f32 = 1.98;
 
 /// Which of the four groups `W1`, `b1`, `W2`, `b2` are kept within the limit.
 /// `b2` is stored in 32 bits and needs none.
-const LIMITED: [bool; 4] = [true, true, true, false];
+pub const LIMITED: [bool; 4] = [true, true, true, false];
 
 /// The optimiser's notes for a whole network.
 #[derive(Clone, Debug, PartialEq)]

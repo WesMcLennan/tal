@@ -17,7 +17,7 @@ use std::f64::consts::{FRAC_PI_2, LN_2};
 
 /// How many terms of the series for `exp` are added up. Each term is smaller
 /// than the one before; the first one left out is below 0.000000000000000005.
-const EXP_TERMS: usize = 14;
+pub const EXP_TERMS: usize = 14;
 
 /// 1, 1/1, 1/(1x2), 1/(1x2x3), ...: the factors in the series for `exp`.
 const EXP_FACTORS: [f64; EXP_TERMS] = {
