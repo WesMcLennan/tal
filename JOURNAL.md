@@ -280,11 +280,12 @@ games each, at 10+0.1) the Elo difference went from +143 (95% interval +94 to
 +198) to +392 (+324 to +490). That is a step of +248 (+162 to +358). And the
 typed-in evaluation was a simple one to beat. It looks at every piece by itself.
 
-**Not explained yet.** About once a game the referee complains that Tal's move
-is not the first move of the last line it printed: 423 times in 400 games of Tal
-against Tal. Our guess is that Tal finds a better move in a last pass that the
-clock cuts short, and plays it without printing it. The games are not affected,
-but the cause has not been confirmed.
+**Not explained yet** (explained in the next entry but one). About once a game
+the referee complains that Tal's move is not the first move of the last line
+it printed: 423 times in 400 games of Tal against Tal. Our guess is that Tal
+finds a better move in a last pass that the clock cuts short, and plays it
+without printing it. The games are not affected, but the cause has not been
+confirmed.
 
 **Corrections.** Two scripts now work out the speed of a match from its saved
 games. They showed that some sentences in `RESULTS.md` were wrong, or were
@@ -332,3 +333,58 @@ ones to remember:
 - **A test that our checks never ran.** `scripts/report-match.py` can test
   itself, but `scripts/check.sh` did not ask it to. Now it does, and it checks
   the +248 and its margin against the saved games as well.
+
+## 2026-12-24, the rest of the afternoon: faults found before they did harm
+
+No match was played between noon and the evening. AI agents built the next
+pieces, and for most of them another agent tried to break what the first had
+made. What they found:
+
+- **The odd warning is explained.** The referee complained about once a game that
+  Tal played another move than the one on its last printed line. Tal looks one
+  move deep, then two, then three, and printed a line only after a finished step.
+  When the clock cut a step short, it could already have found a better move
+  there, and played it without a word. An agent replayed 60 of those positions,
+  and it happened in 5 of them. The moves were right. But the last line also left
+  out all positions of the unfinished step (almost half of them in that test), so
+  **every speed we wrote down so far is too low as well.** Tal now prints one last
+  line. Builds up to `tal-p2r1` still have the old habit,
+  so their speeds must not be compared with those of later builds.
+- **The script for tonight's matches had two faults that would have spoiled the
+  night.** One would have thrown finished matches away because of a new line in
+  their record. The other would have stopped everything after a single crash. Both
+  were mine (the main chat's), and both were found by an agent whose job was to
+  break the script with a made-up referee.
+- **A paused web page made Tal about 70 times weaker for good.** The new play page
+  measures how fast the device is. If the page slept during that measurement, Tal
+  took the device for a very slow one, looked at about 67,000 positions a move
+  instead of 4 to 5 million, and never measured again. The page still said "Nothing held back".
+  Found by the second agent, repaired, and tested with a pause of 210 seconds.
+- **The teacher's scores had a flaw.** A chess position carries a counter for the
+  50-move rule, and Stockfish lowers its scores as that counter rises. Tal's
+  network cannot see the counter. Late in the count (80 single turns or more) the
+  scores in the newest practice games were only about half as large as they should
+  be. It matters more since the network plays the practice games itself (since today): 12% to 13% of those positions have a count of 20 or more, against 5% to
+  6% before. From this evening on, Stockfish is told that the counter is 0.
+  Networks 1 and 2 were trained on scores with this flaw.
+- **Messages lost.** One run of the data program this morning wrote its messages
+  nowhere, because the main chat started it without a log file. The data itself is
+  complete, and each batch has its own record.
+
+**Faster, with exactly the same play.** One agent made the listing of moves, the
+sliding pieces and the arithmetic of the network quicker. On a busy laptop Tal
+looked at about 22% more positions per processor tick without the network and at
+about 25% more with it. That is about a fifth less work for the same positions.
+(The message of the merge in git says "a quarter less". That is wrong.) It has to
+be measured again on a quiet laptop. That the play is the same was checked in two
+ways: the two `bench` totals, and 1,228 searches in which the new program and
+`tal-p2r1` printed the same scores, the same counts and the same moves.
+
+**A second network** was trained on 10.1 million positions (the first had
+6.9 million). On positions that neither has seen, its loss is about 7% lower (the
+loss measures how far the scores are from Stockfish's). That says nothing about
+strength yet. Its match decides.
+
+**Lesson.** The one who builds a thing tests what he thought of. Every one of these
+faults was found by somebody else, or by looking at old records with a new
+question.
