@@ -1,0 +1,16 @@
+match:        v0.2-step0-selfcheck
+started:      2026-12-24 12:57:58 UTC
+settings:     matches/v0.2-step0-selfcheck.conf at git commit bbcefed5e19c49023e8a9b75c84fce68dc355837
+engine 1:     Tal-dev-all-off
+  program:    builds/tal-v0.2-dev
+  reports as: id name Tal 0.2.0-dev
+  sha256:     a1c732509f5b8f8a1a713a38d2bb15fd648ccf43ba599c1f9dd614519aadce3b
+  built from: git commit 53b5772d16f5451f0664233dfec5006afbde30da
+engine 2:     Tal-0.1.0
+  program:    builds/tal-v0.1.0
+  reports as: id name Tal 0.1.0
+  sha256:     32a1a45c7e8c80e196b2bddb4f7cf4654ac99bffe6de9695a4f030a368854c7b
+  built from: git commit ea4a79622b9e680d19e1fa26a2516c90d0352a9f
+referee:      fastchess alpha 1.8.3 20261107-d7b47e8
+openings:     openings/8moves_v3.pgn sha256 5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e
+computer:     Apple A18 Pro, macOS 27.2.1

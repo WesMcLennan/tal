@@ -246,3 +246,32 @@ What the ladder says, and what it does not:
 - The four levels were not played under identical conditions: see each
   level's notes. A comparison of the search speeds across the levels is
   still owed.
+
+### Tal v0.2 development: five search techniques, one at a time
+
+Rules fixed before any game (`matches/README.md`, "The plan for Tal v0.2
+search steps"). Each technique is behind a switch and stays off unless its
+own test says PASS. These are **code changes**, not training. Games at
+8 seconds + 0.08 per move.
+
+Step 0, the self-check: **passed, the tests may start.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|---|
+| `v0.2-step0-selfcheck` | Tal-dev-all-off | Tal-0.1.0 | 8+0.08 | 400 | 137 / 131 / 132 | 50.6% | +4 (95% interval -24 to +32) |
+
+- What it checks: the development build with every new switch off should
+  play like frozen v0.1.0. If it did not, every later test would measure
+  something else as well.
+- The rule was: stop if the 95% interval does not include zero, or if any
+  game ends in a crash or an illegal move. The interval includes zero. No
+  game ended in a crash, an illegal move or a loss on time. Our count of the
+  saved games agrees with the referee's own count.
+- Honest limit: "equal within -24 to +32 Elo" is all that 400 games can
+  show. It does not prove that the two programs play the same moves.
+- Played 24 December 2026, 12:57 to 14:12, in one sitting, with no helpers
+  and no other match. The main chat looked in from 12:58 to 13:01 to write up
+  ladder level 2000 (short commands and one commit). Speed check in blocks of
+  20 games (`scripts/report-match.py`): no block of either program was more
+  than 10% away from its median. Over all 400 games the development build
+  searched 6.97 million positions a second and v0.1.0 7.00 million.

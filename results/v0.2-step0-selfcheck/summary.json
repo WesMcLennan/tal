@@ -1,0 +1,19 @@
+{
+  "match": "v0.2-step0-selfcheck",
+  "engine1": "Tal-dev-all-off",
+  "engine2": "Tal-0.1.0",
+  "games_expected": 400,
+  "games_played": 400,
+  "games_unfinished": 0,
+  "wins": 137,
+  "draws": 131,
+  "losses": 132,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 0,
+  "score": 0.50625,
+  "elo": 4.343171035283309,
+  "elo_low": -23.612096404325055,
+  "elo_high": 32.354907241271356,
+  "matches_referee_count": true
+}
