@@ -705,6 +705,10 @@ fn every_option_must_reach_the_engine() {
         ("builds/odd", "option.Colour=red".into(), "no option called 'Colour'"),
         // Which of the two would count?
         ("builds/tal", "option.Hash=8 option.Threads=1 option.Hash=16".into(), "option.Hash is there twice"),
+        // fastchess overwrites these with TC, the time for both engines.
+        ("builds/tal", "tc=5+0.05".into(), "'tc' in the options of one engine has no effect"),
+        ("builds/tal", "option.Hash=8 st=1".into(), "'st' in the options of one engine has no effect"),
+        ("builds/tal", "timemargin=100".into(), "'timemargin' in the options of one engine has no effect"),
         // These two would play with another program or name than the record says.
         ("builds/tal", "cmd=builds/old".into(), "'cmd' does not belong in the engine options"),
         ("builds/tal", "name=Other".into(), "'name' does not belong in the engine options"),
@@ -720,7 +724,7 @@ fn every_option_must_reach_the_engine() {
     // Good ones reach the referee exactly as they were written.
     for (id, program1, options1) in [
         ("good-tal", "builds/tal", "option.Hash=1 option.UseNullMove=true option.UseSee=false option.Threads=1 nodes=5000"),
-        ("good-old", "builds/old", "option.Hash=1024 depth=3 dir=/tmp"),
+        ("good-old", "builds/old", "option.Hash=1024 depth=3 dir=/tmp restart=on"),
         ("good-odd", "builds/odd", "option.Contempt=-100 option.Skill.Level=20 option.Style=Risky option.Note=any=thing option.Clear=true"),
     ] {
         project.settle(id, program1, options1, "option.Hash=8");
@@ -737,13 +741,16 @@ fn every_refusal_can_be_seen_when_the_normal_output_is_thrown_away() {
     // The scripts that play several matches in a row run this one with its
     // normal output thrown away. A refusal has to be visible all the same.
     let project = Project::new();
-    project.settle("nets", "builds/tal", "", "");
+    project.settle("nets", "builds/tal", "option.EvalFile=nets/constant.talnet", "");
     let settings = project.read("matches/nets.conf");
 
     project.write("matches/nets.conf", settings.replace("SEED=1", "SEED=2").as_bytes());
     project.expect_refusal("nets", "its settings must be committed to git first");
     for (old, new, complaint) in [
         ("SEED=1\n", "", "the setting SEED is missing"),
+        // Without a check, these two would play without the network.
+        ("ENGINE1_OPTIONS=", "ENGINE1_OPTION=", "ENGINE1_OPTION is not a setting of a match"),
+        ("ENGINE2_NAME=Two\n", "ENGINE2_NAME=Two\nENGINE1_OPTIONS=\"\"\n", "ENGINE1_OPTIONS is there twice"),
         ("MATCH_ID=nets", "MATCH_ID=\"my nets\"", "a MATCH_ID cannot contain a space"),
         ("ENGINE1_CMD=builds/tal", "ENGINE1_CMD=builds/none", "engine program not found"),
         ("BOOK=openings/book.pgn", "BOOK=openings/none.pgn", "opening file not found"),

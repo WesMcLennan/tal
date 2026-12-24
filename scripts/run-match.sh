@@ -44,12 +44,22 @@ if ! git ls-files --error-unmatch "$CONF" >/dev/null 2>&1 || ! git diff --quiet 
     refuse "its settings must be committed to git first, unchanged."
 fi
 
-# Settings every match file must define.
+# Settings every match file must define, and settings it may leave out.
+NEEDED="MATCH_ID ENGINE1_NAME ENGINE1_CMD ENGINE2_NAME ENGINE2_CMD TC ROUNDS CONCURRENCY SEED BOOK"
+OPTIONAL="ENGINE1_OPTIONS ENGINE2_OPTIONS SPRT"
 MATCH_ID="" ENGINE1_NAME="" ENGINE1_CMD="" ENGINE1_OPTIONS=""
 ENGINE2_NAME="" ENGINE2_CMD="" ENGINE2_OPTIONS=""
 TC="" ROUNDS="" CONCURRENCY="" SEED="" BOOK="" SPRT=""
+# A misspelt name would be ignored, and a second line for the same setting would
+# replace the first one, both without a word.
+seen=" "
+for name in $(sed -nE 's/^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$CONF"); do
+    case " $NEEDED $OPTIONAL " in *" $name "*) ;; *) refuse "$name is not a setting of a match, but it is in $CONF." ;; esac
+    case "$seen" in *" $name "*) refuse "$name is there twice in $CONF." ;; esac
+    seen+="$name "
+done
 source "$CONF"
-for name in MATCH_ID ENGINE1_NAME ENGINE1_CMD ENGINE2_NAME ENGINE2_CMD TC ROUNDS CONCURRENCY SEED BOOK; do
+for name in $NEEDED; do
     [ -n "${!name}" ] || refuse "the setting $name is missing from $CONF."
 done
 # It becomes part of the paths of the network copies described below, and
@@ -98,7 +108,10 @@ check_words() { # <engine options>
         name="${word%%=*}"
         case "$word" in
             option.?*=*) ;; # an option of the engine
-            args=* | depth=* | dir=* | nodes=* | plies=* | restart=* | st=* | tc=* | timemargin=*) ;; # for fastchess itself
+            args=* | depth=* | dir=* | nodes=* | plies=* | restart=*) ;; # for fastchess itself
+            st=* | tc=* | timemargin=*) # fastchess overwrites these with TC
+                refuse "'$name' in the options of one engine has no effect. TC sets the time for both."
+                ;;
             *=*) refuse "'$name' does not belong in the engine options. An option of the engine is written option.<name>=<value>." ;;
             *) refuse "'$word' in the engine options has no '='. Options are separated by spaces, so neither a name nor a path can contain a space." ;;
         esac
