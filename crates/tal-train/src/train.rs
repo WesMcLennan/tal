@@ -18,9 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tal_core::nnue::checksum;
-use tal_core::position::Position;
 use tal_data::blocklist::BlockList;
-use tal_data::record::{Record, RESULT_UNKNOWN};
+use tal_data::openings::load_list;
 use tal_data::rng::Rng;
 
 use crate::artificial::ARTIFICIAL_WARNING;
@@ -29,7 +28,6 @@ use crate::config::{check_config, config_text, Start};
 use crate::data::{Batches, Checked, DataFile, Split};
 use crate::log::{check_log, grouped, table_header, table_line, Log, Training};
 use crate::manifest::Manifests;
-use crate::mirror::mirror;
 use crate::optimizer::{learning_rate, AdamW};
 use crate::overlap::Overlap;
 use crate::recipe::{self, Program};
@@ -392,29 +390,12 @@ impl Blocked {
     }
 }
 
-/// Reads the block-list, if one was given. A list that is known to lack
-/// something is refused, because the data would pass the comparison with it
-/// all the same.
-///
-/// The first version of `tal-data blocklist` left out the mirror images of
-/// the test positions, which the network cannot tell from the positions
-/// themselves. Its lists look just like good ones, but one position gives
-/// them away. The test openings begin with the usual starting position, so it
-/// is on the list. Then its mirror image has to be there too.
+/// Reads the block-list, if one was given. A list that does not protect the
+/// test positions is refused, because the data would pass the comparison with
+/// it all the same.
 fn read_blocklist(options: &Options) -> Result<Option<Blocked>, String> {
     let Some(path) = &options.blocklist else { return Ok(None) };
-    let list = BlockList::load(path)?;
-    if list.is_empty() {
-        return Err(format!("the block-list {} is empty, so comparing with it proves nothing", path.display()));
-    }
-    let start = Record::from_position(&Position::startpos(), 0, RESULT_UNKNOWN, 0, 0)?;
-    if list.contains_record(&start) && !list.contains_record(&mirror(&start)) {
-        return Err(format!(
-            "the block-list {} lacks the mirror images of the test positions (colours swapped, board turned upside \
-             down). To the network they are the same positions. Make the list again with 'tal-data blocklist'",
-            path.display()
-        ));
-    }
+    let list = load_list(path)?;
     Ok(Some(Blocked { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), list }))
 }
 

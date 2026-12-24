@@ -94,8 +94,8 @@ pub fn load_list(path: &Path) -> Result<BlockList, String> {
     let start = Record::from_position(&Position::startpos(), 0, RESULT_UNKNOWN, 0, 0)?;
     if list.contains_record(&start) && !list.contains_record(&mirror(&start)) {
         return Err(format!(
-            "{} lacks the mirror images of the test positions, so it was made by an old version of this program. \
-             Make it again with 'tal-data blocklist'",
+            "{} lacks the mirror images of the test positions, so it was made by an old version of \
+             'tal-data blocklist'. Make it again with the present one",
             path.display()
         ));
     }

@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tal_data::blocklist::BlockList;
+use tal_data::openings::load_list;
 use tal_data::record::{SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
 
 use crate::args::Settings;
@@ -83,7 +84,9 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     Ok(summary(settings, totals.numbers(), threads, seconds))
 }
 
-/// Reads the block-list. `None` means the user said `--no-blocklist`.
+/// Reads the block-list. `None` means the user said `--no-blocklist`. A list
+/// that does not protect the test positions, such as an empty one, is an error.
+/// If no protection is really what is wanted, there is a flag to say so.
 fn load_blocklist(file: Option<&Path>) -> Result<BlockList, String> {
     let Some(file) = file else {
         console::remark(
@@ -91,13 +94,7 @@ fn load_blocklist(file: Option<&Path>) -> Result<BlockList, String> {
         );
         return Ok(BlockList::empty());
     };
-    let list = BlockList::load(file)?;
-    if list.is_empty() {
-        // An empty list protects nothing. If that is really what is wanted,
-        // there is a flag to say so.
-        return Err(format!("the block-list {} has no positions on it", file.display()));
-    }
-    Ok(list)
+    load_list(file)
 }
 
 /// One entry for every thread that will play games: its own label engine, or

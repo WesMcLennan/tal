@@ -3,16 +3,18 @@
 //! Tal is tested on the openings in `openings/8moves_v3.pgn`. If the network
 //! had studied those same positions, the test would flatter it, like sitting
 //! an exam after seeing the questions. So every position reached in the test
-//! openings goes on a list, and every tool that makes training data skips
-//! the positions on it.
+//! openings goes on a list, together with its mirror image, which the network
+//! cannot tell from it (`mirror.rs` explains why). Every tool that makes training
+//! data skips the positions on the list.
 //!
 //! This file owns two things, so that all tools agree:
 //!
 //! * **the key**: which positions count as "the same";
 //! * **the file**: how a list is stored on disk.
 //!
-//! Building the list from the opening file is done elsewhere (it needs a
-//! reader for chess notation).
+//! Building the list from the opening file is done in `openings.rs` (it needs a
+//! reader for chess notation). Tools should also get their list from there, with
+//! `openings::load_list`: it refuses lists that do not protect the test positions.
 //!
 //! # What counts as the same position
 //!

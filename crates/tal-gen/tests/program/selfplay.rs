@@ -127,6 +127,12 @@ fn files_with_neighbouring_seeds_have_no_position_in_common() {
     assert_eq!(one.intersection(&two).count(), 0);
 }
 
+/// The usual starting position and its mirror image.
+const START_AND_IMAGE: [&str; 2] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+];
+
 #[test]
 fn positions_on_the_block_list_are_left_out_and_counted() {
     let folder = Folder::new("blocklist");
@@ -134,12 +140,13 @@ fn positions_on_the_block_list_are_left_out_and_counted() {
     succeed(folder.tal_gen(&format!("selfplay --out all.bin --no-blocklist {same}")));
     let all = folder.records("all.bin");
 
-    // Put three positions on a list that are known to occur, and one that is
-    // not (the starting position: random moves come first).
+    // Put three positions on a list that are known to occur, and two that are
+    // not: the starting position (random moves come first) and its mirror
+    // image, without which the list would be refused.
     let known = [0, all.len() / 2, all.len() - 1].map(|i| record_key(&all[i]));
-    let start = position_key(&Position::startpos()).unwrap();
-    let list = BlockList::from_keys(vec![known[0], known[1], known[2], start]);
-    assert_eq!(list.len(), 4);
+    let start = START_AND_IMAGE.map(|fen| position_key(&Position::from_fen(fen).unwrap()).unwrap());
+    let list = BlockList::from_keys([&known[..], &start].concat());
+    assert_eq!(list.len(), 5);
     list.save(&folder.path("list.bin")).unwrap();
 
     succeed(folder.tal_gen(&format!("selfplay --out filtered.bin --blocklist list.bin {same}")));
@@ -150,7 +157,7 @@ fn positions_on_the_block_list_are_left_out_and_counted() {
     let manifest = folder.manifest("filtered.bin");
     assert_eq!(manifest["dropped_blocklist"], (all.len() - expected.len()).to_string());
     assert_eq!(manifest["blocklist"], "list.bin");
-    assert_eq!(manifest["blocklist_positions"], "4");
+    assert_eq!(manifest["blocklist_positions"], "5");
     assert_eq!(folder.manifest("all.bin")["dropped_blocklist"], "0");
 }
 
@@ -301,7 +308,13 @@ fn a_block_list_that_cannot_protect_anything_is_refused() {
 
     // One without a single position on it.
     BlockList::empty().save(&folder.path("list.bin")).unwrap();
-    assert!(complaint().contains("no positions"));
+    assert!(complaint().contains("empty block-list"));
+
+    // One like the first that were made: the starting position is on it, the
+    // mirror image is not.
+    let start = position_key(&Position::from_fen(START_AND_IMAGE[0]).unwrap()).unwrap();
+    BlockList::from_keys(vec![start, 1, 2]).save(&folder.path("list.bin")).unwrap();
+    assert!(complaint().contains("lacks the mirror images"));
     assert_eq!(folder.files(), ["list.bin"]);
 }
 
