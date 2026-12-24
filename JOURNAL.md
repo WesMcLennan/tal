@@ -380,8 +380,8 @@ be measured again on a quiet laptop. That the play is the same was checked in tw
 ways: the two `bench` totals, and 1,228 searches in which the new program and
 `tal-p2r1` printed the same scores, the same counts and the same moves.
 
-**A second network** was trained on 10.1 million positions (the first had
-6.9 million). On positions that neither has seen, its loss is about 7% lower (the
+**A second network** was trained on 10.1 million positions
+(the first had 6.9 million). On positions that neither has seen, its loss is about 7% lower (the
 loss measures how far the scores are from Stockfish's). That says nothing about
 strength yet. Its match decides.
 
