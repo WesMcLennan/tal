@@ -228,7 +228,7 @@ impl Checkpoint {
         let notes = &self.optimizer;
         let weights = [&self.weights, &notes.average, &notes.average_square];
         if !(self.validation_loss.is_finite() && weights.iter().all(|numbers| numbers.all_finite())) {
-            return Err("some weights or the loss are not normal numbers any more, so the training has gone wrong".to_string());
+            return Err("some weights or the loss are not normal numbers any more. The training went wrong".to_string());
         }
         Ok(())
     }

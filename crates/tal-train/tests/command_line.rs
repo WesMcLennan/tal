@@ -1054,6 +1054,7 @@ fn data_has_to_fit_its_manifest() {
     make_data(&folder, 3000);
     let good = fs::read(folder.path("data.bin")).unwrap();
     let train = |run: &str| format!("train --run {run} {QUICK} --train 2000");
+    let baseline = "baseline --data data.bin --val 500";
 
     // `make-test-data` writes a manifest in the style of `tal-gen`. One other
     // bit anywhere in the file is noticed: in the training part (0 to 1999),
@@ -1062,11 +1063,15 @@ fn data_has_to_fit_its_manifest() {
         let mut changed = good.clone();
         changed[number * RECORD_BYTES + 24] ^= 1; // the lowest bit of its score
         fs::write(folder.path("data.bin"), &changed).unwrap();
-        let error = fails(&folder, 1, &train("run"));
-        assert!(error.contains("not the file that data.bin.manifest.txt describes"), "example {number}: {error}");
+        for command in [&train("run"), baseline] {
+            let error = fails(&folder, 1, command);
+            assert!(error.contains("not the file that data.bin.manifest.txt describes"), "example {number}: {error}");
+        }
     }
     fs::write(folder.path("data.bin"), &good).unwrap();
     succeeds(&folder, &train("by-gen"));
+    let out = succeeds(&folder, baseline);
+    assert!(out.contains("Manifest: data.bin.manifest.txt gives the same FNV-1a checksum as "), "{out}");
 
     // The style of `tal-data`, which uses another checksum.
     let mut sum = Sha256::new();

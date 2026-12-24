@@ -18,6 +18,7 @@ use tal_train::data::{DataFile, Split};
 use tal_train::export::write_network;
 use tal_train::flags::Flags;
 use tal_train::log::grouped;
+use tal_train::manifest::Manifests;
 use tal_train::settings::Given;
 use tal_train::train::{self, Options};
 use tal_train::validation::{how_to_compare, Baselines};
@@ -88,7 +89,8 @@ tal-train check-net --checkpoint <file> --net <file.talnet> --data <file>
 
 tal-train baseline --data <file>
     Prints the validation loss of the old hand-typed evaluation, to compare a
-    network with, and that of always answering \"equal\".
+    network with, and that of always answering \"equal\". As with train, the
+    file must fit its manifest if it has one.
       --val <count>        validation examples, from the end of the file
                            (default 1000000)
       --lambda <number>    as for train (default 1). Must be the one of the
@@ -282,7 +284,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
 
 fn baseline_command(words: &[String]) -> Result<(), Trouble> {
     let flags = Flags::read(words, &["--data", "--val", "--lambda", "--threads"], &[]).map_err(Trouble::Usage)?;
-    let data = flags.path("--data").map_err(Trouble::Usage)?;
+    let path = flags.path("--data").map_err(Trouble::Usage)?;
     // The other settings play no part here; the defaults only have to pass
     // the same checks as for training.
     let given = Given {
@@ -294,8 +296,9 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
     let settings = given.for_new_run().map_err(Trouble::Usage)?;
     let threads = threads(&flags).map_err(Trouble::Usage)?;
     let baseline = || -> Result<(), String> {
-        let mut data = DataFile::open(&data)?;
+        let mut data = DataFile::open(&path)?;
         let split = Split::new(data.examples(), settings.train, settings.validation)?;
+        let (_, origin) = Manifests::find(&path, None)?.compare(&mut data)?;
         let part = data.check_part(split.validation.clone(), None, |_| ())?;
         let baselines = Baselines::measure(&mut data, split.validation, settings.lambda, threads)?;
         println!(
@@ -308,6 +311,7 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
             println!("{line}");
         }
         println!("{}", how_to_compare(settings.lambda));
+        println!("Manifest: {origin}");
         if let Some(warning) = baselines.warning() {
             eprintln!("{warning}");
         }
