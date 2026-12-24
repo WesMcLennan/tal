@@ -1,0 +1,17 @@
+# Rust build output
+/target/
+
+# Downloaded tools and built engine binaries.
+# Recreate them with scripts/setup-tools.sh and scripts/build-release.sh
+/tools/
+/builds/
+
+# macOS clutter
+.DS_Store
+
+# Local, per-machine Claude settings
+.claude/settings.local.json
+
+# The opening set is downloaded by scripts/setup-tools.sh, not stored in git
+/openings/*.pgn
+/openings/*.zip
