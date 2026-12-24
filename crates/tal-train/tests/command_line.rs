@@ -214,7 +214,9 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
 
     // The three-way check: the numbers it prints must be plausible.
     let check = succeeds(&folder, "check-net --run run --net run.talnet --data data.bin --threads 2");
-    assert!(check.ends_with("\nThe trainer and the engine agree.\n"), "{check}");
+    let good_news = "\n\nAll 98,689 numbers in the file are the trained weights, rounded.\n\
+                     The trainer and the engine agree.\n";
+    assert!(check.ends_with(good_news), "{check}");
     let number = |start: &str, column: usize| -> f64 {
         let line = check.lines().find(|line| line.trim_start().starts_with(start)).expect(start);
         line[start.len()..].split_whitespace().rev().nth(column).unwrap().parse().unwrap()
@@ -875,8 +877,8 @@ fn losses_with_different_lambdas_are_not_mixed_up() {
     let folder = TempFolder::new("lambda-losses");
     make_data(&folder, 2800);
     let mut records = read_records(&folder, "data.bin");
-    for (i, record) in records.iter_mut().enumerate() {
-        record.result = (i % 3) as u8;
+    for record in &mut records {
+        record.result = if record.score > 0 { RESULT_WIN } else { RESULT_LOSS };
     }
     write_records(&folder, "data.bin", &records);
     succeeds(&folder, &format!("train --run mix {QUICK} --lambda 0.5"));
@@ -1111,6 +1113,58 @@ fn damaged_data_stops_a_run_before_it_starts() {
     assert!(fails(&folder, 1, &format!("train --run run {QUICK}")).contains("31 bytes"));
 
     assert!(!folder.path("run").exists(), "a refused run left a folder behind");
+}
+
+#[test]
+fn check_net_fails_whenever_something_is_wrong() {
+    // `check-net` stands between training and playing, and scripts only see
+    // its exit code. So each thing it can find is shown to it once.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("check-net");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run run {QUICK}"));
+    succeeds(&folder, "export --run run --out good.talnet");
+    let good_news = "The trainer and the engine agree.";
+    let check = "check-net --data data.bin --threads 1";
+    assert!(succeeds(&folder, &format!("{check} --run run --net good.talnet")).contains(good_news));
+    let refused = |rest: &str| {
+        let outcome = run(&folder, &format!("{check} {rest}"));
+        assert_eq!(outcome.code, Some(1), "{rest}: {}", outcome.err);
+        assert!(!outcome.out.contains(good_news), "{rest}: {}", outcome.out);
+        outcome.err
+    };
+
+    // A mistake in the export: the two halves of the output weights swapped.
+    // The file is in order, the engine reads it without complaint, and the
+    // trainer agrees with the engine about what it says. It just is not the
+    // network that was trained.
+    let mut network = Network::from_bytes(&fs::read(folder.path("good.talnet")).unwrap()).unwrap();
+    network.output_weights.swap(0, 1);
+    fs::write(folder.path("swapped.talnet"), network.to_bytes()).unwrap();
+    let error = refused("--run run --net swapped.talnet");
+    assert!(error.contains("numbers in the network file are not the trained weights"), "{error}");
+    assert!(error.contains("The first: W2[0][0]"), "{error}");
+
+    // The scores are not the ones that were measured during training.
+    let mut state = load(&folder, "run", 4);
+    state.validation_loss += 0.000_001;
+    fs::create_dir(folder.path("altered")).unwrap();
+    let altered = state.save(&folder.path("altered")).unwrap();
+    let error = refused(&format!("--checkpoint {} --net good.talnet", altered.display()));
+    assert!(error.contains("saved with the checkpoint"), "{error}");
+
+    // Training that went wrong: far too large steps push the weights to
+    // their limits, and most scores to the engine's highest or lowest.
+    // Trainer and engine agree about them, but that says nothing.
+    succeeds(&folder, &format!("train --run ruined {QUICK} --lr 0.9 --final-lr 0.9"));
+    succeeds(&folder, "export --run ruined --out ruined.talnet");
+    let error = refused("--run ruined --net ruined.talnet");
+    assert!(error.contains("20000 centipawns"), "{error}");
+
+    // No training at all: the random starting weights.
+    succeeds(&folder, "export --checkpoint run/checkpoint-000.bin --out random.talnet");
+    let error = refused("--checkpoint run/checkpoint-000.bin --net random.talnet");
+    assert!(error.contains("always answering \"equal\""), "{error}");
 }
 
 #[test]

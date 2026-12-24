@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tal_core::nnue::{Network, FILE_BYTES};
+use tal_core::nnue::FILE_BYTES;
 use tal_train::artificial::{self, ARTIFICIAL_WARNING};
 use tal_train::check::{compare, Difference};
 use tal_train::checkpoint::{self, Checkpoint};
@@ -75,9 +75,13 @@ tal-train export --checkpoint <file> --out <file.talnet>
 
 tal-train check-net --run <folder> --net <file.talnet> --data <file>
 tal-train check-net --checkpoint <file> --net <file.talnet> --data <file>
-    Scores the validation examples of the run in three ways: with the trained
-    weights, with the rounded weights, and with the engine's own whole-number
-    arithmetic. Fails if the last two differ by more than rounding explains.
+    Shows what the engine makes of the network. Every number in the file is
+    compared with its trained weight. Then the validation examples of the run
+    are scored in three ways: with the trained weights, with the rounded
+    weights, and with the engine's own whole-number arithmetic. Fails if the
+    numbers are wrong, if the last two ways differ by more than dropped
+    fractions explain, if rounding spoils the network, or if the network is of
+    no use anyway.
       --threads <count>    default: one for every processor core
 
 tal-train baseline --data <file>
@@ -229,8 +233,7 @@ fn check_command(words: &[String]) -> Result<(), Trouble> {
 
 fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result<(), String> {
     let state = source.load()?;
-    let bytes = std::fs::read(net).map_err(|e| format!("cannot read {}: {e}", net.display()))?;
-    let network = Network::from_bytes(&bytes).map_err(|e| format!("{}: {e}", net.display()))?;
+    let file = std::fs::read(net).map_err(|e| format!("cannot read {}: {e}", net.display()))?;
 
     // The examples must be the ones that were set aside in this run. In any
     // other file, or any other part, there could be examples the network was
@@ -243,7 +246,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
     }
 
     let lambda = state.settings.lambda;
-    let report = compare(&state.weights, &network, &mut data, split.validation, lambda, threads)?;
+    let report = compare(&state.weights, &file, &mut data, split.validation, lambda, threads)?;
     println!("{} validation examples, scored in three ways:", grouped(report.examples));
     println!("  (a) the trainer's decimals with the trained weights");
     println!("  (b) the trainer's decimals with the rounded weights");
@@ -260,6 +263,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
     println!("  (a) {:.8}", report.loss_trained);
     println!("  (b) {:.8}", report.loss_rounded);
     println!("  (c) {:.8}   <- this is what will play", report.loss_engine);
+    println!("      {:.8}   for always answering \"equal\"", report.loss_equal);
     warn_about_artificial_data(&state);
 
     let verdict = report.verdict()?;
