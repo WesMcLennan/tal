@@ -484,3 +484,34 @@ Attempt 1, the confirmation match: **training made Tal stronger.**
   that time (network side 5.12 and 5.30 against a median of 5.57), others do
   not (5.25 and 5.36 between 17:00 and 17:10, when the main chat was idle).
   Both sides are slowed alike by anything the laptop does.
+
+Attempt 1, the outside check: **the gain holds against Stockfish.**
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `net-a1-vs-sf19-elo2000-fast` | Stockfish 19, `UCI_Elo` 2000 | 10+0.1 | 200 | 178 / 6 / 16 | 90.5% | +392 (95% interval +324 to +490) |
+
+- Tal with the network scored 90.5% against Stockfish 19 set to 2000 at time
+  control 10+0.1. Tal v0.1.0 with the hand-typed evaluation scored 69.5%
+  against the same setting (+143, 95% interval +94 to +198; see the ladder
+  above). The gain comes from **training**, not from a code change.
+- The two gaps differ by roughly 250 Elo. That is the difference of two
+  measured gaps, and its own error margin was not worked out. It is smaller
+  than the +387 measured against Tal's own old evaluation, as expected: a gap
+  measured against oneself flatters.
+- Honest limits. The 2000 is the number on Stockfish's dial: not a human
+  rating and not a rating for Tal. Stockfish 19 was also the network's
+  teacher, so it is not a wholly independent judge. The two Tals are
+  different program files (`builds/tal-v0.1.0` and `builds/tal-p2r1`) with
+  the same search: without a network both give the same `bench` total.
+- Size of what played: program 569,840 bytes plus network 197,420 bytes,
+  against Stockfish's 99,771,448.
+- No crashes, illegal moves or losses on time by either engine. Our count of
+  the saved games agrees with the referee's own count. Speed check in blocks
+  of 20 games (`scripts/report-match.py`): no block of either engine was
+  more than 10% away from its median. Played 24 December 2026, 17:14 to
+  17:56, in one sitting, with nothing else running; the main chat looked in
+  from 17:15 to 17:16.
+- With this the test of attempt 1 is complete: trial clean, sequential test
+  PASS, confirmation +387 (95% interval +342 to +442), outside check 90.5%.
+  The network is kept.
