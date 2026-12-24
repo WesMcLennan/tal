@@ -49,6 +49,10 @@ count. Ten games of the 1800 match were played the evening before the rest, four
 of them on a busy laptop. Both are in [RESULTS.md](RESULTS.md), with every other
 match, how each was played and what went wrong.
 
+Size, because strength per byte is one of this project's goals: Tal 0.1.0 is
+one program file of 495,088 bytes with no neural network. In these matches it
+used one processor thread and 32 MB for its hash table.
+
 Tal is far weaker than the top engines. Stockfish at full strength is the
 strongest chess engine, and it is open source too. Tal uses it only as a
 separate program: as an opponent in tests, and to score training positions.

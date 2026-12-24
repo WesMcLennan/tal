@@ -23,6 +23,31 @@ throwaway games played while building the match scripts were not kept.)
 Settings for every match are in `matches/`, saved to git before the match was
 played. Every game is in `results/<match>/games.pgn`.
 
+## Sizes of what played
+
+Strength per byte has been a goal of the project since 24 December 2026, so
+size is reported with strength. Bytes of each file as it played, read from
+the files on 24 December 2026:
+
+| What | File | Bytes |
+|---|---|---|
+| Tal v0.1.0: the ladder, hand-typed evaluation, no network | `builds/tal-v0.1.0` | 495,088 |
+| Development build for the v0.2 search steps | `builds/tal-v0.2-dev` | 513,824 |
+| Build for the first network (plays with or without one) | `builds/tal-p2r1` | 569,840 |
+| Network of attempt 1 | `nets/tal-r1-a1.talnet` | 197,420 |
+| For scale: the opponent, Stockfish 19 as installed on this laptop | `stockfish` | 99,771,448 |
+
+- A side that plays with the network needs both files: 569,840 + 197,420 =
+  767,260 bytes.
+- 100,912 of the 569,840 bytes of `builds/tal-p2r1` are a table of names
+  that is only used for finding faults (measured by removing it from a
+  copy). Most of the rest is not chess: roughly two thirds of the program's
+  code is the Rust language's own library code (worked out from that table
+  of names, so only roughly).
+- Load: in every match so far each engine used one processor thread and
+  32 MB for its hash table. The time control is given with each match.
+- Size says nothing by itself. Stockfish is far bigger and far stronger.
+
 ## Matches
 
 Played on 23 and 24 December 2026 on an Apple A18 Pro laptop, two games at a
