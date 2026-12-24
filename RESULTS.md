@@ -446,3 +446,41 @@ Attempt 1, the sequential test: **PASS. The network is kept.**
   bigger than it is against others. The outside check is against
   Stockfish 19, which was also the network's teacher, so it is not a wholly
   independent judge. And this is one network from one training run.
+
+Attempt 1, the confirmation match: **training made Tal stronger.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|---|
+| `net-a1-confirm` | Tal-net-a1 | Tal-handtyped | 10+0.1 | 400 | 342 / 38 / 20 | 90.2% | +387 (95% interval +342 to +442) |
+
+- Tal with the network of attempt 1 scored 90.2% against the same program
+  with the hand-typed evaluation, in 400 games at 10+0.1. Elo difference
+  +387, 95% interval +342 to +442. The gain comes from **training**
+  (supervised learning: the network copies Stockfish's scores), not from a
+  code change: the program file is the same on both sides.
+- The plan, fixed before any network was trained, allows the sentence
+  "training made Tal stronger" if the whole 95% interval of this match is
+  above zero. It is.
+- This match had a fixed length: all 400 games were played whatever the
+  score. So, unlike the sequential test before it, its Elo figure may be
+  quoted.
+- What the figure is not. It is the gap between two versions of one program,
+  at one time control, on one laptop. It is **not** a rating. A gap measured
+  against oneself usually shrinks against other engines, because two
+  versions of one engine share blind spots. The outside check against
+  Stockfish follows.
+- Size of what played: the same program on both sides (569,840 bytes), and
+  on the network side the network file as well (197,420 bytes).
+- No crashes, illegal moves or losses on time by either side. Our count of
+  the saved games agrees with the referee's own count.
+- The network side searched 5.52 million positions a second, the hand-typed
+  side 6.53 million. Speed check in blocks of 20 games
+  (`scripts/report-match.py`): no block of either side was more than 10% away
+  from its median.
+- Played 24 December 2026, 15:47 to 17:14, in one sitting, with no helpers
+  and no other match. Not perfectly quiet, stated plainly: the main chat
+  wrote up the sequential test until about 15:50 and did some
+  other work from about 16:05 to 16:30. Some of the slowest blocks fall in
+  that time (network side 5.12 and 5.30 against a median of 5.57), others do
+  not (5.25 and 5.36 between 17:00 and 17:10, when the main chat was idle).
+  Both sides are slowed alike by anything the laptop does.

@@ -1,1 +1,2 @@
 KEPT: the test said PASS and was clean (attempt 1 of 1 listed in nets/README.md; at a 5% error rate about one useless network in twenty passes). Losses on time by the other side, which counted as wins: 0.
+CONFIRMATION: Elo +386.6 (95% interval +342.3 to +442.4), 400 of 400 games. The confirmation match allows the sentence 'training made Tal stronger': the whole 95% interval is above zero.
