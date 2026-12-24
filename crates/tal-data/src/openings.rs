@@ -72,17 +72,25 @@ pub fn collect(input: impl BufRead) -> Result<Openings, String> {
     Ok(Openings { games, positions, different: reached.len() as u64, list })
 }
 
-/// Reads a block-list from disk, and refuses one that is known to be
-/// incomplete.
+/// Reads a block-list from disk, and refuses one that does not protect the
+/// test positions.
 ///
-/// The first version of the `blocklist` command left the mirror images out.
-/// Its lists look just like good ones, and would let positions into the
+/// An empty list would make every position look harmless.
+///
+/// And the first version of the `blocklist` command left the mirror images
+/// out. Its lists look just like good ones, and would let positions into the
 /// training data that the network cannot tell from test positions. One
 /// position gives them away. Games normally begin with the usual starting
 /// position, so it is on every list, and then its mirror image (the same
 /// board with Black to move) has to be there too.
 pub fn load_list(path: &Path) -> Result<BlockList, String> {
     let list = BlockList::load(path)?;
+    if list.is_empty() {
+        return Err(format!(
+            "{} is an empty block-list. It would let the test openings into the training data",
+            path.display()
+        ));
+    }
     let start = Record::from_position(&Position::startpos(), 0, RESULT_UNKNOWN, 0, 0)?;
     if list.contains_record(&start) && !list.contains_record(&mirror(&start)) {
         return Err(format!(

@@ -76,12 +76,6 @@ pub fn finish(
 pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     let program = Program::running()?;
     let list = load_list(&settings.blocklist)?;
-    if list.is_empty() {
-        return Err(format!(
-            "{} is an empty block-list. It would let the test openings into the training data",
-            settings.blocklist.display()
-        ));
-    }
     prepare_folder(&settings.out)?;
     let manifest_path = settings.out.join(MANIFEST_NAME);
     // If the run is interrupted, this is what remains.

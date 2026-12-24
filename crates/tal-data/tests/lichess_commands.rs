@@ -310,32 +310,43 @@ fn the_filter_needs_every_setting() {
 }
 
 #[test]
-fn the_filter_refuses_a_bad_block_list_and_a_used_folder() {
+fn the_filter_refuses_a_used_folder() {
     let folder = Folder::new("filter-refuses");
     let input = text(&samples(100, ScoresFrom::White));
     folder.write("buckets/notes.txt", "something of value");
     filter(&folder, "buckets", "white", "7", &input).failed(1, "is not empty");
     assert_eq!(folder.read_text("buckets/notes.txt"), "something of value");
+}
+
+#[test]
+fn no_command_works_with_a_bad_block_list() {
+    let folder = Folder::new("bad-list");
+    let input = text(&samples(100, ScoresFrom::White));
+    folder.write("records.bin", "");
+    let (list, records) = (folder.arg("list.bin"), folder.arg("records.bin"));
+    let all_refuse = |clue: &str| {
+        filter(&folder, "buckets", "white", "7", &input).failed(1, clue);
+        tal_data(&["survey-lichess", "--blocklist", &list], &input).failed(1, clue);
+        tal_data(&["stats", &records, "--blocklist", &list], b"").failed(1, clue);
+        assert!(!folder.path("buckets").exists(), "it should not even have started");
+    };
 
     let mut damaged = blocklist().to_bytes();
     damaged[20] ^= 1;
     folder.write("list.bin", damaged);
-    filter(&folder, "a", "white", "7", &input).failed(1, "damaged");
+    all_refuse("damaged");
+    // Nothing is on it, so everything would seem to be fine.
     folder.write("list.bin", BlockList::empty().to_bytes());
-    filter(&folder, "b", "white", "7", &input).failed(1, "empty block-list");
-    // A list from before mirror images were added to it: the starting position
-    // is there, the same with Black to move is not.
+    all_refuse("empty block-list");
+    // From before mirror images were added: the starting position is there,
+    // the same with Black to move is not.
     let start = position_key(&Position::startpos()).unwrap();
-    let old_list = BlockList::from_keys(vec![start]);
-    folder.write("list.bin", old_list.to_bytes());
-    filter(&folder, "c", "white", "7", &input).failed(1, "lacks the mirror images");
-    tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).failed(1, "lacks the mirror images");
-    folder.write("none.bin", "");
-    let stats = ["stats", &folder.arg("none.bin"), "--blocklist", &folder.arg("list.bin")];
-    tal_data(&stats, b"").failed(1, "lacks the mirror images");
-    assert!(!folder.path("c").exists());
+    folder.write("list.bin", BlockList::from_keys(vec![start]).to_bytes());
+    all_refuse("lacks the mirror images");
+    // Not there at all. (The filter's helper above would make a new one.)
     std::fs::remove_file(folder.path("list.bin")).unwrap();
-    tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).failed(1, "cannot read");
+    tal_data(&["survey-lichess", "--blocklist", &list], &input).failed(1, "cannot read");
+    tal_data(&["stats", &records, "--blocklist", &list], b"").failed(1, "cannot read");
 }
 
 #[test]
