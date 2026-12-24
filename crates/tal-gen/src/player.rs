@@ -4,11 +4,10 @@
 //! fixed number of positions. No clock is involved: a fast computer and a
 //! slow one, or a busy one and an idle one, choose exactly the same moves.
 
+use tal_core::eval::AnyEval;
 use tal_core::game::Game;
 use tal_core::search::{Features, Limits, Score, SearchControl, Searcher};
 use tal_core::types::Move;
-
-use crate::evaluation::AnyEval;
 
 /// What a player says about a position when asked for a move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -132,9 +132,8 @@ fn problem_with(game: &Game, judge: &mut dyn Player) -> Result<Option<Refusal>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evaluation::AnyEval;
     use crate::player::{SearchPlayer, Thought};
-    use tal_core::eval::PstEval;
+    use tal_core::eval::{AnyEval, PstEval};
     use tal_core::types::Move;
 
     /// A judge that gives prepared answers instead of searching, and remembers

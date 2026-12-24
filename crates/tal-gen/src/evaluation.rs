@@ -3,34 +3,19 @@
 //! An "evaluation" is the part of the engine that puts a number on a position
 //! without looking ahead. The search calls it thousands of times per move.
 //!
-//! # THE ONE PLACE TO CHANGE when the fast network evaluator arrives
-//!
-//! `docs/phase2-design.md`, sections 4.1 and 4.2, describes a fast network
-//! evaluator (`NetEval`) and a type that can hold either kind (`AnyEval`).
-//! They are being written separately, in `tal-core`. Until the two are merged,
-//! this file has stand-ins with the same names that are used in the same way.
-//! The stand-in scores positions with `Network::evaluate`, the reference
-//! version: slow, but correct.
-//!
-//! To swap in the fast one, in this file and nowhere else:
-//!
-//! 1. delete everything between the two "STAND-IN" lines, and the lines;
-//! 2. take away the `//` in front of the two "WHEN MERGING" lines.
-//!
-//! Both versions must give the same score for every position, so the swap
-//! must not change the data. A test in `tests/program/selfplay.rs` compares
-//! whichever version is in use with the reference. To see it on real data,
-//! run `tal-gen` with `--net` and the same seed before and after: the two
-//! output files must be identical, byte for byte.
+//! Both kinds are the engine's own code, the same that plays Tal's matches:
+//! `PstEval` and `NetEval`, and `AnyEval`, which holds whichever is in use. A
+//! network is worked out by `NetEval`, the fast version, which must give the
+//! same score for every position as `Network::evaluate`, the slow and simple
+//! one. A test in `tests/program/selfplay.rs` makes games with a network and
+//! checks them against the slow one.
 
 use std::fs;
 use std::path::Path;
 
-use tal_core::eval::{Evaluator, PstEval};
+use tal_core::eval::{AnyEval, Evaluator, PstEval};
+use tal_core::net_eval::NetEval;
 use tal_core::nnue::Network;
-
-//pub use tal_core::eval::AnyEval; // WHEN MERGING
-//use tal_core::net_eval::NetEval; // WHEN MERGING
 
 /// The evaluation asked for on the command line. Loaded once for all games.
 pub struct EvalChoice {
@@ -67,65 +52,6 @@ impl EvalChoice {
         &self.description
     }
 }
-
-// ---------------- STAND-IN: delete from here when merging ----------------
-
-use tal_core::position::Position;
-
-/// Either kind of evaluation, chosen when the program runs.
-#[derive(Clone, Debug)]
-pub enum AnyEval {
-    Pst(PstEval),
-    Net(Box<NetEval>),
-}
-
-impl AnyEval {
-    /// The same evaluation with an empty memory. (The stand-ins have none.)
-    pub fn fresh(&self) -> AnyEval {
-        self.clone()
-    }
-}
-
-impl Evaluator for AnyEval {
-    fn evaluate(&mut self, pos: &Position) -> i32 {
-        match self {
-            AnyEval::Pst(eval) => eval.evaluate(pos),
-            AnyEval::Net(eval) => eval.evaluate(pos),
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            AnyEval::Pst(eval) => eval.name(),
-            AnyEval::Net(eval) => eval.name(),
-        }
-    }
-}
-
-/// Scores positions with the network's slow reference version.
-#[derive(Clone, Debug)]
-pub struct NetEval {
-    net: Network,
-}
-
-impl NetEval {
-    pub fn new(net: Network) -> Result<NetEval, String> {
-        net.check_ranges()?;
-        Ok(NetEval { net })
-    }
-}
-
-impl Evaluator for NetEval {
-    fn evaluate(&mut self, pos: &Position) -> i32 {
-        self.net.evaluate(pos)
-    }
-
-    fn name(&self) -> &'static str {
-        "network (slow reference version)"
-    }
-}
-
-// ---------------- STAND-IN: delete up to here when merging ---------------
 
 #[cfg(test)]
 mod tests {
