@@ -26,6 +26,8 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use tal_core::position::Position;
+
 use crate::blocklist::{record_key, BlockList};
 use crate::manifest::{bare_name, beside, prepare_output, Manifest, Program, VALID};
 use crate::mirror::mirror;
@@ -68,6 +70,28 @@ pub fn collect(input: impl BufRead) -> Result<Openings, String> {
     let reached = BlockList::from_keys(keys);
     let list = BlockList::from_keys([reached.keys(), &mirrored].concat());
     Ok(Openings { games, positions, different: reached.len() as u64, list })
+}
+
+/// Reads a block-list from disk, and refuses one that is known to be
+/// incomplete.
+///
+/// The first version of the `blocklist` command left the mirror images out.
+/// Its lists look just like good ones, and would let positions into the
+/// training data that the network cannot tell from test positions. One
+/// position gives them away. Games normally begin with the usual starting
+/// position, so it is on every list, and then its mirror image (the same
+/// board with Black to move) has to be there too.
+pub fn load_list(path: &Path) -> Result<BlockList, String> {
+    let list = BlockList::load(path)?;
+    let start = Record::from_position(&Position::startpos(), 0, RESULT_UNKNOWN, 0, 0)?;
+    if list.contains_record(&start) && !list.contains_record(&mirror(&start)) {
+        return Err(format!(
+            "{} lacks the mirror images of the test positions, so it was made by an old version of this program. \
+             Make it again with 'tal-data blocklist'",
+            path.display()
+        ));
+    }
+    Ok(list)
 }
 
 /// What the check of the saved games looked at.
@@ -147,7 +171,7 @@ pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, St
     let saved = check_saved_games(results, &openings.list)?;
 
     openings.list.save(out)?;
-    if BlockList::load(out)? != openings.list {
+    if load_list(out)? != openings.list {
         return Err(format!("{} does not read back as it was written", out.display()));
     }
 
@@ -188,7 +212,6 @@ pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tal_core::position::Position;
 
     const TWO_GAMES: &str = "[Event \"?\"]\n\n1. e4 e5 2. Nf3 1/2-1/2\n\n[Event \"?\"]\n\n1. e4 c5 1/2-1/2\n";
 

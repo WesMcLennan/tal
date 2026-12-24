@@ -17,7 +17,9 @@
 //!
 //! Nothing is thrown away because of this. But whoever reads the trainer's
 //! numbers should know how large the effect is, so `shuffle` counts these
-//! positions and writes the number into the pool's manifest.
+//! positions and writes the number into the pool's manifest. It looks at
+//! everything before the border. If the trainer uses only a part of that,
+//! the true number is smaller.
 
 use std::path::Path;
 

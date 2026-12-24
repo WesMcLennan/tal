@@ -23,6 +23,7 @@ use crate::buckets::{BucketWriter, MANIFEST_NAME};
 use crate::input::InputFile;
 use crate::lichess::{Reason, SCORE_CUTOFF};
 use crate::manifest::{bare_name, Manifest, Program, INCOMPLETE, INVALID, VALID};
+use crate::openings::load_list;
 use crate::point_of_view::ScoresFrom;
 use crate::pretty::with_commas;
 use crate::record::{Record, RESULT_UNKNOWN, SOURCE_LICHESS_EVALS};
@@ -74,7 +75,7 @@ pub fn finish(
 /// Reads the stream, writes the buckets, and judges the run as a whole.
 pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     let program = Program::running()?;
-    let list = BlockList::load(&settings.blocklist)?;
+    let list = load_list(&settings.blocklist)?;
     if list.is_empty() {
         return Err(format!(
             "{} is an empty block-list. It would let the test openings into the training data",

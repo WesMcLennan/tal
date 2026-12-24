@@ -304,6 +304,7 @@ pub fn find_legal_move(pos: &Position, wanted: Coordinates) -> Option<Move> {
             // The rook stands three squares to the king's right, or four to
             // its left.
             mv.from() == wanted.from
+                && wanted.promotion.is_none()
                 && match mv.flag() {
                     FLAG_KING_CASTLE => wanted.to == mv.from() + 3,
                     FLAG_QUEEN_CASTLE => wanted.to + 4 == mv.from(),
@@ -508,6 +509,8 @@ mod tests {
             assert_eq!(found(&fen, text), Some((meaning.to_string(), false)), "{text}");
             // The other common spelling means the same.
             assert_eq!(found(&fen, meaning), Some((meaning.to_string(), false)));
+            // Castling promotes nothing.
+            assert_eq!(found(&fen, &format!("{text}q")), None);
             // Without the right to castle there is no such move.
             assert_eq!(found(&format!("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R {side} - -"), text), None);
         }

@@ -102,6 +102,16 @@ pub fn filter_args(list: &str, out: &str, scores_from: &str, seed: &str, lines: 
 
 pub const INPUT_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
+/// The mirror image of a position, made from text alone: the ranks in reverse
+/// order, capital letters for small ones, the other side to move. Castling
+/// rights and en passant are left out.
+pub fn mirrored(fen: &str) -> String {
+    let fields: Vec<&str> = fen.split(' ').collect();
+    let swapped = |c: char| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
+    let ranks: Vec<String> = fields[0].split('/').rev().map(|rank| rank.chars().map(swapped).collect()).collect();
+    format!("{} {} - -", ranks.join("/"), if fields[1] == "w" { "b" } else { "w" })
+}
+
 /// How many lines there are, counting a last one without a line break.
 pub fn count_lines(input: &[u8]) -> usize {
     input.split_inclusive(|byte| *byte == b'\n').count()

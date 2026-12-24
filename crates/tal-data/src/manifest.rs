@@ -163,7 +163,7 @@ pub fn bare_name(file: &Path) -> String {
 
 /// Gets ready to write `file`: makes its folder if needed, and refuses if
 /// the file or its manifest is already there. Nothing is ever overwritten:
-/// some of these files take hours to make.
+/// some of these files take long to make.
 pub fn prepare_output(file: &Path) -> Result<(), String> {
     for path in [file.to_path_buf(), beside(file)] {
         if path.exists() {

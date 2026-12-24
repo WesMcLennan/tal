@@ -12,6 +12,7 @@
 //! block-list is worked out here from the text of the FEN and of the move,
 //! not with the code that is being tested.
 
+use super::mirrored;
 use tal_core::movegen::legal_moves;
 use tal_core::position::Position;
 use tal_core::types::Move;
@@ -45,11 +46,14 @@ pub struct Samples {
 }
 
 /// The positions these tests put on the block-list: the usual starting
-/// position and everything that can come from it in one move.
+/// position, everything that can come from it in one move, and the mirror
+/// images of all of these.
 fn blocked_positions() -> Vec<Position> {
     let start = Position::startpos();
     let after_one_move = legal_moves(&start).iter().map(|mv| start.play(mv).unwrap()).collect::<Vec<_>>();
-    [vec![start], after_one_move].concat()
+    let positions = [vec![start], after_one_move].concat();
+    let images = positions.iter().map(|pos| Position::from_fen(&mirrored(&pos.to_fen())).unwrap()).collect();
+    [positions, images].concat()
 }
 
 pub fn blocklist() -> BlockList {

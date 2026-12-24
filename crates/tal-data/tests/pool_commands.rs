@@ -3,7 +3,7 @@
 
 mod common;
 use common::samples::{blocklist, Samples};
-use common::{filter_args, tal_data, Answer, Folder};
+use common::{filter_args, mirrored, tal_data, Answer, Folder};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -212,15 +212,11 @@ fn positions_that_are_not_new_are_counted() {
     assert!(count(10).unwrap_err().contains("holds only 9 records"));
 }
 
-/// A position as the player to move sees it, as text: if it is Black, the
-/// ranks in reverse order and capital letters for small ones.
+/// A position as the player to move sees it, as text. If that is Black, it is
+/// the mirror image, in which White is to move.
 fn as_the_mover_sees_it(fen: &str) -> String {
-    let (board, rest) = fen.split_once(' ').unwrap();
-    if rest.starts_with('w') {
-        return board.to_string();
-    }
-    let swapped = |c: char| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
-    board.split('/').rev().map(|rank| rank.chars().map(swapped).collect::<String>()).collect::<Vec<_>>().join("/")
+    let position = if fen.contains(" b ") { mirrored(fen) } else { fen.to_string() };
+    position.split(' ').next().unwrap().to_string()
 }
 
 #[test]

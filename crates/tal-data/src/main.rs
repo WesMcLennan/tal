@@ -257,7 +257,7 @@ fn dump(args: &Args) -> Result<(), Failure> {
 
 /// The block-list, for the commands that can do without one.
 fn optional_blocklist(args: &Args) -> Result<Option<BlockList>, Failure> {
-    args.optional("--blocklist").map(|path| BlockList::load(Path::new(path))).transpose().map_err(Failure::Job)
+    args.optional("--blocklist").map(|path| openings::load_list(Path::new(path))).transpose().map_err(Failure::Job)
 }
 
 /// The text another program pipes in. If nobody does, waiting for it would

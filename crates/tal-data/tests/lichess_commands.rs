@@ -7,6 +7,8 @@ use common::{count_lines, filter_args, tal_data, Answer, Folder, INPUT_SHA256};
 
 use std::io::{BufRead, Read};
 
+use tal_core::position::Position;
+use tal_data::blocklist::{position_key, BlockList};
 use tal_data::buckets::bucket_path;
 use tal_data::filter::{self, Settings};
 use tal_data::input::InputFile;
@@ -127,7 +129,7 @@ fn the_manifest_says_how_the_data_was_made() {
         &format!("program file: tal-data{}", std::env::consts::EXE_SUFFIX),
         &format!("program sha256: {program_sha}"),
         "block-list file: list.bin",
-        "block-list keys: 21",
+        "block-list keys: 42",
         &format!("block-list sha256: {list_sha}"),
         "depth cut-off: 24",
         "score cut-off: 2000",
@@ -319,8 +321,19 @@ fn the_filter_refuses_a_bad_block_list_and_a_used_folder() {
     damaged[20] ^= 1;
     folder.write("list.bin", damaged);
     filter(&folder, "a", "white", "7", &input).failed(1, "damaged");
-    folder.write("list.bin", tal_data::blocklist::BlockList::empty().to_bytes());
+    folder.write("list.bin", BlockList::empty().to_bytes());
     filter(&folder, "b", "white", "7", &input).failed(1, "empty block-list");
+    // A list from before mirror images were added to it: the starting position
+    // is there, the same with Black to move is not.
+    let start = position_key(&Position::startpos()).unwrap();
+    let old_list = BlockList::from_keys(vec![start]);
+    folder.write("list.bin", old_list.to_bytes());
+    filter(&folder, "c", "white", "7", &input).failed(1, "lacks the mirror images");
+    tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).failed(1, "lacks the mirror images");
+    folder.write("none.bin", "");
+    let stats = ["stats", &folder.arg("none.bin"), "--blocklist", &folder.arg("list.bin")];
+    tal_data(&stats, b"").failed(1, "lacks the mirror images");
+    assert!(!folder.path("c").exists());
     std::fs::remove_file(folder.path("list.bin")).unwrap();
     tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).failed(1, "cannot read");
 }
