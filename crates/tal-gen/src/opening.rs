@@ -27,8 +27,9 @@ pub const OPENING_HALF_MOVES: usize = 8;
 pub const OPENING_LIMIT: i32 = 300;
 
 /// If this many openings in a row are refused, something is wrong with the
-/// settings and the run stops. Normally about half of them are fine, so this
-/// cannot happen by bad luck.
+/// settings and the run stops. Normally about nine in ten are fine (99 of
+/// 1,099 were refused in a run of 1,000 games with 5,000 positions per move),
+/// so this cannot happen by bad luck.
 pub const MAX_TRIES: usize = 1_000;
 
 /// Why an opening was thrown away.

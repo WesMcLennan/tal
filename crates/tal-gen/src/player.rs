@@ -5,7 +5,7 @@
 //! slow one, or a busy one and an idle one, choose exactly the same moves.
 
 use tal_core::game::Game;
-use tal_core::search::{Limits, Score, SearchControl, Searcher};
+use tal_core::search::{Features, Limits, Score, SearchControl, Searcher};
 use tal_core::types::Move;
 
 use crate::evaluation::AnyEval;
@@ -43,10 +43,19 @@ pub struct SearchPlayer {
 
 impl SearchPlayer {
     /// A new player with an empty hash table (the search's memory of
-    /// positions it has already looked at) and the default search switches.
+    /// positions it has already looked at).
     pub fn new(eval: AnyEval, nodes: u64, hash_mb: usize) -> SearchPlayer {
-        SearchPlayer { searcher: Searcher::new(eval, hash_mb), nodes }
+        let mut searcher = Searcher::new(eval, hash_mb);
+        searcher.features = search_switches();
+        SearchPlayer { searcher, nodes }
     }
+}
+
+/// Which search techniques are switched on: Tal's defaults. The manifest
+/// writes them down, because they shape the data and the defaults may change
+/// in a later version.
+pub fn search_switches() -> Features {
+    Features::default()
 }
 
 impl Player for SearchPlayer {

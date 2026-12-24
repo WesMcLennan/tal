@@ -11,12 +11,22 @@
 //!
 //! The files, in the order a run uses them:
 //!
+//! * `args`       - reading the command line, and the help text
 //! * `evaluation` - which evaluation Tal plays with: hand-typed or a network
 //! * `player`     - choosing a move by searching a fixed number of positions
 //! * `opening`    - the random first moves of each game
 //! * `game`       - playing a game to its end and picking positions to save
+//! * `run`        - many games at once, written down in a fixed order
+//! * `totals`     - adding up what happened, and checking that it adds up
+//! * `output`     - writing the data file safely
+//! * `manifest`   - the text file that says how the data was made
 
+pub mod args;
 pub mod evaluation;
 pub mod game;
+pub mod manifest;
 pub mod opening;
+pub mod output;
 pub mod player;
+pub mod run;
+pub mod totals;
