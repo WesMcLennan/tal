@@ -3,6 +3,13 @@
 **Status: approved to build on 23 December 2026 ("Start Phase 2"). Nothing
 described here has played a recorded game yet.**
 
+Deliberate limits of round 1, so nobody mistakes them for oversights: the
+network is small (128 totals) and looks only at where the pieces are; it
+trains on the teacher's score alone (the game result is recorded but its
+weight is 0 for the Lichess source, which has no results); and the search is
+the unchanged v0.1.0 search. Bigger networks, result mixing and the
+play-train-test loop come after round 1 has an answer.
+
 This is the working contract for everyone (people and AI agents) writing
 Phase 2 code. It fixes things
 exactly enough that separately written parts fit together. The beginner
@@ -283,8 +290,9 @@ ignored, because the network cannot see them. The key is
 `tal_core::nnue::checksum` (FNV-1a) of the first 24 bytes of the position's
 `Record` (occupied squares and pieces) followed by one byte for the side to
 move (0 White, 1 Black). `tal_data::blocklist` owns this function and the
-file format (a sorted list of `u64` keys, little-endian); everything that
-needs the block-list calls it.
+file format (the text `TALBLOCK`, a count, the sorted keys, then a checksum;
+all little-endian); everything that needs the block-list calls it. It is
+already written.
 
 Honest limit, to be stated in `nets/README.md`: these are normal openings, so
 training data will still contain positions that arise *after* them.
@@ -423,13 +431,14 @@ time losses.
 
 Shared pieces are written first and committed, so separately written parts
 start from the same definitions: `nnue.rs` (3.2 to 3.6, the reference
-scoring), `tal_data::record` (5.1) and `tal_data::rng`.
+scoring), `tal_data::record` (5.1), `tal_data::rng` and
+`tal_data::blocklist` (the key and the file of 5.5).
 
 | Work package | Owns |
 |---|---|
 | Engine | `NetEval`, `AnyEval`, UCI `EvalFile`, `bench`, `run-match.sh` hashing, tests 3–5 and 13 |
 | Trainer | `crates/tal-train/` (6), tests 7–9 |
-| Data | `crates/tal-data/` except `record.rs` and `rng.rs` (5.2 to 5.6), tests 11–12 |
+| Data | `crates/tal-data/` except `record.rs`, `rng.rs` and `blocklist.rs` (5.2 to 5.6), tests 11–12 |
 | Self-play | `crates/tal-gen/` (5.7) |
 
 A package does not edit another package's files. Needed changes to shared
