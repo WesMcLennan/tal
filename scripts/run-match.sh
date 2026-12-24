@@ -2,7 +2,8 @@
 # Plays one match from a settings file:  scripts/run-match.sh matches/<name>.conf
 #
 # Honesty guard: the settings file must already be committed to git, unchanged.
-# That way the settings are on record before any game is played.
+# That way the settings are on record before any game is played. The same goes
+# for every neural network that plays.
 #
 # Safe to interrupt. Run the same command again and it carries on from the
 # last saved point. Everything goes to results/<MATCH_ID>/:
@@ -11,8 +12,11 @@
 #   log.txt               what fastchess printed
 #   versions.txt          exact versions of everything involved
 #   match.conf            copy of the settings used
+#   network-1.talnet      copy of the neural network of engine 1, if it has one,
+#   network-2.talnet      and of engine 2. The match is played with these copies.
 #   summary.md / .json    the result, written when the match finishes
 #   DONE                  marker: the match is complete
+#   SPOILED               marker: the match can never have a result. Says why.
 #
 # Optional setting SPRT (for example "elo0=0 elo1=20 alpha=0.05 beta=0.05")
 # turns the match into a sequential test: it stops as soon as the evidence
@@ -28,9 +32,16 @@ source scripts/env.sh
 
 CONF="${1:?usage: scripts/run-match.sh matches/<name>.conf}"
 
-if ! git ls-files --error-unmatch "$CONF" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$CONF"; then
-    echo "Refusing to run: $CONF must be committed to git first, unchanged."
+# Says why there will be no match, and stops. This goes to standard error,
+# because the scripts that play several matches in a row throw the normal output
+# away, and then nobody would know why they stopped.
+refuse() {
+    echo "Refusing to run ${MATCH_ID:-$CONF}: $*" >&2
     exit 1
+}
+
+if ! git ls-files --error-unmatch "$CONF" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$CONF"; then
+    refuse "its settings must be committed to git first, unchanged."
 fi
 
 # Settings every match file must define.
@@ -39,11 +50,13 @@ ENGINE2_NAME="" ENGINE2_CMD="" ENGINE2_OPTIONS=""
 TC="" ROUNDS="" CONCURRENCY="" SEED="" BOOK="" SPRT=""
 source "$CONF"
 for name in MATCH_ID ENGINE1_NAME ENGINE1_CMD ENGINE2_NAME ENGINE2_CMD TC ROUNDS CONCURRENCY SEED BOOK; do
-    if [ -z "${!name}" ]; then
-        echo "Setting $name is missing from $CONF"
-        exit 1
-    fi
+    [ -n "${!name}" ] || refuse "the setting $name is missing from $CONF."
 done
+# It becomes part of the paths of the network copies described below, and
+# fastchess's engine options cannot hold a path with a space in it.
+case "$MATCH_ID" in
+    *[[:space:]]*) refuse "a MATCH_ID cannot contain a space." ;;
+esac
 
 OUT="results/$MATCH_ID"
 STATE="$PWD/$OUT/fastchess-state.json"
@@ -52,6 +65,9 @@ mkdir -p "$OUT"
 if [ -f "$OUT/DONE" ]; then
     echo "$MATCH_ID is already finished. See $OUT/summary.md"
     exit 0
+fi
+if [ -f "$OUT/SPOILED" ]; then
+    refuse "$(cat "$OUT/SPOILED")"
 fi
 
 # A path with a slash is a file in this project; a bare name is looked up on PATH.
@@ -64,101 +80,208 @@ resolve() {
 E1="$(resolve "$ENGINE1_CMD")"
 E2="$(resolve "$ENGINE2_CMD")"
 for engine in "$E1" "$E2"; do
-    if [ ! -x "$engine" ]; then
-        echo "Engine program not found: '$engine'"
-        exit 1
-    fi
+    [ -x "$engine" ] || refuse "engine program not found: '$engine'"
 done
-if [ ! -f "$BOOK" ]; then
-    echo "Opening file not found: $BOOK (run scripts/setup-tools.sh)"
-    exit 1
-fi
+[ -f "$BOOK" ] || refuse "opening file not found: $BOOK (run scripts/setup-tools.sh)"
+
+sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# --- Engine options
+#
+# A match must never quietly run with other settings than the ones on record.
+
+# Stops unless each word in a list of engine options is of a kind that makes
+# sense. The list is split into words in the same way as for fastchess below.
+check_words() { # <engine options>
+    local word name seen=" "
+    for word in $1; do
+        name="${word%%=*}"
+        case "$word" in
+            option.?*=*) ;; # an option of the engine
+            args=* | depth=* | dir=* | nodes=* | plies=* | restart=* | st=* | tc=* | timemargin=*) ;; # for fastchess itself
+            *=*) refuse "'$name' does not belong in the engine options. An option of the engine is written option.<name>=<value>." ;;
+            *) refuse "'$word' in the engine options has no '='. Options are separated by spaces, so neither a name nor a path can contain a space." ;;
+        esac
+        case "$seen" in *" $name "*) refuse "$name is there twice in the options of one engine." ;; esac
+        seen+="$name "
+    done
+}
+
+# Stops unless the engine has every option it is given and allows the value.
+#
+# fastchess compares the options with the list an engine prints after `uci`. If
+# one is not on it (capitals count), or its value is not allowed, fastchess
+# leaves it out, puts a warning in its log and plays on. A match that was meant
+# to test a setting would then be played without it.
+check_options() { # <engine program> <engine options>
+    local program="${1#"$PWD"/}" listed word name value about min max
+    listed="$(printf 'uci\nquit\n' | "$1" 2>/dev/null || true)"
+    for word in $2; do
+        case "$word" in option.*) ;; *) continue ;; esac
+        name="${word%%=*}" value="${word#*=}"
+        name="${name#option.}"
+        # What the engine says about it: "spin default 16 min 1 max 1024".
+        about="$(awk -v start="option name $name type " \
+            'index($0, start) == 1 { print substr($0, length(start) + 1); exit }' <<<"$listed")"
+        case "$about" in
+            string*) ;; # any text will do
+            check*)
+                [ "$value" = true ] || [ "$value" = false ] ||
+                    refuse "$program wants 'true' or 'false' for $name, not '$value'."
+                ;;
+            spin*)
+                min="${about##* min }" max="${about##* max }"
+                min="${min%% *}" max="${max%% *}"
+                [[ "$value" =~ ^-?[0-9]+$ ]] && [ "$value" -ge "$min" ] && [ "$value" -le "$max" ] ||
+                    refuse "$program wants a whole number from $min to $max for $name, not '$value'."
+                ;;
+            combo*)
+                [[ "$about " == *" var $value "* ]] || refuse "$program does not allow '$value' for $name."
+                ;;
+            button*)
+                [ "$value" = true ] || refuse "$name of $program is a button. To press it, write option.$name=true."
+                ;;
+            *) refuse "$program has no option called '$name'." ;;
+        esac
+    done
+}
 
 # --- Neural networks
 #
-# A match must never quietly run with the wrong evaluation. So the network file
-# is checked before the first game and written down in versions.txt with its
-# fingerprint (sha256: any change to the file changes it). It is checked again
-# when the match is resumed, and once more when the last game is over: fastchess
-# has the engine read the file anew before every game, so a file replaced in the
-# middle of a match would change the player half way.
-
-refuse() {
-    echo "Refusing to run $MATCH_ID: $*" >&2
-    exit 1
-}
+# A match must never quietly run with the wrong evaluation either, and that is
+# easier to get wrong: fastchess has the engines read their networks again before
+# every game. If that were the file in nets/, anything that changed it during the
+# match (training again, going to another version in git) would change the player
+# half way through. If the file were gone, the engine would lose all the games
+# that are left within seconds.
+#
+# So every match is played with its own copies, which nobody has a reason to
+# touch. What they were is written in versions.txt, with a fingerprint (sha256:
+# any change to the file changes it). Should a copy differ from that later on,
+# nobody can tell any more which games were played with what. Then the match is
+# spoiled: it never gets a result, not even if the copy is put right again.
 
 # Prints the path of the network in a list of engine options, or nothing if
-# there is none. The list is split into words the same way as for fastchess
-# below.
-network_in() {
-    local word name path="" found=""
-    for word in $1; do
-        name="${word%%=*}"
-        case "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" in
-            *eval*) ;;
-            *) continue ;;
-        esac
-        # fastchess leaves out an option that the engine does not list under
-        # exactly this name, capitals included. It only puts a warning in its
-        # log and plays on, with the wrong evaluation.
-        [ "$name" = option.EvalFile ] || refuse "'$name' is not how to choose a network. Write option.EvalFile=<path>."
-        [ -z "$found" ] || refuse "option.EvalFile is there twice."
-        found=yes
-        path="${word#*=}"
-    done
-    [ -n "$found" ] || return 0
+# there is none.
+network_in() { # <engine options>
+    local word path="" folder=""
     for word in $1; do
         case "$word" in
-            dir=*) refuse "with $word the engine would look for its network in another folder." ;;
-            *=*) ;;
-            *) refuse "'$word' in the engine options has no '='. Options are separated by spaces, so the path of a network cannot contain a space. Rename the file or its folder." ;;
+            option.EvalFile= | "option.EvalFile=<empty>")
+                refuse "option.EvalFile has no value. Leave it out to play with the hand-typed evaluation."
+                ;;
+            option.EvalFile=*) path="${word#*=}" ;;
+            dir=*) folder="$word" ;;
         esac
     done
+    [ -n "$path" ] || return 0
+    [ -z "$folder" ] || refuse "with $folder the engine would look for its network in another folder."
     case "$path" in
-        "" | "<empty>") refuse "option.EvalFile has no value. Leave it out to play with the hand-typed evaluation." ;;
         /*) refuse "the path of a network must be relative to the project folder: $path" ;;
     esac
     [ -f "$path" ] || refuse "there is no network file $path in the project folder."
     echo "$path"
 }
-NETWORK1="$(network_in "$ENGINE1_OPTIONS")"
-NETWORK2="$(network_in "$ENGINE2_OPTIONS")"
 
-# Lets the engine load its network once, from the same folder and with the same
-# path as in the match. This also catches an older Tal that has never heard of
-# EvalFile: it would say nothing and play with the hand-typed evaluation.
-check_engine_loads() { # <engine program> <path of its network, or nothing>
+own_copy() { echo "$OUT/network-$1.talnet"; } # <engine number>
+
+# Makes the match's own copy of a network. What plays must be in git, byte for
+# byte, because a result is worth nothing if nobody can find out what was playing.
+make_own_copy() { # <engine number> <path of its network, or nothing>
+    local copy
+    copy="$(own_copy "$1")"
+    rm -f "$copy"
     [ -n "$2" ] || return 0
-    local answer
-    answer="$(printf 'setoption name EvalFile value %s\nquit\n' "$2" | "$1" 2>&1 || true)"
-    if ! grep -qF "info string evaluation: network $2, checksum " <<<"$answer"; then
-        refuse "${1#"$PWD"/} did not confirm that it loaded $2. It said: ${answer:-nothing}"
-    fi
+    cp "$2" "$copy"
+    git cat-file blob "HEAD:./$2" 2>/dev/null | cmp -s - "$copy" ||
+        refuse "the network $2 must be committed to git first, unchanged."
+    chmod a-w "$copy"
+}
+
+# Prints a list of engine options for fastchess: the same words, but with the
+# path of the match's own copy instead of the path in the settings.
+with_own_copy() { # <engine number> <engine options>
+    local word
+    for word in $2; do
+        case "$word" in option.EvalFile=*) word="option.EvalFile=$(own_copy "$1")" ;; esac
+        printf '%s ' "$word"
+    done
+}
+
+# Starts the engine once in the way the match will: from the same folder, with
+# the same options, then a new game and a search with a clock. After all that, it
+# has to say that it is using the network. (`eval` is a command of Tal's that is
+# not part of UCI.) This finds a damaged file. It would also find a Tal that takes
+# the network and then forgets it, or one that lists the option and ignores it.
+check_network_is_used() { # <engine number> <engine program> <path of its network, or nothing> <options with the copy>
+    [ -n "$3" ] || return 0
+    local copy commands word answer
+    copy="$(own_copy "$1")"
+    commands=$'uci\n'
+    for word in $4; do
+        case "$word" in option.*)
+            word="${word#option.}"
+            commands+="setoption name ${word%%=*} value ${word#*=}"$'\n'
+            ;;
+        esac
+    done
+    commands+=$'ucinewgame\nisready\nposition startpos\ngo wtime 1000 btime 1000 winc 10 binc 10\neval\nquit\n'
+    answer="$(printf '%s' "$commands" | "$2" 2>&1 || true)"
+    grep -qF "static evaluation (network $copy, checksum " <<<"$answer" ||
+        refuse "${2#"$PWD"/} does not use the network $3. The last thing it said was: $(tail -3 <<<"$answer")"
 }
 
 # The line about a network in versions.txt. Nothing if there is no network.
-network_line() { # <engine number> <path of its network, or nothing>
+network_line() { # <engine number> <path of its network, or nothing> <file to take the fingerprint of>
     [ -n "$2" ] || return 0
-    echo "  network $1:  $2 sha256 $(shasum -a 256 "$2" | cut -d' ' -f1)"
+    echo "  network $1:  $2 sha256 $(sha256 "$3")"
 }
 
-# Stops unless the networks are the ones in versions.txt: the same paths for
-# the same engines, and the same bytes in the files.
-check_networks() { # <what to say if they are not>
+# Stops unless the settings still name the networks in versions.txt: the same
+# paths for the same engines, and the same bytes in the files. If they do not,
+# nothing has gone wrong yet, so this refusal is not for ever.
+check_same_networks() {
     local recorded now
     recorded="$(grep '^  network [12]: ' "$OUT/versions.txt" || true)"
-    now="$(network_line 1 "$NETWORK1" && network_line 2 "$NETWORK2")"
-    if [ "$now" != "$recorded" ]; then
-        printf '%s\nWhen the match started:\n%s\nNow:\n%s\n' "$1" "${recorded:-  no network}" "${now:-  no network}" >&2
-        exit 1
-    fi
+    now="$(network_line 1 "$NETWORK1" "$NETWORK1" && network_line 2 "$NETWORK2" "$NETWORK2")"
+    [ "$now" = "$recorded" ] || refuse "the networks are not the ones it started with. Put them back to resume it.
+When the match started:
+${recorded:-  no network}
+Now:
+${now:-  no network}"
 }
+
+spoil() { # <why>
+    {
+        echo "This match is spoiled. $1"
+        echo "Noticed on $(date '+%Y-%m-%d %H:%M:%S'). It can never have a result."
+        echo "To play it again, commit settings with another MATCH_ID."
+    } >"$OUT/SPOILED"
+    echo "$MATCH_ID: $(cat "$OUT/SPOILED")" >&2
+    exit 1
+}
+
+# Spoils the match unless its own copies are still what versions.txt says.
+check_own_copies() {
+    local number recorded copy
+    for number in 1 2; do
+        recorded="$(sed -n "s/^  network $number: .* sha256 //p" "$OUT/versions.txt")"
+        [ -n "$recorded" ] || continue
+        copy="$(own_copy "$number")"
+        [ -f "$copy" ] || spoil "$copy is gone, so some games may have been played without it."
+        [ "$(sha256 "$copy")" = "$recorded" ] ||
+            spoil "$copy is not the network the match started with, so some games may have been played with another one."
+    done
+}
+
+check_words "$ENGINE1_OPTIONS"
+check_words "$ENGINE2_OPTIONS"
+NETWORK1="$(network_in "$ENGINE1_OPTIONS")"
+NETWORK2="$(network_in "$ENGINE2_OPTIONS")"
 
 # One match at a time: two at once would share the processor and spoil both.
 if pgrep -x fastchess >/dev/null; then
-    echo "Refusing to run: another match (fastchess) is already running."
-    exit 1
+    refuse "another match (fastchess) is already running."
 fi
 
 engine_id() { printf 'uci\nquit\n' | "$1" 2>/dev/null | grep '^id name' | head -1; }
@@ -166,17 +289,26 @@ engine_id() { printf 'uci\nquit\n' | "$1" 2>/dev/null | grep '^id name' | head -
 if [ -f "$STATE" ]; then
     # The engines must be exactly the ones the match started with.
     for engine in "$E1" "$E2"; do
-        if ! grep -q "sha256: *$(shasum -a 256 "$engine" | cut -d' ' -f1)" "$OUT/versions.txt"; then
-            echo "Refusing to resume $MATCH_ID: $engine is not the program this match started with."
-            exit 1
-        fi
+        grep -q "sha256: *$(sha256 "$engine")" "$OUT/versions.txt" ||
+            refuse "$engine is not the program this match started with."
     done
-    check_networks "Refusing to resume $MATCH_ID: the networks are not the ones this match started with."
+    check_own_copies
+    check_same_networks
     echo "=== resuming $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
     "$FASTCHESS" -config file="$STATE" outname="$STATE" >>"$OUT/log.txt" 2>&1
 else
-    check_engine_loads "$E1" "$NETWORK1"
-    check_engine_loads "$E2" "$NETWORK2"
+    check_options "$E1" "$ENGINE1_OPTIONS"
+    check_options "$E2" "$ENGINE2_OPTIONS"
+    # If the match is refused from here on, it leaves no copies behind.
+    trap 'rm -f "$(own_copy 1)" "$(own_copy 2)"' EXIT
+    make_own_copy 1 "$NETWORK1"
+    make_own_copy 2 "$NETWORK2"
+    PLAYED1="$(with_own_copy 1 "$ENGINE1_OPTIONS")"
+    PLAYED2="$(with_own_copy 2 "$ENGINE2_OPTIONS")"
+    check_network_is_used 1 "$E1" "$NETWORK1" "$PLAYED1"
+    check_network_is_used 2 "$E2" "$NETWORK2" "$PLAYED2"
+    trap - EXIT
+
     cp "$CONF" "$OUT/match.conf"
     {
         echo "match:        $MATCH_ID"
@@ -185,17 +317,17 @@ else
         echo "engine 1:     $ENGINE1_NAME"
         echo "  program:    ${E1#"$PWD"/}"
         echo "  reports as: $(engine_id "$E1")"
-        echo "  sha256:     $(shasum -a 256 "$E1" | cut -d' ' -f1)"
-        network_line 1 "$NETWORK1"
+        echo "  sha256:     $(sha256 "$E1")"
+        network_line 1 "$NETWORK1" "$(own_copy 1)"
         [ -f "$E1.commit" ] && echo "  built from: git commit $(cat "$E1.commit")"
         echo "engine 2:     $ENGINE2_NAME"
         echo "  program:    ${E2#"$PWD"/}"
         echo "  reports as: $(engine_id "$E2")"
-        echo "  sha256:     $(shasum -a 256 "$E2" | cut -d' ' -f1)"
-        network_line 2 "$NETWORK2"
+        echo "  sha256:     $(sha256 "$E2")"
+        network_line 2 "$NETWORK2" "$(own_copy 2)"
         [ -f "$E2.commit" ] && echo "  built from: git commit $(cat "$E2.commit")"
         echo "referee:      $("$FASTCHESS" --version | head -1)"
-        echo "openings:     $BOOK sha256 $(shasum -a 256 "$BOOK" | cut -d' ' -f1)"
+        echo "openings:     $BOOK sha256 $(sha256 "$BOOK")"
         echo "computer:     $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
     } >"$OUT/versions.txt"
 
@@ -205,10 +337,10 @@ else
     fi
 
     echo "=== starting $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
-    # shellcheck disable=SC2086  # the OPTIONS variables hold several words on purpose
+    # shellcheck disable=SC2086  # the PLAYED variables hold several words on purpose
     "$FASTCHESS" \
-        -engine cmd="$E1" name="$ENGINE1_NAME" $ENGINE1_OPTIONS \
-        -engine cmd="$E2" name="$ENGINE2_NAME" $ENGINE2_OPTIONS \
+        -engine cmd="$E1" name="$ENGINE1_NAME" $PLAYED1 \
+        -engine cmd="$E2" name="$ENGINE2_NAME" $PLAYED2 \
         -each tc="$TC" proto=uci \
         -openings file="$PWD/$BOOK" format=pgn order=random \
         -srand "$SEED" \
@@ -223,7 +355,7 @@ else
         >>"$OUT/log.txt" 2>&1
 fi
 
-check_networks "Not writing a result for $MATCH_ID: a network changed while the match was being played."
+check_own_copies
 python3 scripts/summarize-match.py "$OUT"
 touch "$OUT/DONE"
 echo "=== finished $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
