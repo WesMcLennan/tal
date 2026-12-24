@@ -58,16 +58,11 @@ fn loss_text(loss: f64) -> String {
 /// the run goes on from `state`.
 pub fn check_log(run: &Path, state: &Checkpoint) -> Result<(), String> {
     let path = run.join("log.txt");
-    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let columns = table_header(state.settings.lambda).split_whitespace().count();
-    let mut lines: Vec<Vec<&str>> = text.lines().map(|line| line.split_whitespace().collect()).collect();
-    lines.retain(|line| line.len() == columns);
+    let text = read(&path)?;
     for pass in 0..=state.passes_done {
-        // A pass that was done again has two lines. The last one counts.
-        let line = lines.iter().rev().find(|line| line[0] == pass.to_string());
-        let problem = match line {
+        let problem = match validation_loss(&text, state.settings.lambda, pass) {
             None => format!("has no line for pass {pass}"),
-            Some(line) if pass == state.passes_done && line[2] != loss_text(state.validation_loss) => {
+            Some(loss) if pass == state.passes_done && loss != loss_text(state.validation_loss) => {
                 format!("gives another validation loss for pass {pass} than its checkpoint")
             }
             Some(_) => continue,
@@ -85,6 +80,40 @@ pub fn check_log(run: &Path, state: &Checkpoint) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Finds the lowest validation loss of a run, as the log gives it, and the pass
+/// after which it was reached. If two passes are equal, the later one counts.
+///
+/// Which pass becomes a network may be decided by this number, but never by the
+/// result of a game (see the plan in `matches/README.md`). So the log names it,
+/// and nobody has to look for it.
+pub fn lowest_loss(run: &Path, lambda: f64, passes_done: u32) -> Result<(u32, String), String> {
+    let text = read(&run.join("log.txt"))?;
+    let mut lowest: Option<(f64, u32, &str)> = None;
+    for pass in 0..=passes_done {
+        let Some(loss) = validation_loss(&text, lambda, pass) else { continue };
+        let number: f64 = loss.parse().map_err(|_| format!("the log gives '{loss}' as a validation loss"))?;
+        if lowest.is_none_or(|(least, ..)| number <= least) {
+            lowest = Some((number, pass, loss));
+        }
+    }
+    let (_, pass, loss) = lowest.ok_or("the log gives no validation loss")?;
+    Ok((pass, loss.to_string()))
+}
+
+/// The validation loss after this pass, as the text of a log gives it.
+fn validation_loss(text: &str, lambda: f64, pass: u32) -> Option<&str> {
+    let columns = table_header(lambda).split_whitespace().count();
+    // A pass that was done again has two lines. The last one counts.
+    text.lines().rev().find_map(|line| {
+        let line: Vec<&str> = line.split_whitespace().collect();
+        (line.len() == columns && line[0] == pass.to_string()).then(|| line[2])
+    })
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
 /// The log file. Every line also goes to the screen.
@@ -199,6 +228,33 @@ mod tests {
             assert_eq!(line.len(), header.len());
             assert_eq!(line.split_whitespace().count(), header.split_whitespace().count());
         }
+    }
+
+    #[test]
+    fn the_lowest_loss_is_found() {
+        let folder = TempFolder::new("log-lowest");
+        let lowest = |lambda, passes| lowest_loss(folder.root(), lambda, passes);
+        assert!(lowest(1.0, 3).unwrap_err().contains("log.txt"), "there is no log yet");
+        // The lines of a run that broke off after pass 2 and did it again. The
+        // last line about a pass counts, and a remark is never a line of the
+        // table, even if it has as many words as one.
+        let table = |losses: &[(u32, f64)], score_only| {
+            let line = |&(pass, validation)| table_line(pass, None, &Losses { validation, score_only }) + "\n";
+            losses.iter().map(line).collect::<String>()
+        };
+        let text = |score_only| {
+            let first = table(&[(0, 0.5), (1, 0.25), (2, 0.01)], score_only);
+            let second = table(&[(2, 0.125), (3, 0.125), (4, 0.25)], score_only);
+            format!("# 3 0.00001 0.00001 0 0\n{first}# Going on after pass 1\n{second}# five 5 0.0001 0 0\n")
+        };
+        for (lambda, score_only) in [(1.0, None), (0.5, Some(0.0625))] {
+            fs::write(folder.path("log.txt"), text(score_only)).unwrap();
+            for (passes, pass, loss) in [(0, 0, 0.5), (1, 1, 0.25), (2, 2, 0.125), (3, 3, 0.125), (4, 3, 0.125)] {
+                assert_eq!(lowest(lambda, passes), Ok((pass, loss_text(loss))), "lambda {lambda}, {passes} passes");
+            }
+        }
+        fs::write(folder.path("log.txt"), "# nothing yet\n").unwrap();
+        assert!(lowest(1.0, 3).unwrap_err().contains("no validation loss"));
     }
 
     #[test]

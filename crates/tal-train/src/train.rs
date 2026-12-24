@@ -27,7 +27,7 @@ use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
 use crate::config::{check_config, config_text, Start};
 use crate::data::{Batches, Checked, DataFile, Split};
-use crate::log::{check_log, grouped, table_header, table_line, Log, Training};
+use crate::log::{check_log, grouped, lowest_loss, table_header, table_line, Log, Training};
 use crate::manifest::Manifests;
 use crate::optimizer::{learning_rate, AdamW};
 use crate::overlap::Overlap;
@@ -310,11 +310,17 @@ fn run_passes(
         let saved = state.save(&options.run)?;
 
         if state.is_finished() {
+            let (lowest, loss) = lowest_loss(&options.run, settings.lambda, pass)?;
+            log.line(&format!("# Lowest validation loss: {loss} after pass {lowest}"))?;
             log.line(&format!("# Finished after {pass} passes"))?;
             say!("The final state is in {}", saved.display());
+            if lowest != pass {
+                let path = options.run.join(checkpoint::file_name(lowest));
+                say!("The state with the lowest validation loss is in {}", path.display());
+            }
         } else if options.stop_after == Some(pass) {
             log.line(&format!("# Stopped after pass {pass} of {}, as asked with --stop-after", settings.passes))?;
-            say!("Go on with the same command plus --resume");
+            say!("To go on, give the same command with --resume and without --stop-after");
             return Ok(());
         }
     }

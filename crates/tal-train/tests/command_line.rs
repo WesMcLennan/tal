@@ -343,7 +343,10 @@ fn a_run_stopped_on_purpose_ends_like_one_without_a_break() {
     };
     assert_eq!(losses("whole"), losses("parts"));
     assert_eq!(losses("whole").len(), 5);
-    let log = fs::read_to_string(folder.path("parts/log.txt")).unwrap();
+    let read = |run: &str| fs::read_to_string(folder.path(run).join("log.txt")).unwrap();
+    let last_two = |run: &str| read(run).lines().rev().take(2).map(String::from).collect::<Vec<_>>();
+    assert_eq!(last_two("whole"), last_two("parts"));
+    let log = read("parts");
     assert_eq!(log.matches("# Stopped after pass").count(), 2);
     assert!(log.contains("# Going on after pass 1 with 2 threads"), "{log}");
     assert!(log.contains("# Going on after pass 3 with 1 threads"), "{log}");
@@ -359,6 +362,29 @@ fn a_run_stopped_on_purpose_ends_like_one_without_a_break() {
     ] {
         assert!(fails(&folder, 1, &line).contains(message));
     }
+}
+
+#[test]
+fn the_log_names_the_pass_with_the_lowest_validation_loss() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("lowest");
+    make_data(&folder, 3000);
+    // With only 100 examples the network soon learns them by heart. From then on
+    // it gets worse at all others, so the last pass is not the best one.
+    let settings = "--data data.bin --seed 7 --train 100 --val 500 --batch 20 --passes 20 --threads 2 --no-blocklist";
+    let out = succeeds(&folder, &format!("train --run few {settings}"));
+    let losses: Vec<f64> = (0..=20).map(|pass| load(&folder, "few", pass).validation_loss).collect();
+    let lowest = (0..=20).min_by(|a, b| losses[*a].total_cmp(&losses[*b])).unwrap();
+    assert!((1..20).contains(&lowest), "this test needs another example: {losses:?}");
+
+    let log = fs::read_to_string(folder.path("few/log.txt")).unwrap();
+    let end = format!(
+        "\n# Lowest validation loss: {:.8} after pass {lowest}\n# Finished after 20 passes\n",
+        losses[lowest]
+    );
+    assert!(log.ends_with(&end), "{log}");
+    let place = format!("The state with the lowest validation loss is in few/checkpoint-{lowest:03}.bin\n");
+    assert!(out.ends_with(&place), "{out}");
 }
 
 #[test]

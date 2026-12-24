@@ -393,8 +393,9 @@ saved with every run.
   position in the schedule). Interrupt and restart must give the same final
   bytes as an uninterrupted run.
 - **Logs:** `training/<run>/log.txt` gets one line per pass: training loss,
-  validation loss, examples per second, time. `config.txt` holds every
-  setting, the data manifest and the seed.
+  validation loss, examples per second, time. At the end it names the pass
+  with the lowest validation loss. `config.txt` holds every setting, the data
+  manifest and the seed.
 - **Baseline:** `tal-train` can print the validation loss of the hand-typed
   evaluation on the same examples, so "the network predicts the teacher
   better than the old evaluation" is a number, not a hope.

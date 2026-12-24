@@ -30,7 +30,8 @@ const HELP: &str = "\
 tal-train: trains Tal's neural network (see docs/phase2-design.md, section 6)
 
 The usual order:  train, then export, then check-net.  baseline and
-make-test-data stand on their own.
+make-test-data stand on their own.  The log of a finished run names the pass
+with the lowest validation loss.
 
 tal-train train --data <file> --run <folder> --seed <number>
                 --blocklist <file> [more settings]
