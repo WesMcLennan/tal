@@ -168,7 +168,8 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
   --seed N               decides the order
   --blocklist FILE       the list made by 'tal-data blocklist'
   --validation-files N   keep this many batches apart, the first ones by name
-                         (default: 0)
+                         (default: 0). Names are compared letter by letter, so
+                         sf10-seed1.bin comes before sf8-seed1.bin
 ";
 
 const STATS_HELP: &str = "\
