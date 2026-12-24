@@ -265,13 +265,18 @@ network_line() { # <engine number> <path of its network, or nothing> <file to ta
     echo "  network $1:  $2 sha256 $(sha256 "$3")"
 }
 
+# Of the lines about networks (from versions.txt, for example), prints the part
+# that counts: up to the end of the fingerprint. Whatever follows it, such as
+# the size of the file, is for people.
+up_to_fingerprint() { sed -nE 's/^(  network [12]: .* sha256 [0-9a-f]{64}).*/\1/p'; }
+
 # Stops unless the settings still name the networks in versions.txt: the same
 # paths for the same engines, and the same bytes in the files. If they do not,
 # nothing has gone wrong yet, so this refusal is not for ever.
 check_same_networks() {
     local recorded now
-    recorded="$(grep '^  network [12]: ' "$OUT/versions.txt" || true)"
-    now="$(network_line 1 "$NETWORK1" "$NETWORK1" && network_line 2 "$NETWORK2" "$NETWORK2")"
+    recorded="$(up_to_fingerprint <"$OUT/versions.txt")"
+    now="$({ network_line 1 "$NETWORK1" "$NETWORK1" && network_line 2 "$NETWORK2" "$NETWORK2"; } | up_to_fingerprint)"
     [ "$now" = "$recorded" ] || refuse "the networks are not the ones it started with. Put them back to resume it.
 When the match started:
 ${recorded:-  no network}
@@ -293,11 +298,11 @@ spoil() { # <why>
 check_own_copies() {
     local number recorded copy
     for number in 1 2; do
-        recorded="$(sed -n "s/^  network $number: .* sha256 //p" "$OUT/versions.txt")"
-        [ -n "$recorded" ] || continue
+        grep -q "^  network $number: " "$OUT/versions.txt" || continue
+        recorded="$(grep "^  network $number: " "$OUT/versions.txt" | up_to_fingerprint)"
         copy="$(own_copy "$number")"
         [ -f "$copy" ] || spoil "$copy is gone, so some games may have been played without it."
-        [ "$(sha256 "$copy")" = "$recorded" ] ||
+        [ -n "$recorded" ] && [ "$(sha256 "$copy")" = "${recorded##* }" ] ||
             spoil "$copy is not the network the match started with, so some games may have been played with another one."
     done
 }

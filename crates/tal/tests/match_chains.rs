@@ -1,5 +1,6 @@
 //! Tests for the scripts that play several matches in a row: `run-ladder.sh`,
-//! `run-overnight.sh`, `run-v02-steps.sh` and `run-net-experiment.sh`.
+//! `run-overnight.sh`, `run-v02-steps.sh`, `run-net-experiment.sh`,
+//! `run-v02-net.sh` and `run-evening-queue.sh`.
 //!
 //! They run for hours with nobody watching. What they print is saved in a log,
 //! and that is all anybody will know about the night. So when one of them stops,
@@ -11,8 +12,9 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::project::*;
@@ -50,15 +52,15 @@ fn list_attempts(project: &Project, rows: &[(u32, &str, &str)]) {
 /// How `run-net-experiment.sh` is started for that attempt.
 const EXPERIMENT: [&str; 3] = ["1", "nets/constant.talnet", "builds/frozen"];
 
-/// The matches the referee was asked to play so far, in order. (It is told where
-/// to write the games of each.)
+/// The matches the referee was asked to play or to carry on with so far, in
+/// order. (It is told where to save how far it has got with each.)
 fn matches_played(project: &Project) -> Vec<String> {
-    let games = |call: &Vec<String>| {
-        let file = call.iter().find_map(|word| word.strip_prefix("file=").filter(|file| file.ends_with("/games.pgn")));
-        let folder = Path::new(file.expect("no file for the games")).parent().unwrap();
+    let id = |call: &Vec<String>| {
+        let state = call.iter().find_map(|word| word.strip_prefix("outname="));
+        let folder = Path::new(state.expect("no file for the state of the match")).parent().unwrap();
         folder.file_name().unwrap().to_str().unwrap().to_string()
     };
-    project.referee_calls().iter().map(games).collect()
+    project.referee_calls().iter().map(id).collect()
 }
 
 /// The lines of a log without the date and time in front.
@@ -234,10 +236,11 @@ fn the_experiment_wants_a_network_and_a_frozen_build_by_their_names() {
     }
 }
 
-/// Makes up how a match of the first attempt ends. `games` are the results from
-/// the network's side (W, D or L), repeated until there are `count` games. The
-/// other side crashes in the first `crashes` games that it loses. `score` is the
-/// evidence score that the referee prints, if there is one.
+/// Makes up how a match ends. `games` are the results from the side of engine 1
+/// (W, D or L), repeated until there are `count` games. The other side crashes in
+/// the first `crashes` games that it loses. `score` is the evidence score that the
+/// referee prints, if there is one. The players are called as in the first
+/// attempt of the experiment; `AS_MADE_UP` gives them their right names.
 fn make_up(project: &Project, id: &str, games: &str, count: usize, crashes: usize, score: Option<&str>) {
     let (mut pgn, mut crashes) = (String::new(), crashes);
     let mut totals = [0; 3];
@@ -271,15 +274,26 @@ fn make_up(project: &Project, id: &str, games: &str, count: usize, crashes: usiz
     project.write(&format!("tools/{id}.txt"), report.as_bytes());
 }
 
-/// The same games, but played by two other engines.
-fn rename_players(project: &Project, id: &str, names: [&str; 2]) {
-    let file = format!("tools/{id}.pgn");
-    let games = project.read(&file).replace("Tal-net-a1", names[0]).replace("Tal-handtyped", names[1]);
-    project.write(&file, games.as_bytes());
-}
-
 /// Makes the stand-in referee end every match in the way that was made up for it.
-const AS_MADE_UP: &str = r#"id="$(basename "$(dirname "$state")")"; cp "tools/$id.pgn" tools/two-games.pgn; cat "tools/$id.txt""#;
+/// Like the real one, it writes down the names of the players that it was told.
+/// A match for which nothing was made up breaks off.
+const AS_MADE_UP: &str = r#"
+id="$(basename "$(dirname "$state")")"
+names=()
+for word in "${words[@]}"; do case "$word" in name=*) names+=("${word#name=}") ;; esac; done
+[ -f "tools/$id.txt" ] || { echo "nothing was made up for $id"; exit 9; }
+sed -e "s/\"Tal-net-a1\"/\"${names[0]}\"/" -e "s/\"Tal-handtyped\"/\"${names[1]}\"/" "tools/$id.pgn" >tools/two-games.pgn
+cat "tools/$id.txt"
+"#;
+
+/// Stands in for Stockfish: it has the options that the settings of the matches
+/// against it use, with the limits of the real one.
+const STOCKFISH: &str = "#!/bin/bash\nwhile read -r line; do case \"$line\" in uci) echo 'id name Stockfish'\n\
+                         echo 'option name Hash type spin default 16 min 1 max 33554432'\n\
+                         echo 'option name Threads type spin default 1 min 1 max 1024'\n\
+                         echo 'option name UCI_LimitStrength type check default false'\n\
+                         echo 'option name UCI_Elo type spin default 1320 min 1320 max 3190'\n\
+                         echo uciok ;; quit) exit ;; esac; done\n";
 
 #[test]
 fn every_way_an_attempt_can_end_has_its_own_verdict() {
@@ -347,13 +361,7 @@ fn every_way_an_attempt_can_end_has_its_own_verdict() {
 #[test]
 fn the_outside_check_uses_the_stockfish_of_the_ladder() {
     let project = ready_for_an_experiment(RIGHT_BENCH);
-    let fish = "#!/bin/bash\nwhile read -r line; do case \"$line\" in uci) echo 'id name Stockfish'\n\
-                echo 'option name Hash type spin default 16 min 1 max 64'\n\
-                echo 'option name Threads type spin default 1 min 1 max 8'\n\
-                echo 'option name UCI_LimitStrength type check default false'\n\
-                echo 'option name UCI_Elo type spin default 1320 min 1320 max 3190'\n\
-                echo uciok ;; quit) exit ;; esac; done\n";
-    project.write_program("tools/bin/stockfish", fish.as_bytes());
+    project.write_program("tools/bin/stockfish", STOCKFISH.as_bytes());
     make_up(&project, "net-a1-trial", "WDL", 20, 0, None);
     make_up(&project, "net-a1-sprt", "WWDL", 300, 0, Some("2.95"));
     make_up(&project, "net-a1-confirm", "WWDL", 400, 0, None);
@@ -372,10 +380,8 @@ fn the_outside_check_uses_the_stockfish_of_the_ladder() {
     assert!(!project.exists("matches/net-a1-vs-sf1320-fast.conf"));
 
     // With the same one, the two results are put side by side.
-    let mut command = Command::new("shasum");
-    command.args(["-a", "256", "tools/bin/stockfish"]);
-    let sum = finish(project.at_home(command), "").out;
-    project.write(&format!("{ladder}/versions.txt"), versions(&sum[..64]).as_bytes());
+    let sum = fingerprint(&project.root.join("tools/bin/stockfish"));
+    project.write(&format!("{ladder}/versions.txt"), versions(&sum).as_bytes());
     let run = project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP);
     assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
     let verdict = project.read("results/net-a1-verdict.txt");
@@ -436,26 +442,33 @@ fn the_slow_match_of_the_ladder_can_be_left_for_later() {
     assert_eq!(matches_played(&project), order);
 }
 
-#[test]
-fn the_v0_2_steps_can_stop_early_and_go_on_later() {
+/// Step 0 of the v0.2 plan: the same program on both sides.
+const V0_2_CHECK: &str = "v0.2-step0-selfcheck";
+
+/// A project in which `run-v02-steps.sh` can play, and the names of its steps 1 to
+/// 5. Step 0 comes out level, and then every technique passes.
+fn ready_for_the_v0_2_steps() -> (Project, [String; 5]) {
     let project = Project::new();
     project.write_program("builds/tal-v0.2-dev", &fs::read(TAL).unwrap());
     project.write("openings/8moves_v3.pgn", b"");
-    let check = "v0.2-step0-selfcheck";
+    let check = V0_2_CHECK;
     project.settle(check, "builds/tal", "", "");
     let settings = project.read(&format!("matches/{check}.conf")).replace("ROUNDS=1\n", "ROUNDS=100\n");
     project.write(&format!("matches/{check}.conf"), settings.as_bytes());
     project.commit("matches");
 
-    // Step 0 comes out level, and then every technique passes.
     let steps = ["1-nullmove", "2-lmr", "3-rfp", "4-aspiration", "5-see"].map(|step| format!("v0.2-step{step}"));
     make_up(&project, check, "WDL", 198, 0, None);
-    rename_players(&project, check, ["One", "Two"]);
     for id in &steps {
-        let name = id.rsplit('-').next().unwrap();
         make_up(&project, id, "WWDL", 300, 0, Some("2.95"));
-        rename_players(&project, id, [&format!("Tal-dev-with-{name}"), &format!("Tal-dev-without-{name}")]);
     }
+    (project, steps)
+}
+
+#[test]
+fn the_v0_2_steps_can_stop_early_and_go_on_later() {
+    let (project, steps) = ready_for_the_v0_2_steps();
+    let check = V0_2_CHECK;
 
     let run = project.run_with(&[("TAL_V02_LAST_STEP", "two")], "run-v02-steps.sh", &[], AS_MADE_UP);
     assert_eq!(run.code, Some(1), "{}", run.out);
@@ -472,14 +485,17 @@ fn the_v0_2_steps_can_stop_early_and_go_on_later() {
 
     // The plan was amended on 24 December 2026 (matches/README.md): steps 3 to 5
     // are played with the network on both sides, by run-v02-net.sh. This script
-    // ends after step 2 even when nothing tells it to.
-    let run = project.run("run-v02-steps.sh", &[], AS_MADE_UP);
-    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
-    assert_eq!(matches_played(&project), [check, &steps[0], &steps[1]]);
-    assert!(run.out.contains("stopping before step 3: steps 3 to 5 are played with the network"), "{}", run.out);
-    assert!(!project.exists("results/v0.2-accepted.txt"));
-    for moved in &steps[2..] {
-        assert!(!project.exists(&format!("matches/{moved}.conf")), "{moved}");
+    // ends after step 2 even when nothing tells it to, or something tells it to
+    // go on.
+    for last_step in ["", "3", "5"] {
+        let run = project.run_with(&[("TAL_V02_LAST_STEP", last_step)], "run-v02-steps.sh", &[], AS_MADE_UP);
+        assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{last_step}: {}", run.out);
+        assert_eq!(matches_played(&project), [check, &steps[0], &steps[1]], "{last_step}");
+        assert!(run.out.contains("stopping before step 3: steps 3 to 5 are played with the network"), "{last_step}: {}", run.out);
+        assert!(!project.exists("results/v0.2-accepted.txt"), "{last_step}");
+        for moved in &steps[2..] {
+            assert!(!project.exists(&format!("matches/{moved}.conf")), "{last_step}: {moved}");
+        }
     }
 }
 
@@ -523,4 +539,1381 @@ fn the_build_is_not_checked_while_a_match_is_being_played() {
     assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
     assert!(run.out.contains("another match (fastchess) is already running"), "{}", run.out);
     assert!(!project.exists("tools/bench-was-run"));
+}
+
+// ---- The search steps on top of the network: `run-v02-net.sh`, and
+// `run-evening-queue.sh`, which plays them in one night.
+//
+// What these tests expect is written down from the plan (matches/README.md, "The
+// plan for the search steps on top of the network"), not from the scripts.
+
+/// The program and the network that the plan names, with their fingerprints in
+/// the record of the match that kept the network
+/// (results/net-a1-sprt/versions.txt).
+const PLANNED_BUILD: &str = "builds/tal-p2r1";
+const PLANNED_BUILD_SHA256: &str = "75eb144b2c9bccf0035f0477229b4a6c89d7a95577d7917185a6221d3d6de372";
+const PLANNED_NETWORK: &str = "nets/tal-r1-a1.talnet";
+const PLANNED_NETWORK_SHA256: &str = "4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0";
+
+/// The last match of the v0.1.0 ladder, and the Stockfish and the openings in its
+/// versions.txt. The candidate's ladder has to use the same.
+const LADDER_MATCH: &str = "v0.1.0-vs-sf19-elo2000-fast";
+const STOCKFISH_SHA256: &str = "4f75fb47deaa8a29ddaaae206ab5edc6ebdfa9441e0e0fca3f15b95d9dae1c0f";
+const OPENINGS: &str = "openings/8moves_v3.pgn";
+const OPENINGS_SHA256: &str = "5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e";
+
+/// The slow match that the v0.1.0 plan still owes, and the program that has to
+/// play it: the one that played the ladder, with its fingerprint from there.
+const SLOW_MATCH: &str = "v0.1.0-vs-sf19-elo2000-slow";
+const SLOW_BUILD: &str = "builds/tal-v0.1.0";
+const SLOW_BUILD_SHA256: &str = "32a1a45c7e8c80e196b2bddb4f7cf4654ac99bffe6de9695a4f030a368854c7b";
+
+const JOIN: &str = "v0.2-net-join";
+const JOINED: [&str; 2] = ["UseNullMove", "UseLateMoveReductions"];
+
+/// The settings of the join by the plan: the network on both sides, the two
+/// techniques on for engine 1 only, all five switches named on both sides.
+const JOIN_SETTINGS: &str = r#"
+MATCH_ID=v0.2-net-join
+ENGINE1_NAME=Tal-net-with-nullmove-lmr
+ENGINE1_CMD=builds/tal-p2r1
+ENGINE1_OPTIONS="option.Hash=32 option.EvalFile=nets/tal-r1-a1.talnet option.UseNullMove=true option.UseLateMoveReductions=true option.UseReverseFutility=false option.UseAspiration=false option.UseSee=false"
+ENGINE2_NAME=Tal-net-without-nullmove-lmr
+ENGINE2_CMD=builds/tal-p2r1
+ENGINE2_OPTIONS="option.Hash=32 option.EvalFile=nets/tal-r1-a1.talnet option.UseNullMove=false option.UseLateMoveReductions=false option.UseReverseFutility=false option.UseAspiration=false option.UseSee=false"
+TC=8+0.08
+ROUNDS=2000
+CONCURRENCY=2
+SEED=306
+BOOK=openings/8moves_v3.pgn
+SPRT="elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic"
+"#;
+
+struct Step {
+    name: &'static str,
+    id: &'static str,
+    switch: &'static str,
+    seed: &'static str,
+}
+
+/// The three steps in the plan's order of play: 3, 5, 4.
+const STEPS: [Step; 3] = [
+    Step { name: "rfp", id: "v0.2-net-step3-rfp", switch: "UseReverseFutility", seed: "303" },
+    Step { name: "see", id: "v0.2-net-step5-see", switch: "UseSee", seed: "305" },
+    Step { name: "aspiration", id: "v0.2-net-step4-aspiration", switch: "UseAspiration", seed: "304" },
+];
+
+/// Every part that `run-v02-net.sh` can play.
+const ALL_PARTS: [&str; 5] = ["join", "ladder", "rfp", "see", "aspiration"];
+
+/// Runs a command for bash in the project's folder. It has to work. Returns what
+/// it printed.
+fn shell(project: &Project, command: &str) -> String {
+    let mut bash = Command::new("bash");
+    bash.args(["-c", command]);
+    let run = finish(project.at_home(bash), "");
+    assert_eq!(run.code, Some(0), "{command}: {}", run.err);
+    run.out.trim_end().to_string()
+}
+
+/// The fingerprint (sha256) of a file.
+fn fingerprint(file: &Path) -> String {
+    let mut command = Command::new("shasum");
+    command.args(["-a", "256"]).arg(file);
+    let run = finish(command, "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    run.out[..64].to_string()
+}
+
+/// A project in which `run-v02-net.sh` can play.
+///
+/// That script plays with one exact program and one exact network only. It knows
+/// them by their fingerprints (sha256), which are written in the script. The
+/// program is not in git, and neither are Stockfish and the openings, so a test
+/// has to make do with stand-ins. The script is not changed for that: a way to
+/// give it other fingerprints would be a way around its check in the real
+/// project, too. So the script and the records that it reads are the real ones
+/// here, byte for byte. Only `shasum` is replaced. It gives each stand-in the
+/// fingerprint of the file it stands in for, and every other file its own. That
+/// holds for exactly these bytes: as soon as a stand-in changes, it is just
+/// another file.
+fn ready_for_the_steps() -> Project {
+    let project = Project::new();
+    project.write_program(PLANNED_BUILD, &fs::read(TAL).unwrap());
+    project.write(PLANNED_NETWORK, &constant_network().to_bytes());
+    project.write(OPENINGS, b"[Event \"they stand in for the test openings\"]\n");
+    project.write_program("tools/bin/stockfish", STOCKFISH.as_bytes());
+
+    let real = shell(&project, "command -v shasum");
+    let shasum = format!("#!/bin/bash\n{real} \"$@\" | sed -f tools/fingerprints.sed\nexit \"${{PIPESTATUS[0]}}\"\n");
+    project.write_program("tools/bin/shasum", shasum.as_bytes());
+    stands_in_for(&project, PLANNED_BUILD, PLANNED_BUILD_SHA256);
+    stands_in_for(&project, PLANNED_NETWORK, PLANNED_NETWORK_SHA256);
+    stands_in_for(&project, OPENINGS, OPENINGS_SHA256);
+    stands_in_for(&project, "tools/bin/stockfish", STOCKFISH_SHA256);
+
+    project.copy_real("results/net-a1-verdict.txt");
+    project.copy_real(&format!("results/{LADDER_MATCH}/versions.txt"));
+    project.write("matches/README.md", b"the rules\n");
+    project.commit("nets");
+    project.commit("matches");
+    project
+}
+
+/// Gives a stand-in the fingerprint of the file that it stands in for.
+fn stands_in_for(project: &Project, stand_in: &str, planned: &str) {
+    let table = "tools/fingerprints.sed";
+    let line = format!("s/^{}/{planned}/\n", fingerprint(&project.root.join(stand_in)));
+    project.write(table, (project.read(table) + &line).as_bytes());
+}
+
+/// The same with the v0.1.0 ladder as it stands: the project's own settings and
+/// results of its fast matches. Its slow match has not been played. The laptop is
+/// on its power cable, and the time goes by at once when a script sleeps.
+fn ready_for_the_evening() -> Project {
+    let project = ready_for_the_steps();
+    // Other bytes than those of the other program, for another fingerprint.
+    project.write_program(SLOW_BUILD, b"#!/bin/bash\nexec builds/tal \"$@\"\n");
+    stands_in_for(&project, SLOW_BUILD, SLOW_BUILD_SHA256);
+    project.write_program("tools/bin/pmset", b"#!/bin/bash\necho \"Now drawing from 'AC Power'\"\n");
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    for level in ["1320", "1600", "1800", "2000"] {
+        let results = format!("results/v0.1.0-vs-sf19-elo{level}-fast");
+        project.copy_real(&format!("matches/ladder-sf{level}-fast.conf"));
+        project.copy_real(&format!("matches/slow-sf{level}.conf"));
+        project.copy_real(&format!("{results}/match.conf"));
+        project.copy_real(&format!("{results}/summary.json"));
+        // The marker of a finished match. git does not keep it.
+        project.write(&format!("{results}/DONE"), b"");
+    }
+    project.commit("matches");
+    project
+}
+
+/// How a made-up sequential test ends.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Pass,
+    Fail,
+    /// All 4,000 games are played, and the evidence is not strong either way.
+    NoDecision,
+    /// The same evidence, but the match is over after 300 of the 4,000 games.
+    TooEarly,
+    /// The evidence says PASS, but engine 2 crashed in one game.
+    Crash,
+    /// The evidence says PASS, but engine 1 made an illegal move in one game.
+    IllegalMove,
+    /// The evidence says PASS, and engine 2 ran out of time in one game.
+    LossOnTime,
+    /// The evidence says PASS, but the referee counted other results than there
+    /// are in the saved games.
+    WrongCount,
+}
+
+/// Makes up how a sequential test ends, in the words of the real referee.
+fn make_up_test(project: &Project, id: &str, end: End) {
+    let (games, count, crashes, score) = match end {
+        End::Fail => ("LLDW", 300, 0, "-2.95"),
+        End::NoDecision => ("WDL", 4000, 0, "1.20"),
+        End::TooEarly => ("WDL", 300, 0, "1.20"),
+        End::Crash | End::LossOnTime => ("WWDL", 300, 1, "2.95"),
+        End::Pass | End::IllegalMove | End::WrongCount => ("WWDL", 300, 0, "2.95"),
+    };
+    make_up(project, id, games, count, crashes, Some(score));
+
+    let lost_by_engine_1 = "[White \"Tal-handtyped\"]\n[Black \"Tal-net-a1\"]\n[Result \"1-0\"]\n[Termination ";
+    let (file, old, new) = match end {
+        End::IllegalMove => ("pgn", format!("{lost_by_engine_1}\"normal\""), format!("{lost_by_engine_1}\"illegal move\"")),
+        End::LossOnTime => ("pgn", "\"abandoned\"".to_string(), "\"time forfeit\"".to_string()),
+        End::WrongCount => ("txt", "Games: 300, Wins: 150".to_string(), "Games: 298, Wins: 148".to_string()),
+        _ => return,
+    };
+    let file = format!("tools/{id}.{file}");
+    let text = project.read(&file);
+    assert!(text.contains(&old), "{text}");
+    project.write(&file, text.replacen(&old, &new, 1).as_bytes());
+}
+
+/// The match of the candidate's ladder at this level.
+fn candidate_match(level: u32) -> String {
+    format!("v0.2c-vs-sf19-elo{level}-fast")
+}
+
+/// Makes up how that match ends. It has 200 games.
+fn make_up_level(project: &Project, level: u32, wins: usize, draws: usize) {
+    let games = "W".repeat(wins) + &"D".repeat(draws) + &"L".repeat(200 - wins - draws);
+    make_up(project, &candidate_match(level), &games, 200, 0, None);
+}
+
+/// The settings in the text of a settings file, without the comments.
+fn settings_in(text: &str) -> BTreeMap<String, String> {
+    let lines = text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| line.split_once('='));
+    lines.map(|(name, value)| (name.to_string(), value.trim_matches('"').to_string())).collect()
+}
+
+/// The settings that the script wrote for a match.
+fn settings_of(project: &Project, conf: &str) -> BTreeMap<String, String> {
+    settings_in(&project.read(&format!("matches/{conf}.conf")))
+}
+
+/// These settings, but with other values for some.
+fn with(mut settings: BTreeMap<String, String>, changes: &[(&str, &str)]) -> BTreeMap<String, String> {
+    for (name, value) in changes {
+        assert!(settings.insert(name.to_string(), value.to_string()).is_some(), "{name} is new");
+    }
+    settings
+}
+
+/// The options that the plan gives Tal in all of these matches: the network, and
+/// each of the five switches by its name, on if it is in the list.
+fn options(on: &[&str]) -> String {
+    let mut options = format!("option.Hash=32 option.EvalFile={PLANNED_NETWORK}");
+    for switch in ["UseNullMove", "UseLateMoveReductions", "UseReverseFutility", "UseAspiration", "UseSee"] {
+        options += &format!(" option.{switch}={}", on.contains(&switch));
+    }
+    options
+}
+
+/// The settings of a step by the plan, with these switches on for both sides: all
+/// as in the join, but for the technique under test and the seed.
+fn step_settings(step: &Step, on: &[&str]) -> BTreeMap<String, String> {
+    with(
+        settings_in(JOIN_SETTINGS),
+        &[
+            ("MATCH_ID", step.id),
+            ("ENGINE1_NAME", &format!("Tal-net-with-{}", step.name)),
+            ("ENGINE1_OPTIONS", &options(&[on, &[step.switch]].concat())),
+            ("ENGINE2_NAME", &format!("Tal-net-without-{}", step.name)),
+            ("ENGINE2_OPTIONS", &options(on)),
+            ("SEED", step.seed),
+        ],
+    )
+}
+
+/// The settings of the candidate's ladder at this level by the plan, with these
+/// switches on: those of the v0.1.0 ladder, but for the player and the level.
+/// The candidate has the name that the same player had in the join.
+fn ladder_settings(level: u32, on: &[&str]) -> BTreeMap<String, String> {
+    let name = if on.is_empty() { "Tal-net-without-nullmove-lmr" } else { "Tal-net-with-nullmove-lmr" };
+    let v0_1_0 = settings_in(&fs::read_to_string(in_real_project("matches/ladder-sf2000-fast.conf")).unwrap());
+    let stockfish = v0_1_0["ENGINE2_OPTIONS"].replace("UCI_Elo=2000", &format!("UCI_Elo={level}"));
+    with(
+        v0_1_0,
+        &[
+            ("MATCH_ID", &candidate_match(level)),
+            ("ENGINE1_NAME", name),
+            ("ENGINE1_CMD", PLANNED_BUILD),
+            ("ENGINE1_OPTIONS", &options(on)),
+            ("ENGINE2_NAME", &format!("Stockfish19-Elo{level}")),
+            ("ENGINE2_OPTIONS", &stockfish),
+        ],
+    )
+}
+
+/// Every file in a folder of the project and in the folders inside it.
+fn files_in(project: &Project, folder: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![project.root.join(folder)];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Plays these parts of the plan. That has to work. Returns the log.
+fn play_parts(project: &Project, parts: &[&str]) -> String {
+    let run = project.run("run-v02-net.sh", parts, AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{parts:?}: {}", run.out);
+    run.out
+}
+
+/// Asks for these parts of the plan, and checks that no game is played, that no
+/// settings are written, and that the log says why.
+fn expect_no_part(project: &Project, parts: &[&str], complaint: &str) {
+    expect_no_part_with(project, &[], parts, complaint);
+}
+
+/// The same, with these variables set in front of the command.
+fn expect_no_part_with(project: &Project, variables: &[(&str, &str)], parts: &[&str], complaint: &str) {
+    let state = || (matches_played(project), files_in(project, "matches"));
+    let before = state();
+    let run = project.run_with(variables, "run-v02-net.sh", parts, AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{parts:?}, {complaint}: {}", run.out);
+    assert!(run.out.contains(complaint), "{parts:?}, {complaint}: {}", run.out);
+    assert!(state() == before, "{parts:?}, {complaint}: it played or wrote settings all the same. {}", run.out);
+}
+
+#[test]
+fn the_plan_names_the_program_and_the_network_that_were_kept() {
+    // The other tests show that run-v02-net.sh plays with these two only. Here
+    // they are looked up in the record of the match that kept the network.
+    let record = fs::read_to_string(in_real_project("results/net-a1-sprt/versions.txt")).unwrap();
+    let build = format!("  sha256:     {PLANNED_BUILD_SHA256}");
+    assert_eq!(record.lines().filter(|line| *line == build).count(), 2, "{record}");
+    let network = format!("  network 1:  {PLANNED_NETWORK} sha256 {PLANNED_NETWORK_SHA256}");
+    assert!(record.lines().any(|line| line == network), "{record}");
+    // And the network is still the same file.
+    assert_eq!(fingerprint(&in_real_project(PLANNED_NETWORK)), PLANNED_NETWORK_SHA256);
+}
+
+#[test]
+fn the_join_is_played_as_the_plan_says() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    // Other work is under way in the project. The script must not commit that.
+    project.write("nets/README.md", b"half written\n");
+    project.git(&["add", "nets/README.md"]);
+
+    let log = play_parts(&project, &["join"]);
+    assert_eq!(matches_played(&project), [JOIN]);
+    let result = "the join finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, \
+                  losses on time: 0, count agrees with referee: True";
+    assert_eq!(without_times(&log), [result, "the join is accepted: on for both sides from here on.", "run-v02-net.sh finished: join"]);
+
+    // The settings are the plan's, and they name exactly what plays.
+    let conf = format!("matches/{JOIN}.conf");
+    let text = project.read(&conf);
+    assert_eq!(settings_in(&text), settings_in(JOIN_SETTINGS), "{text}");
+    assert!(text.contains(PLANNED_BUILD_SHA256) && text.contains(PLANNED_NETWORK_SHA256), "{text}");
+    // They were in git before the first game, saved on their own.
+    let versions = project.read(&format!("results/{JOIN}/versions.txt"));
+    let commit = versions.lines().find_map(|line| line.strip_prefix(&format!("settings:     {conf} at git commit ")));
+    let commit = commit.unwrap_or_else(|| panic!("{versions}"));
+    assert_eq!(shell(&project, &format!("git show --format= --name-only {commit}")), conf);
+    assert_eq!(shell(&project, &format!("git show {commit}:{conf}")), text.trim_end());
+
+    // The referee was told the same. Each side has its own copy of the network.
+    let call = &project.referee_calls()[0];
+    let program = format!("cmd={}", project.root.join(PLANNED_BUILD).display());
+    let engine = |number: u32, name: &str, on: &[&str]| {
+        let options = options(on).replace(PLANNED_NETWORK, &format!("results/{JOIN}/network-{number}.talnet"));
+        format!("-engine\n{program}\nname={name}\n{}", options.replace(' ', "\n"))
+    };
+    for told in [
+        &engine(1, "Tal-net-with-nullmove-lmr", &JOINED),
+        &engine(2, "Tal-net-without-nullmove-lmr", &[]),
+        "-each\ntc=8+0.08\nproto=uci",
+        "-srand\n306\n-rounds\n2000\n-repeat\n-sprt\nelo0=0\nelo1=20\nalpha=0.05\nbeta=0.05\nmodel=logistic\n-concurrency\n2",
+    ] {
+        assert!(call.join("\n").contains(&format!("\n{told}\n")), "{told}\nis not in\n{call:#?}");
+    }
+    // And in both "games" both engines used the network.
+    let used = project.evaluations_used();
+    assert_eq!(used.len(), 4, "{used:?}");
+    for (index, evaluation) in used.iter().enumerate() {
+        let copy = format!("static evaluation (network results/{JOIN}/network-{}.talnet, checksum ", index % 2 + 1);
+        assert!(evaluation.starts_with(&copy), "{used:?}");
+    }
+}
+
+/// Plays a join that ends in this way. Then checks what the plan says about a
+/// join without a clean pass: none of the steps is played, and the candidate for
+/// the ladder is the network alone.
+fn expect_nothing_from_the_join(end: End, verdict: &str, log: [&str; 2]) {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, end);
+    make_up_level(&project, 2200, 100, 0);
+    assert_eq!(without_times(&play_parts(&project, &["join"]))[..2], log, "{end:?}");
+    for step in &STEPS {
+        expect_no_part(&project, &[step.name], &format!("The join did not pass (it says: {verdict})"));
+    }
+    play_parts(&project, &["ladder"]);
+    assert_eq!(settings_of(&project, "v0.2c-ladder-sf2200-fast"), ladder_settings(2200, &[]), "{end:?}");
+    assert_eq!(matches_played(&project), [JOIN, &candidate_match(2200)], "{end:?}");
+}
+
+#[test]
+fn without_a_pass_of_the_join_no_step_is_played() {
+    let off = "the join is not accepted and stays off.";
+    let clean = "crashes or illegal moves: 0, losses on time: 0, count agrees with referee: True";
+    let result = format!("the join finished: FAIL after 300 of at most 4000 games, {clean}");
+    expect_nothing_from_the_join(End::Fail, "FAIL", [&result, off]);
+    let result = format!("the join finished: NO DECISION after 4000 of at most 4000 games, {clean}");
+    expect_nothing_from_the_join(End::NoDecision, "NO DECISION", [&result, off]);
+}
+
+#[test]
+fn a_pass_that_was_not_clean_is_held_and_switches_nothing_on() {
+    // A crash or an illegal move, by either side. The log says by which.
+    let held = "the join passed on the evidence score but is HELD, not accepted: there was a crash or an illegal move. Needs a look.";
+    for (end, engine) in [(End::Crash, "Tal-net-without-nullmove-lmr"), (End::IllegalMove, "Tal-net-with-nullmove-lmr")] {
+        let result = format!(
+            "the join finished: HELD (crash or illegal move) after 300 of at most 4000 games, \
+             crashes or illegal moves: 1 (1 by {engine}), losses on time: 0, count agrees with referee: True"
+        );
+        expect_nothing_from_the_join(end, "HELD (crash or illegal move)", [&result, held]);
+    }
+}
+
+#[test]
+fn a_pass_with_a_count_that_does_not_agree_waits_until_somebody_has_looked() {
+    // The plan does not say what such a pass is worth. So nobody knows whether
+    // the candidate has the two techniques, and no part that depends on it is
+    // played: neither the ladder nor the steps.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::WrongCount);
+    make_up_level(&project, 2200, 100, 0);
+    let expected = [
+        "the join finished: HELD (count of games disagrees) after 300 of at most 4000 games, \
+         crashes or illegal moves: 0, losses on time: 0, count agrees with referee: False",
+        "the join passed on the evidence score but is HELD, neither accepted nor off: \
+         our count of the games does not agree with the referee's. Needs a look.",
+    ];
+    assert_eq!(without_times(&play_parts(&project, &["join"]))[..2], expected);
+    expect_no_part(&project, &["ladder"], "The join says: HELD (count of games disagrees). Until somebody has looked at that match,");
+    for step in &STEPS {
+        expect_no_part(&project, &[step.name], "The join did not pass (it says: HELD (count of games disagrees))");
+    }
+
+    // The same in a step holds up the steps after it.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    make_up_test(&project, STEPS[0].id, End::WrongCount);
+    play_parts(&project, &["join", "rfp"]);
+    for part in ["see", "aspiration"] {
+        let complaint = format!(
+            "Step 3 (rfp) comes before '{part}' in the plan, and it says: HELD (count of games disagrees). \
+             Until somebody has looked at that match, nobody knows whether UseReverseFutility is on in '{part}'."
+        );
+        expect_no_part(&project, &[part], &complaint);
+    }
+}
+
+#[test]
+fn the_steps_are_played_in_the_order_of_the_plan() {
+    let project = ready_for_the_steps();
+    for id in [JOIN, STEPS[0].id, STEPS[1].id, STEPS[2].id] {
+        make_up_test(&project, id, End::Pass);
+    }
+    make_up_level(&project, 2200, 100, 0);
+
+    // The join comes first, and then step 3, step 5 and step 4.
+    for part in ["ladder", "rfp", "see", "aspiration"] {
+        expect_no_part(&project, &[part], "The join has no result yet");
+    }
+    play_parts(&project, &["join"]);
+    expect_no_part(&project, &["see"], "Step 3 (rfp) comes before 'see' in the plan and has no result yet");
+    expect_no_part(&project, &["aspiration"], "Step 3 (rfp) comes before 'aspiration' in the plan and has no result yet");
+    let log = play_parts(&project, &["rfp"]);
+    assert!(log.contains("step 3 (rfp) finished: PASS after 300 of at most 4000 games"), "{log}");
+    expect_no_part(&project, &["aspiration"], "Step 5 (see) comes before 'aspiration' in the plan and has no result yet");
+    play_parts(&project, &["see", "aspiration"]);
+    assert_eq!(matches_played(&project), [JOIN, STEPS[0].id, STEPS[1].id, STEPS[2].id]);
+
+    // Everything passed, so it is all on for both sides in the steps after it.
+    let mut on = JOINED.to_vec();
+    for step in &STEPS {
+        assert_eq!(settings_of(&project, step.id), step_settings(step, &on));
+        on.push(step.switch);
+    }
+
+    // Asked for everything again, the script plays what is missing. After that
+    // it plays nothing, changes nothing and gives the same answers.
+    let first = play_parts(&project, &ALL_PARTS);
+    let state = || {
+        let git = shell(&project, "git rev-parse HEAD && git status --short");
+        (matches_played(&project), git, files_in(&project, "matches"), files_in(&project, "results"))
+    };
+    let before = state();
+    assert_eq!(before.0.len(), 5);
+    let second = play_parts(&project, &ALL_PARTS);
+    assert_eq!(without_times(&second), without_times(&first));
+    assert!(state() == before, "the second run changed something");
+}
+
+#[test]
+fn a_step_that_did_not_pass_stays_off_for_the_later_ones() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    play_parts(&project, &["join"]);
+    project.git(&["tag", "joined"]);
+
+    for (rfp, see, later) in [
+        // A loss on time is an ordinary loss, and does not spoil a pass.
+        (End::NoDecision, End::LossOnTime, &["UseNullMove", "UseLateMoveReductions", "UseSee"][..]),
+        (End::Crash, End::Fail, &JOINED),
+    ] {
+        for (step, end) in STEPS.iter().zip([rfp, see, End::Fail]) {
+            make_up_test(&project, step.id, end);
+        }
+        let log = play_parts(&project, &["rfp", "see", "aspiration"]);
+        for (step, on) in STEPS.iter().zip([&JOINED[..], &JOINED, later]) {
+            assert_eq!(settings_of(&project, step.id), step_settings(step, on), "{rfp:?}, {see:?}: {log}");
+        }
+        assert_eq!(log.contains("step 3 (rfp) passed on the evidence score but is HELD, not accepted"), matches!(rfp, End::Crash), "{log}");
+        assert_eq!(log.contains("losses on time: 1"), matches!(see, End::LossOnTime), "{log}");
+
+        // Back to the moment after the join.
+        project.git(&["reset", "-q", "--hard", "joined"]);
+        for step in &STEPS {
+            fs::remove_dir_all(project.root.join("results").join(step.id)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_candidates_ladder_goes_up_only_after_more_than_70_percent() {
+    // 140.5 points from 200 games are more than 70%, and 140 points are not.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    make_up_test(&project, STEPS[0].id, End::Pass);
+    make_up_level(&project, 2200, 140, 1);
+    make_up_level(&project, 2400, 130, 20);
+    // The candidate has the joined techniques on and nothing else, even if a
+    // step has passed by then.
+    let log = play_parts(&project, &["join", "rfp", "ladder"]);
+    assert_eq!(matches_played(&project)[2..], [candidate_match(2200), candidate_match(2400)]);
+    for level in [2200, 2400] {
+        assert_eq!(settings_of(&project, &format!("v0.2c-ladder-sf{level}-fast")), ladder_settings(level, &JOINED));
+    }
+    let clean = "in 200 games, crashes or illegal moves: 0, losses on time: 0, count agrees with referee: True";
+    let expected: [&str; 4] = [
+        &format!("candidate's ladder, level 2200 finished: scored 0.7025 {clean}"),
+        &format!("candidate's ladder, level 2400 finished: scored 0.7 {clean}"),
+        "Score is not above 0.70, so the candidate's ladder stops at 2400.",
+        "run-v02-net.sh finished: join rfp ladder",
+    ];
+    assert!(without_times(&log).ends_with(&expected), "{log}");
+
+    // It cannot go up for ever. (The join failed here, so the network plays alone.)
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Fail);
+    let levels = [2200, 2400, 2600, 2800, 3000];
+    for level in levels {
+        make_up_level(&project, level, 180, 10);
+    }
+    let log = play_parts(&project, &["join", "ladder"]);
+    assert_eq!(matches_played(&project)[1..], levels.map(candidate_match));
+    for level in levels {
+        assert_eq!(settings_of(&project, &format!("v0.2c-ladder-sf{level}-fast")), ladder_settings(level, &[]));
+    }
+    assert!(log.contains("The ladder ends at 3000: the plan has no higher level."), "{log}");
+}
+
+#[test]
+fn the_candidates_ladder_needs_the_stockfish_and_the_openings_of_the_v0_1_0_ladder() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    make_up_level(&project, 2200, 100, 0);
+    play_parts(&project, &["join"]);
+
+    let record = format!("results/{LADDER_MATCH}/versions.txt");
+    let another = format!("is not the one that results/{LADDER_MATCH} was played with");
+    for (file, change, complaint) in [
+        ("tools/bin/stockfish", "echo '# another version' >>", format!("tools/bin/stockfish {another}")),
+        (OPENINGS, "echo >>", format!("{OPENINGS} {another}")),
+        (OPENINGS, "rm", format!("Not found: {OPENINGS}")),
+        (&record, "rm", format!("Not found: {record}")),
+    ] {
+        shell(&project, &format!("cp -p {file} tools/saved && {change} {file}"));
+        expect_no_part(&project, &["ladder"], &complaint);
+        expect_no_part(&project, &["check"], &complaint);
+        shell(&project, &format!("mv tools/saved {file}"));
+    }
+
+    // No Stockfish at all, not even the one of whoever runs the tests.
+    shell(&project, "mv tools/bin/stockfish tools/saved");
+    let path = std::env::var_os("PATH").unwrap();
+    let elsewhere = std::env::split_paths(&path).filter(|folder| !folder.join("stockfish").exists());
+    let path = std::env::join_paths([project.root.join("tools/bin")].into_iter().chain(elsewhere)).unwrap();
+    expect_no_part_with(&project, &[("PATH", path.to_str().unwrap())], &["ladder"], "Not found: the program stockfish");
+    shell(&project, "mv tools/saved tools/bin/stockfish");
+
+    // With everything as it was, it is played.
+    play_parts(&project, &["ladder"]);
+    assert_eq!(matches_played(&project), [JOIN, &candidate_match(2200)]);
+}
+
+#[test]
+fn settings_that_are_not_the_plans_are_refused() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    make_up_test(&project, STEPS[0].id, End::Pass);
+    play_parts(&project, &["join", "rfp"]);
+    let conf = format!("matches/{JOIN}.conf");
+    let planned = project.read(&conf);
+
+    // In another project the settings are there before the first game, but one
+    // line is not the plan's.
+    let other = ready_for_the_steps();
+    make_up_test(&other, JOIN, End::Pass);
+    for (old, new) in [("SEED=306", "SEED=307"), ("TC=8+0.08", "TC=1+0.01"), ("elo1=20", "elo1=5"), ("UseSee=false", "UseSee=true")] {
+        let line = planned.lines().find(|line| line.contains(old)).unwrap();
+        other.write(&conf, planned.replacen(old, new, 1).as_bytes());
+        other.commit("matches");
+        let difference = format!(
+            "Refusing to run: {conf} is there already and does not say what the plan would play now. \
+             The lines that differ:\n< {}\n> {line}\n",
+            line.replacen(old, new, 1)
+        );
+        expect_no_part(&other, &["join"], &difference);
+    }
+    // With the plan's settings the match is played.
+    other.write(&conf, planned.as_bytes());
+    other.commit("matches");
+    play_parts(&other, &["join"]);
+
+    // Step 5 breaks off after it has begun with step 3 on for both sides. Then
+    // the result of step 3 changes. The games that are left cannot be played
+    // with other settings under the same name.
+    let run = project.run("run-v02-net.sh", &["see"], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{}", run.out);
+    assert!(run.out.contains(&format!("could not play matches/{}.conf to the end (exit code 9)", STEPS[1].id)), "{}", run.out);
+    let summary = format!("results/{}/summary.json", STEPS[0].id);
+    project.write(&summary, project.read(&summary).replace("\"PASS\"", "\"FAIL\"").as_bytes());
+    let on = "# Switches that passed before this step are on for both sides: UseNullMove UseLateMoveReductions";
+    expect_no_part(&project, &["see"], &format!("\n< {on} UseReverseFutility\n"));
+    expect_no_part(&project, &["see"], &format!("\n> {on}\n"));
+}
+
+#[test]
+fn nothing_is_played_with_another_program_or_network() {
+    let another_build = format!("{PLANNED_BUILD} is not the frozen program that the plan names (sha256 {PLANNED_BUILD_SHA256})");
+    let another_network = format!("{PLANNED_NETWORK} is not the network of attempt 1 (sha256 {PLANNED_NETWORK_SHA256})");
+    let not_in_git = format!("{PLANNED_NETWORK} must be in git, unchanged");
+    let not_kept = "results/net-a1-verdict.txt does not say that the network of attempt 1 was kept";
+    for (change, complaint) in [
+        ("cp builds/old builds/tal-p2r1", another_build.as_str()),
+        ("echo >>builds/tal-p2r1", &another_build),
+        ("rm builds/tal-p2r1", "Frozen build not found: builds/tal-p2r1"),
+        ("chmod a-x builds/tal-p2r1", "Frozen build not found: builds/tal-p2r1"),
+        ("cp nets/material.talnet nets/tal-r1-a1.talnet; git commit -qam changed", &another_network),
+        ("rm nets/tal-r1-a1.talnet", "Network file not found: nets/tal-r1-a1.talnet"),
+        // Here the file is the right one, but git does not have it: not at all,
+        // only announced, or git has other bytes under this name.
+        ("git rm -q --cached nets/tal-r1-a1.talnet; git commit -qm removed", &not_in_git),
+        ("git rm -q --cached nets/tal-r1-a1.talnet; git commit -qm removed; git add nets", &not_in_git),
+        ("cp nets/tal-r1-a1.talnet right; echo >>nets/tal-r1-a1.talnet; git commit -qam changed; mv right nets/tal-r1-a1.talnet", &not_in_git),
+        // The verdict is the first line of its file.
+        ("rm results/net-a1-verdict.txt", not_kept),
+        (": >results/net-a1-verdict.txt", not_kept),
+        ("echo 'NOT KEPT: the test said FAIL.' >results/net-a1-verdict.txt", not_kept),
+        ("echo 'HELD: the test said PASS but was not clean.' >results/net-a1-verdict.txt", not_kept),
+        ("printf 'NO VERDICT: the test ended early.\\nKEPT: no\\n' >results/net-a1-verdict.txt", not_kept),
+        ("printf '#!/bin/bash\\nexit 0\\n' >tools/bin/pgrep", "another match (fastchess) is already running"),
+    ] {
+        let project = ready_for_the_steps();
+        make_up_test(&project, JOIN, End::Pass);
+        shell(&project, change);
+        expect_no_part(&project, &ALL_PARTS, complaint);
+        expect_no_part(&project, &["check"], complaint);
+    }
+
+    // The part "check" plays nothing, and says so if everything is there.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    assert_eq!(without_times(&play_parts(&project, &["check"])), ["run-v02-net.sh finished: check"]);
+    assert_eq!((matches_played(&project), project.exists("matches/v0.2-net-join.conf")), (vec![], false));
+
+    // A part that does not exist is noticed before the first one is played.
+    for parts in [&[][..], &["join", "lader"], &["join", "step3"]] {
+        let run = project.run("run-v02-net.sh", parts, AS_MADE_UP);
+        assert_eq!((run.code, run.out.as_str()), (Some(2), ""), "{parts:?}: {}", run.err);
+        assert!(run.err.contains("usage: scripts/run-v02-net.sh <part>"), "{parts:?}: {}", run.err);
+        assert_eq!(matches_played(&project), [""; 0], "{parts:?}");
+    }
+}
+
+#[test]
+fn a_program_or_network_that_changes_during_the_night_does_not_play_on() {
+    for (change, file) in [
+        ("cp nets/material.talnet nets/tal-r1-a1.talnet; git commit -qam changed", PLANNED_NETWORK),
+        ("cp builds/old builds/tal-p2r1", PLANNED_BUILD),
+    ] {
+        // It happens while the join is being played.
+        let project = ready_for_the_steps();
+        make_up_test(&project, JOIN, End::Pass);
+        let run = project.run("run-v02-net.sh", &["join", "rfp"], &format!("{change}; {AS_MADE_UP}"));
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{file}: {}", run.out);
+        let complaint = format!("Stopping before matches/{}.conf: {PLANNED_NETWORK} or {PLANNED_BUILD} has changed", STEPS[0].id);
+        assert!(run.out.contains(&complaint), "{file}: {}", run.out);
+        assert_eq!(matches_played(&project), [JOIN], "{file}");
+    }
+
+    // A finished match counts only if its record names this program and this
+    // network, the network on both sides.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    play_parts(&project, &["join"]);
+    let record = format!("results/{JOIN}/versions.txt");
+    let right = project.read(&record);
+    for (old, new, complaint) in [
+        (PLANNED_BUILD_SHA256, CONSTANT_SHA256, "that match was not played by builds/tal-p2r1"),
+        ("  network 1:  nets/tal-r1-a1", "  network 1:  nets/other", "that match was not played by builds/tal-p2r1"),
+        ("  network 2:  nets/tal-r1-a1", "  network 2:  nets/other", "the second engine did not play with nets/tal-r1-a1.talnet"),
+    ] {
+        assert!(right.contains(old), "{right}");
+        project.write(&record, right.replace(old, new).as_bytes());
+        expect_no_part(&project, &["join", "rfp"], complaint);
+    }
+}
+
+/// Stands in for `sleep`: the time goes by at once. It writes down how long it
+/// was asked to wait. What happens in the meantime is in `MEANWHILE`.
+const SLEEP: &str = "#!/bin/bash\necho \"$*\" >>tools/naps.txt\neval \"$MEANWHILE\"\n";
+
+#[test]
+fn settings_that_cannot_be_saved_in_git_are_not_played() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    let hook = ".git/hooks/pre-commit";
+
+    // git refuses every time. The script tries again a few times and gives up. Its
+    // exit code says that this may work later: the evening queue tries again.
+    project.write_program(hook, b"#!/bin/bash\nexit 1\n");
+    let run = project.run("run-v02-net.sh", &["join"], AS_MADE_UP);
+    assert_eq!(run.code, Some(3), "{}{}", run.out, run.err);
+    assert!(run.out.contains(&format!("could not commit matches/{JOIN}.conf")), "{}", run.out);
+    assert_eq!(project.read("tools/naps.txt"), "5\n".repeat(4));
+    assert_eq!(matches_played(&project), [""; 0]);
+
+    // git refuses only once, and then the match is played.
+    project.write_program(hook, b"#!/bin/bash\nrm \"$0\"\nexit 1\n");
+    play_parts(&project, &["join"]);
+    assert_eq!(project.read("tools/naps.txt"), "5\n".repeat(5));
+    assert_eq!(matches_played(&project), [JOIN]);
+    assert_eq!(shell(&project, "git status --short matches"), "");
+}
+
+/// The six parts of the evening queue, in the order of the plan.
+const EVENING: [&str; 6] = [
+    "the join",
+    "the candidate's ladder",
+    "step 3, reverse futility pruning",
+    "step 5, static exchange evaluation",
+    "the slow ladder match of v0.1.0",
+    "step 4, aspiration windows",
+];
+
+/// Makes up an evening on which nothing goes wrong. Returns its matches, in the
+/// order of the plan.
+fn make_up_the_evening(project: &Project) -> [String; 6] {
+    for id in [JOIN, STEPS[0].id, STEPS[1].id, STEPS[2].id] {
+        make_up_test(project, id, End::Pass);
+    }
+    make_up_level(project, 2200, 100, 0);
+    make_up(project, SLOW_MATCH, "WDL", 60, 0, None);
+    [JOIN, &candidate_match(2200), STEPS[0].id, STEPS[1].id, SLOW_MATCH, STEPS[2].id].map(String::from)
+}
+
+/// What the queue should say about itself in the log if the tries of its parts
+/// end with these exit codes.
+fn evening_log(tries: [&[i32]; 6]) -> Vec<String> {
+    let mut log = vec!["started".to_string()];
+    let (mut finished, mut stopped) = (0, Vec::new());
+    for (part, codes) in EVENING.into_iter().zip(tries) {
+        let (last, cut_short) = codes.split_last().unwrap();
+        for (code, seconds) in cut_short.iter().zip([60, 600]) {
+            log.push(format!("START {part}"));
+            log.push(format!("{part} was cut short with exit code {code} (see the lines above). Trying again in {seconds} seconds."));
+        }
+        log.push(format!("START {part}"));
+        if *last == 0 {
+            finished += 1;
+            log.push(format!("END   {part}: finished"));
+        } else {
+            stopped.push(part);
+            log.push(format!("END   {part}: STOPPED with exit code {last} (see the lines above)"));
+        }
+    }
+    let names = if stopped.is_empty() { String::new() } else { format!(" ({})", stopped.join("; ")) };
+    log.push(format!("complete. Parts finished: {finished}. Parts that stopped: {}{names}.", stopped.len()));
+    log
+}
+
+/// What the queue does say about itself in the log. How busy the laptop was is
+/// left out.
+fn queue_lines(log: &str) -> Vec<&str> {
+    let lines = without_times(log).into_iter().filter_map(|line| line.strip_prefix("evening queue: "));
+    lines.map(|line| line.split(" (load averages: ").next().unwrap()).collect()
+}
+
+/// Somebody asks the queue to stop.
+const ASK_TO_STOP: &str = "touch results/evening-queue.STOP";
+
+/// What the queue says when it stops for that reason.
+fn asked_to_stop(finished: u32) -> String {
+    format!(
+        "results/evening-queue.STOP is there, so the queue ends here. Parts finished: {finished}. \
+         Parts that stopped: 0. To carry on, start the queue again."
+    )
+}
+
+#[test]
+fn the_evening_queue_plays_its_six_parts_in_the_order_of_the_plan() {
+    let project = ready_for_the_evening();
+    let evening = make_up_the_evening(&project);
+
+    // The way it is started for the night: it has to see to it itself that the
+    // Mac stays awake. (This `caffeinate` only writes down what it is told.)
+    let caffeinate = "#!/bin/bash\nprintf '%s\\n' \"$@\" >>tools/awake.txt\nshift\nexec \"$@\"\n";
+    project.write_program("tools/bin/caffeinate", caffeinate.as_bytes());
+    let run = project.run_with(&[("TAL_AWAKE", "")], "run-evening-queue.sh", &[], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    let this_script = project.root.join("scripts/run-evening-queue.sh");
+    assert_eq!(project.read("tools/awake.txt"), format!("-i\n{}\n", this_script.display()));
+
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(matches_played(&project), evening);
+    // The slow match is the one that was planned for v0.1.0, unchanged.
+    let slow = fs::read_to_string(in_real_project("matches/slow-sf2000.conf")).unwrap();
+    assert_eq!(project.read(&format!("results/{SLOW_MATCH}/match.conf")), slow);
+    // The queue's own files are not for git.
+    project.copy_real(".gitignore");
+    let own = "results/evening-queue.STOP\nresults/evening-queue.lock\nresults/evening-queue.log";
+    assert_eq!(shell(&project, &format!("git check-ignore {}", own.replace('\n', " "))), own);
+
+    // Started again, it plays nothing, and every part still ends well.
+    let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(matches_played(&project), evening);
+}
+
+#[test]
+fn a_part_that_stops_does_not_stop_the_rest_of_the_evening() {
+    let project = ready_for_the_evening();
+    make_up(&project, SLOW_MATCH, "WDL", 60, 0, None);
+    let evening = |tries: [&[i32]; 6], reasons: &[&str]| {
+        let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
+        assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+        assert_eq!(queue_lines(&run.out), evening_log(tries), "{}", run.out);
+        for reason in reasons {
+            assert!(run.out.contains(reason), "{reason}: {}", run.out);
+        }
+    };
+
+    // The referee breaks off the join, three times. The ladder and the steps
+    // depend on its result, so they are not played. They say why, and are not
+    // asked again. The slow match does not depend on it, so it is played.
+    let reasons = [
+        "could not play matches/v0.2-net-join.conf to the end (exit code 9)",
+        "The join has no result yet, so the candidate is not known.",
+        "The join has no result yet. Play it first: scripts/run-v02-net.sh join",
+    ];
+    evening([&[4, 4, 4], &[1], &[1], &[1], &[0], &[1]], &reasons);
+    assert_eq!(matches_played(&project), [JOIN, JOIN, JOIN, SLOW_MATCH]);
+    // It looks twice more, a minute apart, whether the laptop is still quiet,
+    // each time before it plays. And it leaves the join alone for a minute, and
+    // then for ten.
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(2 + 1 + 2) + "600\n" + &"60\n".repeat(6 * 2));
+
+    // The next evening the join goes on where it was. Its pass is held, so the
+    // ladder is played but the steps are not.
+    make_up_test(&project, JOIN, End::Crash);
+    make_up_level(&project, 2200, 100, 0);
+    evening([&[0], &[0], &[1], &[1], &[0], &[1]], &["The join did not pass (it says: HELD (crash or illegal move))."]);
+    assert_eq!(matches_played(&project), [JOIN, JOIN, JOIN, SLOW_MATCH, JOIN, &candidate_match(2200)]);
+}
+
+#[test]
+fn a_fault_that_passes_does_not_cost_the_evening() {
+    let project = ready_for_the_evening();
+    let evening = make_up_the_evening(&project);
+    // Once, the referee ends in the middle of the join. And when the settings of
+    // the ladder are to be saved, another git command is at work, for longer than
+    // that script waits. (It asks five times, with four pauses of 5 seconds. Here
+    // the other command is over in the first pause after that.)
+    let faults = "[ -e tools/first ] || { touch tools/first; exit 1; }\n\
+                  [ -e tools/second ] || touch tools/second .git/index.lock\n";
+    let over = "[ \"$1\" = 5 ] || [ \"$(grep -cx 5 tools/naps.txt)\" -lt 4 ] || rm -f .git/index.lock";
+    let run = project.run_with(&[("MEANWHILE", over)], "run-evening-queue.sh", &[], &format!("{faults}{AS_MADE_UP}"));
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    assert_eq!(queue_lines(&run.out), evening_log([&[4, 0], &[3, 0], &[0], &[0], &[0], &[0]]), "{}", run.out);
+    for reason in ["could not play matches/v0.2-net-join.conf to the end", "could not commit matches/v0.2c-ladder-sf2200-fast.conf"] {
+        assert!(run.out.contains(reason), "{reason}: {}", run.out);
+    }
+
+    // Everything was played, and the join carried on where it was.
+    assert_eq!(matches_played(&project)[0], JOIN);
+    assert_eq!(matches_played(&project)[1..], evening);
+    assert_eq!(project.referee_calls()[1][1], "-config");
+}
+
+#[test]
+fn the_evening_ends_when_somebody_asks_for_it() {
+    let project = ready_for_the_evening();
+    let evening = make_up_the_evening(&project);
+
+    // To stop at once, somebody asks for it and then ends the referee. The queue
+    // does not take that for a fault and play on.
+    let run = project.run("run-evening-queue.sh", &[], &format!("{ASK_TO_STOP}; exit 1"));
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    assert_eq!(queue_lines(&run.out), ["started", "START the join", &asked_to_stop(0)], "{}", run.out);
+
+    // Started again, it goes on: that request was for the last time. This time
+    // the referee is left alone, so the queue ends after the part that is playing.
+    let run = project.run("run-evening-queue.sh", &[], &format!("{ASK_TO_STOP}; {AS_MADE_UP}"));
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    let expected = ["started", "START the join", "END   the join: finished", &asked_to_stop(1)];
+    assert_eq!(queue_lines(&run.out), expected, "{}", run.out);
+    assert_eq!(matches_played(&project), [JOIN, JOIN]);
+    assert_eq!(project.referee_calls()[1][1], "-config");
+
+    // And then the rest.
+    let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(matches_played(&project)[1..], evening);
+}
+
+/// A project for an evening that begins while these programs are running: one
+/// command line for each. The join is made up.
+///
+/// The real `pgrep` must not answer here, because training data may really be
+/// being made on this computer. The stand-in answers from the list in the same
+/// way: `-f` looks for the pattern anywhere in a command line, and `-x` wants a
+/// program with exactly this name.
+fn evening_beside(running: &str) -> Project {
+    let project = ready_for_the_evening();
+    make_up_test(&project, JOIN, End::Pass);
+    let pgrep = "#!/bin/bash\n[ \"$1\" != -x ] || set -- -f \"^([^ ]*/)?$2( |$)\"\ngrep -qE -- \"$2\" tools/running.txt\n";
+    project.write_program("tools/bin/pgrep", pgrep.as_bytes());
+    project.write("tools/running.txt", running.as_bytes());
+    project.write("data/selfplay/THREADS", b"3\n");
+    project
+}
+
+/// Starts the queue. `meanwhile` is what happens whenever it sleeps. During the
+/// join somebody asks it to stop, so nothing else is played.
+fn start_the_evening(project: &Project, meanwhile: &str) -> Finished {
+    let referee_also = format!("{ASK_TO_STOP}; {AS_MADE_UP}");
+    project.run_with(&[("MEANWHILE", meanwhile)], "run-evening-queue.sh", &[], &referee_also)
+}
+
+/// The training-data chain in a list of running programs.
+const CHAIN: &str = "/bin/bash /home/tal/scripts/gen-selfplay-chain.sh data/bin/tal-gen 2021 6\n\
+                     caffeinate -i /home/tal/scripts/gen-selfplay-chain.sh data/bin/tal-gen 2021 6\n";
+
+#[test]
+fn the_evening_begins_only_when_no_training_data_is_being_made() {
+    // The chain looks for the file STOP after every batch. This batch is finished
+    // a minute after the queue has started.
+    let project = evening_beside(CHAIN);
+    let ends = "[ ! -s tools/running.txt ] || [ ! -f data/selfplay/STOP ] || [ \"$(wc -l <tools/naps.txt)\" -lt 3 ] || \
+                { echo 'the chain ends'; : >tools/running.txt; }";
+    let run = start_the_evening(&project, ends);
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    let log = without_times(&run.out);
+    let beginning = [
+        "run-v02-net.sh finished: check",
+        "evening queue: the training-data chain is running: asking it to stop after its current batch",
+        "the chain ends",
+        "evening queue: the training-data chain has stopped. Before it can be started again: rm data/selfplay/STOP",
+        "evening queue: started",
+    ];
+    assert!(log.starts_with(&beginning), "{}", run.out);
+    // Two more minutes go by, until it is clear that the laptop is quiet.
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(3 + 2));
+    assert_eq!(matches_played(&project), [JOIN], "{}", run.out);
+
+    // One that does not end all night, whatever the reason. Nothing is played
+    // beside it.
+    let project = evening_beside(CHAIN);
+    let run = start_the_evening(&project, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out)[1..], ["the training-data chain did not stop within eight hours. Not starting."]);
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(8 * 60));
+    assert_eq!(matches_played(&project), [""; 0]);
+
+    // While a match is being played nothing is started, and nothing is stopped.
+    let project = evening_beside(&format!("/home/tal/tools/fastchess -engine cmd=builds/tal\n{CHAIN}"));
+    let run = start_the_evening(&project, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), ["refusing to start: a match (fastchess) is already running."]);
+    assert!(!project.exists("data/selfplay/STOP") && !project.exists("tools/naps.txt"));
+    assert_eq!(matches_played(&project), [""; 0]);
+}
+
+/// A shell that follows the log of the chain, or waits for it to end, has its
+/// name in its command line, too. It does not care about the file STOP, so the
+/// queue would wait for it all night. (The real `pgrep` answers in the same way as
+/// the stand-in.)
+#[test]
+fn a_program_that_only_mentions_the_chain_does_not_cost_the_evening() {
+    let project = evening_beside("/bin/zsh -c tail -f chain.log # scripts/gen-selfplay-chain.sh\n");
+    let run = start_the_evening(&project, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out)[0], "started", "{}", run.out);
+    assert!(!project.exists("data/selfplay/STOP"));
+    assert_eq!(matches_played(&project), [JOIN]);
+}
+
+#[test]
+fn the_queue_runs_only_once_at_a_time() {
+    // While the first copy waits for the training data, somebody starts a second
+    // one. That does not play, and does not take back the request to stop.
+    let project = evening_beside(CHAIN);
+    let once = format!("[ -e tools/second.txt ] || {{ {ASK_TO_STOP}; scripts/run-evening-queue.sh >tools/second.txt 2>&1; }}");
+    let run = start_the_evening(&project, &once);
+    let second = project.read("tools/second.txt");
+    assert_eq!(queue_lines(&second), ["refusing to start: another copy of this queue is running already."]);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out)[1..], [asked_to_stop(0)], "{}", run.out);
+    assert_eq!(matches_played(&project), [""; 0]);
+
+    // The queue is killed in the middle of the join. The scripts and the referee
+    // that it started live on for a while. They do not keep the next copy from
+    // starting, and it carries on with the join.
+    let project = ready_for_the_evening();
+    make_up_test(&project, JOIN, End::Pass);
+    let killed = r#"
+        if [ ! -e tools/killed ]; then
+            touch tools/killed
+            queue=$$
+            until /bin/ps -o command= -p "$queue" | grep -q run-evening-queue; do
+                [ "$queue" -gt 1 ] || exit 99
+                queue=$(($(/bin/ps -o ppid= -p "$queue")))
+            done
+            kill -9 "$queue"
+            scripts/run-evening-queue.sh >tools/second.txt 2>&1
+            exit 1
+        fi"#;
+    let run = project.run("run-evening-queue.sh", &[], &format!("{killed}\n{ASK_TO_STOP}; {AS_MADE_UP}"));
+    assert_eq!((run.code, queue_lines(&run.out)), (None, vec!["started", "START the join"]), "{}{}", run.out, run.err);
+    let second = project.read("tools/second.txt");
+    let expected = ["started", "START the join", "END   the join: finished", &asked_to_stop(1)];
+    assert_eq!(queue_lines(&second), expected, "{second}");
+    assert_eq!(matches_played(&project), [JOIN, JOIN]);
+}
+
+#[test]
+fn the_evening_does_not_start_if_something_is_not_in_order() {
+    // Every one of these would stop a part in the middle of the night. The queue
+    // finds it at once, and before it stops the training-data chain.
+    let two_branches = "git checkout -qb other; echo a >x; git add x; git commit -qm a; \
+                        git checkout -q main; echo b >x; git add x; git commit -qm b;";
+    let slow_settings = "the settings of the slow match, matches/slow-sf2000.conf, must be in git, unchanged.";
+    let above = "the line above says why.";
+    for (change, complaint, line_above) in [
+        ("git checkout -qb other", "git is not on the branch main here", ""),
+        ("git checkout -q --detach", "git is not on the branch main here", ""),
+        (&format!("{two_branches} ! git merge -q other"), "git has an unfinished merge, cherry-pick or revert here (MERGE_HEAD).", ""),
+        (&format!("{two_branches} ! git cherry-pick other"), "git has an unfinished merge, cherry-pick or revert here (CHERRY_PICK_HEAD).", ""),
+        ("touch .git/index.lock", "git cannot save anything while .git/index.lock is there.", ""),
+        ("echo >>nets/tal-r1-a1.talnet", above, "nets/tal-r1-a1.talnet is not the network of attempt 1"),
+        ("echo '# another version' >>tools/bin/stockfish", above, "tools/bin/stockfish is not the one that"),
+        ("rm openings/8moves_v3.pgn", above, "Not found: openings/8moves_v3.pgn"),
+        ("rm tools/fastchess", above, "/tools/fastchess, the referee."),
+        ("echo '# changed' >>matches/slow-sf2000.conf", slow_settings, ""),
+        ("git rm -q --cached matches/slow-sf2000.conf; git commit -qm removed", slow_settings, ""),
+        ("rm builds/tal-v0.1.0", "the program of the slow match is missing: builds/tal-v0.1.0", ""),
+        ("cp builds/tal-p2r1 builds/tal-v0.1.0", "builds/tal-v0.1.0 is not the program that played the v0.1.0 ladder.", ""),
+        (
+            "printf '#!/bin/bash\\necho head\\necho disk 9 9 4999999 9%% /\\n' >tools/bin/df; chmod +x tools/bin/df",
+            "less than 5 GB of the disk is free.",
+            "",
+        ),
+        ("printf '#!/bin/bash\\necho Now drawing from Battery Power\\n' >tools/bin/pmset", "the laptop runs on its battery", ""),
+    ] {
+        let project = evening_beside(CHAIN);
+        shell(&project, change);
+        let head = shell(&project, "git rev-parse HEAD");
+        let run = start_the_evening(&project, "");
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{change}: {}", run.out);
+        let lines = queue_lines(&run.out);
+        assert!(lines.len() == 1 && lines[0].starts_with(&format!("refusing to start: {complaint}")), "{change}: {}", run.out);
+        assert!(run.out.contains(line_above), "{change}: {}", run.out);
+        assert!(!project.exists("data/selfplay/STOP"), "{change}: it stopped the training data");
+        assert_eq!(matches_played(&project), [""; 0], "{change}");
+        assert_eq!(shell(&project, "git rev-parse HEAD"), head, "{change}");
+    }
+
+    // Another git command that is over after a moment does no harm.
+    let project = evening_beside("");
+    project.write(".git/index.lock", b"");
+    let run = start_the_evening(&project, "rm -f .git/index.lock");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(matches_played(&project), [JOIN]);
+}
+
+#[test]
+fn no_part_begins_while_the_laptop_is_busy() {
+    let project = evening_beside("");
+    project.write_program("tools/bin/ps", b"#!/bin/bash\ncat tools/ps.txt\n");
+    // Somebody compiles while an engine is still running, stops for a moment, and
+    // then runs the tests. The match begins when all of that has been over for two
+    // minutes.
+    let busy = " 97.3 /Users/tal/.rustup/toolchains/stable/bin/rustc\n 88.0 stockfish\n 87.0 stockfish\n";
+    project.write("tools/ps.txt", busy.as_bytes());
+    let meanwhile = "case $(($(wc -l <tools/naps.txt))) in 2 | 4) : >tools/ps.txt ;; \
+                     3) echo ' 95.0 target/debug/deps/perft-0a1b' >tools/ps.txt ;; esac";
+    let run = start_the_evening(&project, meanwhile);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    let expected = ["started", "waiting for a quiet laptop. Busy now: rustc, stockfish", "START the join"];
+    assert_eq!(queue_lines(&run.out)[..3], expected, "{}", run.out);
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(6));
+    assert_eq!(matches_played(&project), [JOIN]);
+
+    // The programs of macOS and the apps do not hold a match up, and neither do
+    // ours when they only wait. But the log says what was busy.
+    let project = evening_beside("");
+    project.write_program("tools/bin/ps", b"#!/bin/bash\ncat tools/ps.txt\n");
+    let harmless = "250.4 /System/Library/Frameworks/Metadata.framework/Support/mds_stores\n \
+                    90.0 /Applications/Claude.app/Contents/MacOS/Claude\n  \
+                    8.0 talagentd\n  4.9 /opt/homebrew/bin/stockfish\n  \
+                    1.4 /Users/tal/claude.app/Contents/MacOS/claude\n  0.0 cargo\n";
+    project.write("tools/ps.txt", harmless.as_bytes());
+    let run = start_the_evening(&project, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(2));
+    for line in ["START the join (load averages: ", "END   the join: finished (load averages: "] {
+        let line = without_times(&run.out).into_iter().find(|l| l.contains(line)).unwrap_or_else(|| panic!("{}", run.out));
+        assert!(line.ends_with("; busiest programs: mds_stores 250%, Claude 90%, talagentd 8%)"), "{line}");
+    }
+
+    // If it never gets quiet, nothing is played, and after eight hours the queue
+    // says so and ends.
+    let project = evening_beside("");
+    project.write_program("tools/bin/ps", b"#!/bin/bash\ncat tools/ps.txt\n");
+    let ours = " 99.0 cargo\n 98.0 /usr/bin/clang\n 97.0 /Library/Developer/Python.app/Contents/MacOS/Python\n 96.0 fastchess\n \
+                95.0 builds/tal-p2r1\n 94.0 data/bin/tal-train-0fd8a81\n 93.0 ./passes\n \
+                92.0 /Users/tal/my project/target/release/deps/net_eval-1\n 91.0 /private/tmp/a trial/smaller\n \
+                90.0 /opt/homebrew/bin/deno\n  5.7 /Users/tal/claude.app/Contents/MacOS/claude\n  5.0 tal\n";
+    project.write("tools/ps.txt", ours.as_bytes());
+    let run = start_the_evening(&project, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    let names = "cargo, clang, Python, fastchess, tal-p2r1, tal-train-0fd8a81, passes, net_eval-1, smaller, deno, claude, tal";
+    let waiting = format!("waiting for a quiet laptop. Busy now: {names}");
+    let gives_up = format!(
+        "the laptop has been busy for eight hours, now with: {names}. A match would be worth nothing like this, so the queue \
+         ends here. Parts finished: 0. Parts that stopped: 0."
+    );
+    // Every half hour it says that it is still waiting.
+    let mut expected = vec!["started"];
+    expected.extend([waiting.as_str(); 16]);
+    expected.push(&gives_up);
+    assert_eq!(queue_lines(&run.out), expected, "{}", run.out);
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(8 * 60));
+    assert_eq!(matches_played(&project), [""; 0]);
+}
+
+/// Running out of games is an answer: the evidence is not strong either way.
+/// Stopping before that is none, and nobody knows what the answer would be.
+#[test]
+fn a_test_that_ended_too_early_is_not_an_answer() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::TooEarly);
+    make_up_level(&project, 2200, 100, 0);
+    let run = project.run("run-v02-net.sh", &["join", "ladder"], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    let expected = [
+        "the join finished: ENDED TOO EARLY after 300 of at most 4000 games, \
+         crashes or illegal moves: 0, losses on time: 0, count agrees with referee: True",
+        "the join ended without a decision, but not all its games were played. That is no result. Needs a look.",
+    ];
+    assert_eq!(without_times(&run.out), expected);
+    expect_no_part(&project, &["ladder"], "The join says: ENDED TOO EARLY. Until somebody has looked at that match,");
+    expect_no_part(&project, &["rfp"], "The join did not pass (it says: ENDED TOO EARLY)");
+    assert_eq!(matches_played(&project), [JOIN]);
+
+    // The same in a step holds up the steps after it.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    make_up_test(&project, STEPS[0].id, End::TooEarly);
+    let run = project.run("run-v02-net.sh", &["join", "rfp", "see"], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    expect_no_part(&project, &["see"], "Step 3 (rfp) comes before 'see' in the plan, and it says: ENDED TOO EARLY.");
+    assert_eq!(matches_played(&project), [JOIN, STEPS[0].id]);
+}
+
+#[test]
+fn the_ladder_does_not_go_on_from_a_match_that_is_not_complete() {
+    let id = &candidate_match(2200);
+    let ready = || {
+        let project = ready_for_the_steps();
+        make_up_test(&project, JOIN, End::Pass);
+        make_up_level(&project, 2200, 180, 10);
+        make_up_level(&project, 2400, 100, 0);
+        project
+    };
+    let complaint = format!(
+        "Stopping: not all games of {id} were played, or our count of them does not agree with the referee's. \
+         Its score decides nothing until somebody has looked."
+    );
+
+    // Not all the games were played, or the referee counted other results.
+    let too_few = ready();
+    make_up(&too_few, id, "WWWD", 150, 0, None);
+    let miscounted = ready();
+    let report = format!("tools/{id}.txt");
+    let other = miscounted.read(&report).replace("Games: 200, Wins: 180", "Games: 198, Wins: 178");
+    miscounted.write(&report, other.as_bytes());
+    for project in [too_few, miscounted] {
+        let run = project.run("run-v02-net.sh", &["join", "ladder"], AS_MADE_UP);
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+        assert!(run.out.contains(&complaint), "{}", run.out);
+        assert_eq!(matches_played(&project), [JOIN, id]);
+    }
+
+    // The summary of a finished match is gone. A score that cannot be read is not
+    // a score of 70% or less.
+    let project = ready();
+    play_parts(&project, &["join", "ladder"]);
+    fs::remove_file(project.root.join(format!("results/{id}/summary.json"))).unwrap();
+    let run = project.run("run-v02-net.sh", &["ladder"], AS_MADE_UP);
+    assert_eq!(run.code, Some(1), "{}{}", run.out, run.err);
+    assert!(run.out.contains(&complaint) && !run.out.contains("Score is not above"), "{}", run.out);
+}
+
+/// A loss on time by one side is a win for the other. So the log says by whom.
+#[test]
+fn the_log_says_who_lost_on_time() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::LossOnTime);
+    let id = candidate_match(2200);
+    make_up(&project, &id, "WDLL", 200, 3, None);
+    // Stockfish loses three games on time, and Tal one.
+    let pgn = format!("tools/{id}.pgn");
+    let lost = "[Result \"0-1\"]\n[Termination \"";
+    let games = project.read(&pgn).replace("\"abandoned\"", "\"time forfeit\"");
+    let games = games.replacen(&format!("{lost}normal\""), &format!("{lost}time forfeit\""), 1);
+    project.write(&pgn, games.as_bytes());
+
+    let log = play_parts(&project, &["join", "ladder"]);
+    for line in [
+        "the join finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, \
+         losses on time: 1 (1 by Tal-net-without-nullmove-lmr), count agrees with referee: True",
+        "candidate's ladder, level 2200 finished: scored 0.375 in 200 games, crashes or illegal moves: 0, \
+         losses on time: 4 (3 by Stockfish19-Elo2200, 1 by Tal-net-with-nullmove-lmr), count agrees with referee: True",
+    ] {
+        assert!(without_times(&log).contains(&line), "{line}\n{log}");
+    }
+}
+
+/// "Saved before the match" stands in the message of the commit. That would not
+/// be true of settings that are written and saved again after the match has
+/// begun.
+#[test]
+fn the_settings_of_a_match_that_has_begun_are_not_saved_again() {
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    play_parts(&project, &["join"]);
+    let conf = format!("matches/{JOIN}.conf");
+    let complaint = format!("Refusing to run: the match {JOIN} has begun, but its settings, {conf}, are missing from git here, or were changed.");
+    let saved = shell(&project, "git rev-parse HEAD");
+    for change in [
+        format!("rm {conf}"),
+        format!("git rm -q {conf}; git commit -qm lost"),
+        format!("git rm -q --cached {conf}; git commit -qm lost"),
+        format!("echo '# a note' >>{conf}"),
+    ] {
+        shell(&project, &change);
+        let head = shell(&project, "git rev-parse HEAD");
+        expect_no_part(&project, &["join"], &complaint);
+        assert_eq!(shell(&project, "git rev-parse HEAD"), head, "{change}: it saved them again");
+        shell(&project, &format!("git reset -q --hard {saved}"));
+    }
+    // With the right file back in its place, the result counts again.
+    play_parts(&project, &["join"]);
+    assert_eq!(matches_played(&project), [JOIN]);
+}
+
+/// The record of a match (versions.txt) names a program or a network by its
+/// fingerprint. Something for people may follow in the same line, for example
+/// the size of the file.
+#[test]
+fn what_follows_a_fingerprint_in_the_record_makes_no_difference() {
+    // The same record, with these lines in place of the original ones.
+    let rewrite = |project: &Project, record: &str, [build, network]: [&str; 2], [new_build, new_network]: [String; 2]| {
+        let text = project.read(record);
+        assert!(text.contains(build) && text.contains(network), "{text}");
+        project.write(record, text.replace(build, &new_build).replace(network, &new_network).as_bytes());
+        text
+    };
+    let with_sizes = |[build, network]: [&str; 2]| {
+        let (name, sha256) = network.split_once(" sha256 ").unwrap();
+        [
+            [format!("{build} (1234567 bytes)"), format!("{network} (788864 bytes)")],
+            [format!("{build}, 1234567 bytes"), format!("{name} (788864 bytes) sha256 {sha256}")],
+            [format!("{build}\n  size:       1234567 bytes"), format!("{name}, 788864 bytes, sha256 {sha256}")],
+        ]
+    };
+
+    // run-v02-net.sh, after the join.
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    play_parts(&project, &["join"]);
+    let record = &format!("results/{JOIN}/versions.txt");
+    let network = format!("{PLANNED_NETWORK} sha256 {PLANNED_NETWORK_SHA256}");
+    let named = [PLANNED_BUILD_SHA256, network.as_str()];
+    for new in with_sizes(named) {
+        let original = rewrite(&project, record, named, new);
+        play_parts(&project, &["join"]);
+        project.write(record, original.as_bytes());
+    }
+    // But a longer fingerprint or name is another one.
+    let not_ours = "that match was not played by builds/tal-p2r1";
+    for new in [
+        [format!("{PLANNED_BUILD_SHA256}0"), network.clone()],
+        [PLANNED_BUILD_SHA256.to_string(), format!("{network}0")],
+        [PLANNED_BUILD_SHA256.to_string(), network.replace(".talnet", ".talnet2")],
+        [PLANNED_BUILD_SHA256.to_string(), network.replace(".talnet", "-talnet")],
+    ] {
+        let original = rewrite(&project, record, named, new);
+        expect_no_part(&project, &["join"], not_ours);
+        project.write(record, original.as_bytes());
+    }
+
+    // run-net-experiment.sh, after the trial. The test itself is not made up here,
+    // so that is where it stops if the record of the trial is accepted.
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    make_up(&project, "net-a1-trial", "WDL", 20, 0, None);
+    assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP).code, Some(4));
+    let record = "results/net-a1-trial/versions.txt";
+    let build = fingerprint(&project.root.join("builds/frozen"));
+    let network = format!("nets/constant.talnet sha256 {CONSTANT_SHA256}");
+    let named = [build.as_str(), network.as_str()];
+    for new in with_sizes(named) {
+        let original = rewrite(&project, record, named, new);
+        let run = project.run("run-net-experiment.sh", &EXPERIMENT, AS_MADE_UP);
+        assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{}", run.out);
+        assert!(run.out.contains("could not play matches/net-a1-sprt.conf to the end"), "{}", run.out);
+        project.write(record, original.as_bytes());
+    }
+    let original = rewrite(&project, record, named, [build.clone(), format!("{network}0")]);
+    expect_no_experiment(&project, &EXPERIMENT, "that match was not played by nets/constant.talnet");
+    project.write(record, original.as_bytes());
+}
+
+/// Only one git command at a time can change what is going to be saved. It keeps
+/// the others out with the file index.lock, for a moment. Then neither `git add`
+/// nor `git commit` can do anything, and the scripts have to try both again.
+#[test]
+fn another_git_command_does_not_cost_the_evening() {
+    let over = ("MEANWHILE", "rm .git/index.lock");
+
+    let project = ready_for_the_steps();
+    make_up_test(&project, JOIN, End::Pass);
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    project.write(".git/index.lock", b"");
+    let run = project.run_with(&[over], "run-v02-net.sh", &["join"], AS_MADE_UP);
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    assert_eq!((matches_played(&project), project.read("tools/naps.txt")), (vec![JOIN.to_string()], "5\n".to_string()));
+
+    // The older scripts save their settings in the same way. (The referee breaks
+    // off the first match here.)
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    project.write(".git/index.lock", b"");
+    let run = project.run_with(&[over], "run-net-experiment.sh", &EXPERIMENT, "exit 3");
+    assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
+    assert_eq!((matches_played(&project), project.read("tools/naps.txt")), (vec!["net-a1-trial".to_string()], "5\n".to_string()));
+
+    // The settings of step 0 of v0.2 are in git from the start. The other command
+    // is at work when those of step 1 are to be saved.
+    let (project, steps) = ready_for_the_v0_2_steps();
+    project.write_program("tools/bin/sleep", SLEEP.as_bytes());
+    let variables = [over, ("TAL_V02_LAST_STEP", "1")];
+    let referee_also = format!("[ -e tools/once ] || touch tools/once .git/index.lock; {AS_MADE_UP}");
+    let run = project.run_with(&variables, "run-v02-steps.sh", &[], &referee_also);
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    assert_eq!((matches_played(&project), project.read("tools/naps.txt")), (vec![V0_2_CHECK.to_string(), steps[0].clone()], "5\n".to_string()));
 }

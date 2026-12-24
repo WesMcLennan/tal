@@ -463,6 +463,34 @@ fn a_spoiled_match_stays_spoiled() {
 }
 
 #[test]
+fn the_record_may_say_more_about_a_network_than_its_fingerprint() {
+    // For example the size of its file, at the end of the line. That is for people.
+    // It must not look like another network, or a good match is spoiled for ever
+    // after its last game.
+    let rewrite = |fingerprint: &str| {
+        let record = "results/nets/versions.txt";
+        format!("sed -E 's/^(  network [12]: .* sha256 )([0-9a-f]*)$/\\1{fingerprint}/' {record} >changed; mv changed {record}")
+    };
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "option.EvalFile=nets/constant.talnet", "option.EvalFile=nets/material.talnet");
+    // The match is interrupted, carries on and comes to its end.
+    assert_eq!(project.play("nets", &format!("{}; exit 1", rewrite("\\2 (788864 bytes)"))).code, Some(1));
+    let record = project.read("results/nets/versions.txt");
+    assert!(record.contains(&format!("{CONSTANT_SHA256} (788864 bytes)\n")), "{record}");
+    assert!(record.contains(&format!("{MATERIAL_SHA256} (788864 bytes)\n")), "{record}");
+    let run = project.play("nets", "");
+    assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    assert!(project.exists("results/nets/DONE") && !project.exists("results/nets/SPOILED"));
+
+    // But without a fingerprint nobody knows what the match was played with.
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "option.EvalFile=nets/constant.talnet", "");
+    let run = project.play("nets", &rewrite("unknown"));
+    assert_eq!(run.code, Some(1), "{}{}", run.out, run.err);
+    assert!(project.read("results/nets/SPOILED").contains("network-1.talnet is not the network the match started with"));
+}
+
+#[test]
 fn nothing_starts_if_something_is_wrong_with_a_network() {
     let project = Project::new();
     project.write("my nets/constant.talnet", &constant_network().to_bytes());
