@@ -39,17 +39,21 @@ field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(
 # ---- checks before anything is played
 
 case "$N" in ''|*[!0-9]*|0*) stop "The attempt number must be a whole number from 1 up, got '$N'." ;; esac
-case "$NET" in *[[:space:]]*) stop "The network path must not contain spaces." ;; esac
+[[ "$NET" =~ ^nets/[A-Za-z0-9._-]+\.talnet$ ]] || stop "The network must be given as nets/<name>.talnet, without spaces, not as '$NET'."
+[[ "$BUILD" =~ ^builds/[A-Za-z0-9._-]+$ ]] || stop "The build must be a frozen one, given as builds/tal-<label>, not as '$BUILD'."
 [ -f "$NET" ] || stop "Network file not found: $NET"
-[ -x "$BUILD" ] || stop "Frozen build not found: $BUILD (make it with scripts/build-release.sh)"
+[ -x "$BUILD" ] && [ -f "$BUILD.commit" ] || stop "Frozen build not found: $BUILD (make it with scripts/build-release.sh)"
 
 # The network's exact bytes must be on record before it plays.
 if ! git ls-files --error-unmatch "$NET" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$NET"; then
     stop "Refusing to run: $NET must be committed to git first, unchanged."
 fi
-NET_SHA="$(shasum -a 256 "$NET" | cut -d' ' -f1)"
-if ! git diff --quiet HEAD -- nets/README.md || ! grep -q "$NET_SHA" nets/README.md; then
-    stop "Refusing to run: nets/README.md (committed) must list this network's sha256 $NET_SHA first."
+sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+NET_SHA="$(sha256 "$NET")"
+BUILD_SHA="$(sha256 "$BUILD")"
+if ! git diff --quiet HEAD -- nets/README.md ||
+    ! grep -qE "^\| *$N *\|.*$(basename "$NET").*$NET_SHA" nets/README.md; then
+    stop "Refusing to run: the table in nets/README.md (committed) must have a row for attempt $N that names $(basename "$NET") and its sha256 $NET_SHA."
 fi
 
 # The program must search exactly like v0.1.0 when no network is loaded (the plan
@@ -63,13 +67,14 @@ if ! grep -qx "total 236965677 nodes" <<<"$bench"; then
     stop "Refusing to run: without a network, $BUILD bench must give 'total 236965677 nodes', the number of v0.1.0. It gave '$(grep '^total ' <<<"$bench")'."
 fi
 
-# One network, one attempt. A network that has already played under another
-# attempt number may not be tested again.
-for other in results/net-a*/versions.txt; do
+# One network, one attempt. A network that has already played in any other match
+# may not be tested again. The settings files are searched too: they are in git,
+# so they still know about a match whose results folder is gone.
+for other in results/*/versions.txt matches/*.conf; do
     [ -f "$other" ] || continue
-    case "$other" in results/net-a"$N"-*) continue ;; esac
+    case "$other" in results/net-a"$N"-* | matches/net-a"$N"-*) continue ;; esac
     if grep -q "$NET_SHA" "$other"; then
-        stop "Refusing to run: this network already played in $(dirname "$other"). The same network is never tested twice."
+        stop "Refusing to run: this network already played, see $other. The same network is never tested twice."
     fi
 done
 
@@ -81,13 +86,21 @@ VERDICT_FILE="results/net-a$N-verdict.txt"
 
 # Writes a settings file if it is not there yet, and commits it if needed.
 # Arguments: file, then the text on standard input.
+#
+# If the file is there already, it must say exactly what would be written now.
+# Otherwise this attempt was started with another network or build, or with
+# settings that are not the plan's, and the results would be mixed up.
 settings() {
-    local conf="$1" tries=0
+    local conf="$1" tries=0 wanted
+    wanted="$(cat)"
+    [ "$(sha256 "$NET")" = "$NET_SHA" ] && [ "$(sha256 "$BUILD")" = "$BUILD_SHA" ] ||
+        stop "Stopping before $conf: $NET or $BUILD has changed since this script started."
     if [ ! -f "$conf" ]; then
-        cat >"$conf.tmp"
+        echo "$wanted" >"$conf.tmp"
         mv "$conf.tmp" "$conf"
-    else
-        cat >/dev/null
+    elif [ "$(cat "$conf")" != "$wanted" ]; then
+        stop "Refusing to run: $conf is there already and does not say what attempt $N would play with this network, this build and the plan's settings. Another network or build needs another attempt number. The difference (< in the file, > expected):
+$(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
     fi
     if [ -n "$(git status --porcelain -- "$conf")" ]; then
         git add "$conf"
@@ -98,6 +111,15 @@ settings() {
             sleep 5
         done
     fi
+}
+
+# Plays a match of this attempt, and stops unless the record of the match says
+# that this network and this build played it.
+play_ours() { # <settings file> <match id>
+    play "$1"
+    grep -qx "  network 1:  $NET sha256 $NET_SHA" "results/$2/versions.txt" &&
+        grep -qx "  sha256:     $BUILD_SHA" "results/$2/versions.txt" ||
+        stop "Stopping: by results/$2/versions.txt, that match was not played by $NET (sha256 $NET_SHA) and $BUILD (sha256 $BUILD_SHA)."
 }
 
 # Counts for the keep-or-discard rule, read from a match summary.
@@ -112,6 +134,7 @@ settings "matches/net-a$N-trial.conf" <<CONF
 # Network attempt $N, trial: 20 games to confirm that a match with a network
 # runs cleanly. Its score decides nothing. Rules: matches/README.md.
 # Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=net-a$N-trial
 ENGINE1_NAME=$ME
@@ -126,7 +149,7 @@ CONCURRENCY=2
 SEED=$((1000 * N + 1))
 BOOK=openings/8moves_v3.pgn
 CONF
-play "matches/net-a$N-trial.conf"
+play_ours "matches/net-a$N-trial.conf" "net-a$N-trial"
 t="results/net-a$N-trial/summary.json"
 say "trial finished: $(field "$t" "v['games_played']") games, crashes or illegal moves: $(crashes "$t"), losses on time by the network side: $(my_timeouts "$t") (all sides: $(all_timeouts "$t")), count agrees with referee: $(agrees "$t")"
 if [ "$(crashes "$t")" != "0" ] || [ "$(my_timeouts "$t")" != "0" ] || [ "$(agrees "$t")" != "True" ]; then
@@ -141,6 +164,7 @@ settings "matches/net-a$N-sprt.conf" <<CONF
 # Network attempt $N, the test: does the trained network make Tal stronger
 # than the hand-typed evaluation? Sequential test (SPRT). Rules: matches/README.md.
 # Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=net-a$N-sprt
 ENGINE1_NAME=$ME
@@ -156,7 +180,7 @@ SEED=$((1000 * N + 2))
 BOOK=openings/8moves_v3.pgn
 SPRT="elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic"
 CONF
-play "matches/net-a$N-sprt.conf"
+play_ours "matches/net-a$N-sprt.conf" "net-a$N-sprt"
 s="results/net-a$N-sprt/summary.json"
 verdict="$(field "$s" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")"
 say "test finished: $verdict after $(field "$s" "v['games_played']") games, crashes or illegal moves: $(crashes "$s"), losses on time by the network side: $(my_timeouts "$s") (all sides: $(all_timeouts "$s")), count agrees with referee: $(agrees "$s")"
@@ -180,6 +204,7 @@ settings "matches/net-a$N-confirm.conf" <<CONF
 # Network attempt $N, confirmation: 400 games against the hand-typed
 # evaluation, for the Elo figure. Played only after the test passed.
 # Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=net-a$N-confirm
 ENGINE1_NAME=$ME
@@ -194,7 +219,7 @@ CONCURRENCY=2
 SEED=$((1000 * N + 3))
 BOOK=openings/8moves_v3.pgn
 CONF
-play "matches/net-a$N-confirm.conf"
+play_ours "matches/net-a$N-confirm.conf" "net-a$N-confirm"
 c="results/net-a$N-confirm/summary.json"
 say "confirmation finished: score $(field "$c" "round(v['score'], 4)"), Elo $(field "$c" "v['elo'] if v['elo'] is None else round(v['elo'])") (95% interval $(field "$c" "v['elo_low'] if v['elo_low'] is None else round(v['elo_low'])") to $(field "$c" "v['elo_high'] if v['elo_high'] is None else round(v['elo_high'])")), problems: $(field "$c" "len(v['problems'])")"
 
@@ -223,6 +248,7 @@ settings "matches/net-a$N-vs-sf$last-fast.conf" <<CONF
 # seed and openings as matches/ladder-sf$last-fast.conf, so the two results
 # can be put side by side. Played only after the test passed.
 # Written by scripts/run-net-experiment.sh. Network sha256: $NET_SHA
+# Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=net-a$N-vs-sf19-elo$last-fast
 ENGINE1_NAME=$ME
@@ -237,7 +263,7 @@ CONCURRENCY=2
 SEED=20261224
 BOOK=openings/8moves_v3.pgn
 CONF
-play "matches/net-a$N-vs-sf$last-fast.conf"
+play_ours "matches/net-a$N-vs-sf$last-fast.conf" "net-a$N-vs-sf19-elo$last-fast"
 o="results/net-a$N-vs-sf19-elo$last-fast/summary.json"
 say "outside check finished: scored $(field "$o" "round(v['score'], 4)") against Stockfish set to $last, problems: $(field "$o" "len(v['problems'])")"
 say "network attempt $N complete"

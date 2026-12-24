@@ -72,6 +72,16 @@ OUT="results/$MATCH_ID"
 STATE="$PWD/$OUT/fastchess-state.json"
 mkdir -p "$OUT"
 
+# What is in the results folder must come from these very settings. If they were
+# changed after the match had started, its result would now pass for theirs.
+if [ -f "$OUT/match.conf" ] && ! cmp -s "$CONF" "$OUT/match.conf"; then
+    refuse "$OUT was started with other settings than $CONF has now (compare $OUT/match.conf). For other settings, use another MATCH_ID."
+fi
+# git keeps a result, but not the marker DONE. Without this, a finished match
+# would be played a second time in a fresh copy of the project.
+if [ -f "$OUT/summary.json" ] && [ ! -f "$OUT/DONE" ] && [ ! -f "$STATE" ]; then
+    refuse "$OUT already holds a result, but no marker that says the match is finished (git does not keep it). If the match was finished on another copy of the project: touch $OUT/DONE"
+fi
 if [ -f "$OUT/DONE" ]; then
     echo "$MATCH_ID is already finished. See $OUT/summary.md"
     exit 0

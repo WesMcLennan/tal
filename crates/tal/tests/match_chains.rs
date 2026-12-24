@@ -11,6 +11,7 @@
 
 mod common;
 
+use std::fs;
 use std::path::Path;
 
 use common::project::*;
@@ -20,18 +21,29 @@ use common::*;
 const RIGHT_BENCH: &str = "echo 'total 236965677 nodes'";
 
 /// A project with everything `run-net-experiment.sh` needs for the first attempt:
-/// a network in git, its fingerprint in nets/README.md, and a build. The build is
-/// Tal, except that its `bench`, which would take half a minute, runs these bash
+/// a network in git, its row in nets/README.md, and a build. The build is Tal,
+/// except that its `bench`, which would take half a minute, runs these bash
 /// commands instead.
 fn ready_for_an_experiment(bench: &str) -> Project {
     let project = Project::new();
-    project.write("nets/README.md", format!("constant.talnet: {CONSTANT_SHA256}\n").as_bytes());
-    project.commit("nets");
+    list_attempts(&project, &[(1, "constant", CONSTANT_SHA256)]);
     project.write("matches/README.md", b"the rules\n");
     project.write("openings/8moves_v3.pgn", b"");
     let program = format!("#!/bin/bash\n[ \"$1\" != bench ] || {{ {bench}; exit; }}\nexec builds/tal \"$@\"\n");
     project.write_program("builds/frozen", program.as_bytes());
+    project.write("builds/frozen.commit", b"0123456789abcdef\n");
     project
+}
+
+/// Writes and commits the table in nets/README.md: attempt, name of the network
+/// and its fingerprint.
+fn list_attempts(project: &Project, rows: &[(u32, &str, &str)]) {
+    let mut text = String::from("| Attempt | File | sha256 |\n|---|---|---|\n");
+    for (number, name, sha256) in rows {
+        text += &format!("| {number} | `nets/{name}.talnet` | `{sha256}` |\n");
+    }
+    project.write("nets/README.md", text.as_bytes());
+    project.commit("nets");
 }
 
 /// How `run-net-experiment.sh` is started for that attempt.
@@ -56,14 +68,14 @@ fn without_times(log: &str) -> Vec<&str> {
 #[test]
 fn when_a_match_cannot_go_on_the_log_says_why_and_everything_stops() {
     // Every script, what it is started with, and the settings of its first match.
-    let scripts: [(&str, &[&str], &str); 4] = [
-        ("run-overnight.sh", &[], "ladder-sf1600-fast-replay"),
-        ("run-ladder.sh", &[], "ladder-sf1320-fast"),
-        ("run-v02-steps.sh", &[], "v0.2-step0-selfcheck"),
-        ("run-net-experiment.sh", &EXPERIMENT, "net-a1-trial"),
+    let scripts = [
+        ("run-overnight.sh", "ladder-sf1600-fast-replay"),
+        ("run-ladder.sh", "ladder-sf1320-fast"),
+        ("run-v02-steps.sh", "v0.2-step0-selfcheck"),
     ];
-    for (script, args, id) in scripts {
-        let project = ready_for_an_experiment(RIGHT_BENCH);
+    let args = &[];
+    for (script, id) in scripts {
+        let project = Project::new();
         project.write_program("builds/tal-v0.2-dev", b"it only has to be there\n");
         let networks = ["constant", "material"].map(|name| format!("option.EvalFile=nets/{name}.talnet"));
         project.settle(id, "builds/tal", &networks[0], &networks[1]);
@@ -85,6 +97,142 @@ fn when_a_match_cannot_go_on_the_log_says_why_and_everything_stops() {
         assert!(run.out.contains(&refusal), "{script}: {}", run.out);
 
         assert_eq!(matches_played(&project), [id], "{script} went on playing");
+    }
+}
+
+#[test]
+fn the_experiment_says_why_a_match_cannot_go_on() {
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3");
+    assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{}", run.out);
+    assert!(run.out.contains("could not play matches/net-a1-trial.conf to the end"), "{}", run.out);
+    assert!(run.out.contains("fastchess, the referee, stopped with exit code 3"), "{}", run.out);
+    assert!(run.out.contains("results/net-a1-trial/log.txt"), "{}", run.out);
+
+    // The match's own copy of the network gets lost, so it may not go on.
+    fs::remove_file(project.root.join("results/net-a1-trial/network-1.talnet")).unwrap();
+    let run = project.run("run-net-experiment.sh", &EXPERIMENT, "");
+    assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{}", run.out);
+    assert!(run.out.contains("This match is spoiled.") && run.out.contains("It can never have a result."), "{}", run.out);
+    assert_eq!(matches_played(&project), ["net-a1-trial"]);
+}
+
+/// Starts the experiment, and checks that it refuses to play anything and says why.
+fn expect_no_experiment(project: &Project, args: &[&str], complaint: &str) {
+    let played = matches_played(project);
+    let run = project.run("run-net-experiment.sh", args, "");
+    assert!(matches!(run.code, Some(1 | 4)), "{args:?}: {:?} {}", run.code, run.out);
+    assert!(run.out.contains(complaint), "{args:?}: {}", run.out);
+    assert_eq!(matches_played(project), played, "{args:?}: {}", run.out);
+}
+
+#[test]
+fn an_attempt_stays_with_the_network_the_build_and_the_settings_it_started_with() {
+    // The trial is under way. From now on the same number means the same players.
+    let start = || {
+        let project = ready_for_an_experiment(RIGHT_BENCH);
+        assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3").code, Some(4));
+        assert_eq!(matches_played(&project), ["net-a1-trial"]);
+        project
+    };
+    let other_network = ["1", "nets/material.talnet", "builds/frozen"];
+    let conf = "matches/net-a1-trial.conf";
+
+    // Another network. The list still names the first one.
+    let project = start();
+    expect_no_experiment(&project, &other_network, "must have a row for attempt 1 that names material.talnet");
+    // The list has been changed as well.
+    list_attempts(&project, &[(1, "material", MATERIAL_SHA256)]);
+    expect_no_experiment(&project, &other_network, "matches/net-a1-trial.conf is there already");
+    // The settings are gone, or say what the new network needs. The result is
+    // still that of the first network.
+    let settings = project.read(conf);
+    fs::remove_file(project.root.join(conf)).unwrap();
+    project.commit("matches");
+    expect_no_experiment(&project, &other_network, "results/net-a1-trial was started with other settings");
+    // Everything as it was: now it can go on.
+    list_attempts(&project, &[(1, "constant", CONSTANT_SHA256)]);
+    project.write(conf, settings.as_bytes());
+    project.commit("matches");
+    assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3").code, Some(4));
+    assert_eq!(project.referee_calls().len(), 2);
+
+    // Other bytes in the file of the first network.
+    let project = start();
+    project.write("nets/constant.talnet", &material_network().to_bytes());
+    project.commit("nets");
+    list_attempts(&project, &[(1, "constant", MATERIAL_SHA256)]);
+    expect_no_experiment(&project, &EXPERIMENT, "matches/net-a1-trial.conf is there already");
+
+    // Another build under another name, and under the same name.
+    let project = start();
+    let program = project.read("builds/frozen") + "# another program\n";
+    project.write_program("builds/frozen2", program.as_bytes());
+    project.write("builds/frozen2.commit", b"0123456789abcdef\n");
+    expect_no_experiment(&project, &["1", "nets/constant.talnet", "builds/frozen2"], "matches/net-a1-trial.conf is there already");
+    project.write_program("builds/frozen", program.as_bytes());
+    expect_no_experiment(&project, &EXPERIMENT, "matches/net-a1-trial.conf is there already");
+
+    // Settings that are not the plan's, committed before the attempt starts.
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    project.write(conf, settings.replace("TC=10+0.1", "TC=1+0.01").as_bytes());
+    project.commit("matches");
+    expect_no_experiment(&project, &EXPERIMENT, "< TC=1+0.01\n> TC=10+0.1");
+}
+
+#[test]
+fn a_network_and_a_build_changed_during_the_experiment_do_not_play() {
+    // The test can take many hours, and what comes after it starts with whatever
+    // is in the files by then.
+    for (change, file) in [
+        ("cp nets/material.talnet nets/constant.talnet; git add nets; git commit -qm changed", "nets/constant.talnet"),
+        ("echo '# changed' >>builds/frozen", "builds/frozen"),
+    ] {
+        let project = ready_for_an_experiment(RIGHT_BENCH);
+        // The trial has to be clean, so the referee must report the two games.
+        // (Their players are not called like the ones of the trial, so the
+        // summary takes the network's side for the loser of the first one.)
+        let referee_also = format!("{change}; echo 'Games: 2, Wins: 0, Losses: 1, Draws: 1'");
+        let run = project.run("run-net-experiment.sh", &EXPERIMENT, &referee_also);
+        assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{file}: {}", run.out);
+        assert!(run.out.contains("Stopping before matches/net-a1-sprt.conf") && run.out.contains(file), "{file}: {}", run.out);
+        assert_eq!(matches_played(&project), ["net-a1-trial"], "{file}");
+    }
+}
+
+#[test]
+fn a_network_that_has_played_before_is_not_tested_again() {
+    let second = ["2", "nets/constant.talnet", "builds/frozen"];
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3").code, Some(4));
+    expect_no_experiment(&project, &second, "must have a row for attempt 2 that names constant.talnet");
+    list_attempts(&project, &[(1, "constant", CONSTANT_SHA256), (2, "constant", CONSTANT_SHA256)]);
+    expect_no_experiment(&project, &second, "already played, see results/net-a1-trial/versions.txt");
+    // Without the results, the settings still know.
+    fs::remove_dir_all(project.root.join("results")).unwrap();
+    expect_no_experiment(&project, &second, "already played, see matches/net-a1-trial.conf");
+
+    // It makes no difference what the other match was called.
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    project.settle("a-quick-look", "builds/tal", "option.EvalFile=nets/constant.talnet", "");
+    assert_eq!(project.play("a-quick-look", "").code, Some(0));
+    expect_no_experiment(&project, &EXPERIMENT, "already played, see results/a-quick-look/versions.txt");
+}
+
+#[test]
+fn the_experiment_wants_a_network_and_a_frozen_build_by_their_names() {
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    let absolute = project.root.join("builds/frozen").display().to_string();
+    for (args, complaint) in [
+        (["1", "nets/constant.talnet", absolute.as_str()], "must be a frozen one, given as builds/tal-<label>"),
+        (["1", "nets/constant.talnet", "target/release/tal"], "must be a frozen one, given as builds/tal-<label>"),
+        // It has no note of the commit it was built from.
+        (["1", "nets/constant.talnet", "builds/tal"], "Frozen build not found: builds/tal "),
+        (["1", "./nets/constant.talnet", "builds/frozen"], "must be given as nets/<name>.talnet"),
+        (["1", "nets/no such.talnet", "builds/frozen"], "must be given as nets/<name>.talnet"),
+    ] {
+        expect_no_experiment(&project, &args, complaint);
+        assert!(!project.exists("matches/net-a1-trial.conf"), "{args:?}: it wrote settings all the same");
     }
 }
 

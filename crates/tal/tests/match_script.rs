@@ -110,6 +110,48 @@ fn the_networks_are_recorded_copied_and_handed_to_the_referee() {
 }
 
 #[test]
+fn a_result_counts_only_for_the_settings_it_was_played_with() {
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "option.Hash=8", "");
+    let settings = project.read("matches/nets.conf");
+    let changed = settings.replace("SEED=1", "SEED=2");
+    let change_to = |text: &str| {
+        project.write("matches/nets.conf", text.as_bytes());
+        project.commit("matches");
+    };
+
+    // Whether the match is under way or over, other settings do not get its games.
+    for (referee_also, code) in [("exit 1", 1), ("", 0)] {
+        assert_eq!(project.play("nets", referee_also).code, Some(code));
+        let calls = project.referee_calls().len();
+        change_to(&changed);
+        let run = project.play("nets", "");
+        assert_eq!((run.code, run.out.as_str()), (Some(1), ""), "{}", run.err);
+        assert!(run.err.contains("results/nets was started with other settings"), "{}", run.err);
+        assert_eq!(project.referee_calls().len(), calls);
+        change_to(&settings);
+    }
+    assert!(project.play("nets", "").out.contains("already finished"));
+}
+
+#[test]
+fn a_finished_match_is_not_played_again_in_a_fresh_copy_of_the_project() {
+    // git keeps the result, but not the marker DONE, nor the referee's files.
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "option.Hash=8", "");
+    assert_eq!(project.play("nets", "").code, Some(0));
+    for file in ["DONE", "log.txt", "fastchess-state.json"] {
+        fs::remove_file(project.root.join("results/nets").join(file)).unwrap();
+    }
+    let run = project.play("nets", "");
+    assert_eq!((run.code, run.out.as_str()), (Some(1), ""), "{}", run.err);
+    assert!(run.err.contains("already holds a result") && run.err.contains("touch results/nets/DONE"), "{}", run.err);
+    assert_eq!(project.referee_calls().len(), 1);
+    project.write("results/nets/DONE", b"");
+    assert!(project.play("nets", "").out.contains("already finished"));
+}
+
+#[test]
 fn a_match_without_networks_runs_as_before() {
     let project = Project::new();
     project.settle("plain", "builds/old", "option.Hash=8", "");
@@ -155,13 +197,13 @@ fn a_match_is_resumed_only_with_the_networks_it_started_with() {
 
     // The right file, but the settings now say something else.
     project.settle("nets", "builds/tal", "option.EvalFile=nets/material.talnet", "");
-    refused("another path", "not the ones it started with");
+    refused("another path", "started with other settings");
     project.settle("nets", "builds/tal", "", "");
-    refused("the network left out", "not the ones it started with");
+    refused("the network left out", "started with other settings");
     project.settle("nets", "builds/tal", "", with_constant);
-    refused("the network given to the other engine", "not the ones it started with");
+    refused("the network given to the other engine", "started with other settings");
     project.settle("nets", "builds/tal", with_constant, with_constant);
-    refused("a network for both engines", "not the ones it started with");
+    refused("a network for both engines", "started with other settings");
 
     // With everything as it was, it carries on from the saved state.
     project.settle("nets", "builds/tal", with_constant, "");
