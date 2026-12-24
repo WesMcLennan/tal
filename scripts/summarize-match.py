@@ -14,6 +14,9 @@ The numbers:
 * 95% interval: the score's standard error is worked out from the spread of
   the individual game results (1, 0.5 or 0), the score is moved 1.96 standard
   errors each way, and both ends are converted to Elo.
+* clock before that move = for a loss on time, how much time that side had left
+  when it began the move that came too late. summary.json has it in thousandths
+  of a second (clock_before_move_ms). null means that the saved game does not say.
 """
 
 import json
@@ -85,6 +88,38 @@ def ending_comment(body):
     if not comments:
         return ""
     return comments[-1].split(",")[-1].strip()
+
+
+def clock_before_lost_move(game):
+    """How much time the side that lost on time had left when it began the move
+    that came too late, in milliseconds. None if the saved game does not say.
+
+    The referee writes a comment after every move, and more in the last one:
+
+        {0.00/11 0.179s, tl=-0.041s, n=10553, Black loses on time (41ms overrun)}
+
+    That move took 0.179 seconds, and 0.041 of them were too many. So Black had
+    0.138 seconds when it began: the time used less the overrun.
+
+    But if no move has come 0.1 seconds after the time was up, the referee waits
+    no longer. Then the late move is not in the game, and the last comment is
+    about the opponent's move before it. In that case the loser's own last
+    comment has the answer: "tl" is the time left after a move.
+    """
+    comments = re.findall(r"\{([^{}]*)\}", game["_body"])
+    note = re.search(r"(White|Black) loses on time \((\d+)ms overrun\)", comments[-1] if comments else "")
+    if not note:
+        return None
+    loser, overrun = note.group(1), int(note.group(2))
+    # Every move has exactly one comment ("book" in the opening), so their number
+    # says whose move was the last one.
+    begins, other = ("Black", "White") if " b " in game.get("FEN", "") else ("White", "Black")
+    moved_last = begins if len(comments) % 2 == 1 else other
+    if moved_last == loser:
+        used = re.match(r"\S*/\d+ (\d+\.\d+)s", comments[-1])
+        return round(1000 * float(used.group(1))) - overrun if used else None
+    left = re.search(r" tl=(\d+\.\d+)s", comments[-2]) if len(comments) > 1 else None
+    return round(1000 * float(left.group(1))) if left else None
 
 
 def drop_replayed_games(games):
@@ -217,6 +252,8 @@ def main():
                     "counted": True,
                 }
             )
+            if kind == "loss on time":
+                problems[-1]["clock_before_move_ms"] = clock_before_lost_move(game)
 
     # Games left out of the count above (replayed after an interruption, or
     # half of an unfinished pair) are still checked for crashes, illegal moves
@@ -238,6 +275,8 @@ def main():
                     "counted": False,
                 }
             )
+            if kind == "loss on time":
+                problems[-1]["clock_before_move_ms"] = clock_before_lost_move(game)
 
     played = wins + draws + losses
     lines = [f"# {conf['MATCH_ID']}", ""]
@@ -321,9 +360,13 @@ def main():
 
     lines += ["## Crashes, illegal moves and losses on time", ""]
     if problems:
-        lines += ["| Game | Round | What | Who | Referee's note |", "|---|---|---|---|---|"]
+        lines += ["| Game | Round | What | Who | Clock before that move | Referee's note |", "|---|---|---|---|---|---|"]
         for p in problems:
-            lines.append(f"| {p['game']} | {p['round']} | {p['kind']} | {p['engine']} | {p['detail']} |")
+            clock = ""
+            if p["kind"] == "loss on time":
+                left = p["clock_before_move_ms"]
+                clock = "not in the saved game" if left is None else f"{left / 1000:.3f} s"
+            lines.append(f"| {p['game']} | {p['round']} | {p['kind']} | {p['engine']} | {clock} | {p['detail']} |")
         for engine in (hero, rival):
             count = sum(1 for p in problems if p["engine"] == engine)
             lines.append("")
