@@ -22,7 +22,9 @@
 /openings/*.zip
 
 # Match working files. The record that is kept: games.pgn, versions.txt,
-# match.conf, summary.md and summary.json.
+# match.conf, summary.md and summary.json. Also network-1.talnet and
+# network-2.talnet (the networks the match was played with; git stores identical
+# files only once) and SPOILED (why a match can never have a result).
 /results/*/log.txt
 /results/*/fastchess.log
 /results/*/fastchess-state.json
