@@ -18,7 +18,8 @@
 //!
 //! * promotions, and pawn moves to the last square before promotion;
 //! * moves that give check, because the opponent then has to react;
-//! * moves that repeat a position, if we are behind, because that is a draw.
+//! * if we are behind, moves that make a draw on the spot: by repeating a
+//!   position, or by a capture after which nobody can give checkmate.
 //!
 //! The search adds conditions of its own: not in check, not near a checkmate
 //! score, not close to a 50-move draw, not with only king and pawns, and never
@@ -63,6 +64,9 @@ pub struct SkipRules {
     may_uncover: Bitboard,
     /// Could a move repeat an earlier position, and would that be good news?
     may_repeat: bool,
+    /// Could a capture leave too little for a checkmate, and would that be
+    /// good news?
+    may_leave_a_dead_draw: bool,
 }
 
 impl SkipRules {
@@ -104,13 +108,25 @@ impl SkipRules {
             may_uncover |= diagonal & own;
         }
 
-        // A repetition is a draw, which only helps the side that is behind. It
-        // takes four moves in a row without a capture or a pawn move, and this
-        // would be the fourth. With one ply left the search ends before it
-        // looks for repetitions, so there it would not notice.
-        let may_repeat = alpha < 0 && depth >= 2 && pos.halfmove_clock() >= 3;
+        // A draw only helps the side that is behind. With one ply left the
+        // search ends before it looks for draws, so there it would not notice.
+        let draw_helps = alpha < 0 && depth >= 2;
+        // A repetition takes four moves in a row without a capture or a pawn
+        // move, and this would be the fourth.
+        let may_repeat = draw_helps && pos.halfmove_clock() >= 3;
+        // With a pawn, a rook or a queen on the board somebody can still win.
+        // So if there are two of them, one capture cannot make a dead draw.
+        let winners = pos.pieces_of_type(PieceType::Pawn) | pos.pieces_of_type(PieceType::Rook) | queens;
+        let may_leave_a_dead_draw = draw_helps && winners.count_ones() <= 1;
 
-        SkipRules { quiet_limit, loss_limit: LOSS_PER_PLY * depth, check_squares, may_uncover, may_repeat }
+        SkipRules {
+            quiet_limit,
+            loss_limit: LOSS_PER_PLY * depth,
+            check_squares,
+            may_uncover,
+            may_repeat,
+            may_leave_a_dead_draw,
+        }
     }
 
     /// Have enough quiet moves been searched to skip the rest?
@@ -127,6 +143,12 @@ impl SkipRules {
     /// True means that one may, and only playing it can tell.
     pub fn may_repeat(&self) -> bool {
         self.may_repeat
+    }
+
+    /// False means that no capture here can save a draw by leaving too little
+    /// for a checkmate. True means that one may, and only playing it can tell.
+    pub fn may_leave_a_dead_draw(&self) -> bool {
+        self.may_leave_a_dead_draw
     }
 
     /// False means that this move certainly does not give check. True means
@@ -202,6 +224,28 @@ mod tests {
             let pos = read(&format!("n5k1/5pp1/7p/8/8/8/5PPP/3Q2K1 b - - {halfmove_clock} 40"));
             let rules = SkipRules::new(&pos, depth, 0, alpha);
             assert_eq!(rules.may_repeat(), expected, "clock {halfmove_clock}, depth {depth}, alpha {alpha}");
+        }
+    }
+
+    #[test]
+    fn a_dead_draw_is_looked_for_only_where_it_can_help() {
+        // A bishop could take the last pawn. Then there are two bishops, both
+        // on light squares, and nobody can give checkmate any more.
+        let last_pawn = "8/7b/5k2/5B2/6K1/8/2p5/8 w - - 0 4";
+        for (what, fen, depth, alpha, expected) in [
+            ("the last pawn", last_pawn, 2, -1, true),
+            ("the last pawn", last_pawn, 4, -700, true),
+            ("too close to the end of the search", last_pawn, 1, -1, false),
+            ("a draw would be no improvement", last_pawn, 2, 0, false),
+            ("the last rook", "8/7b/5k2/5B2/6K1/8/2r5/8 w - - 0 4", 2, -1, true),
+            ("the last queen", "8/7b/5k2/5B2/6K1/8/2q5/8 w - - 0 4", 2, -1, true),
+            ("another pawn", "8/7b/5k2/5B2/6K1/8/2p4p/8 w - - 0 4", 2, -1, false),
+            ("a pawn of our own", "8/7b/5k2/5B2/6K1/8/2p4P/8 w - - 0 4", 2, -1, false),
+            ("another rook", "8/7b/5k2/5B2/6K1/8/2p4r/8 w - - 0 4", 2, -1, false),
+            ("another queen", "8/7b/5k2/5B2/6K1/8/2p4q/8 w - - 0 4", 2, -1, false),
+        ] {
+            let rules = SkipRules::new(&read(fen), depth, 0, alpha);
+            assert_eq!(rules.may_leave_a_dead_draw(), expected, "{what}: depth {depth}, alpha {alpha}, {fen}");
         }
     }
 

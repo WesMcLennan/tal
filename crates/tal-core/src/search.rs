@@ -934,17 +934,19 @@ impl<E: Evaluator> Searcher<E> {
     }
 
     /// Two kinds of move can turn a game that looks lost: a check, because the
-    /// opponent has to react to it, and a move that repeats a position, because
-    /// that is a draw. Is this one of them?
+    /// opponent has to react to it, and a move that is a draw at once, because
+    /// it repeats a position or leaves too little for a checkmate. Is this one
+    /// of them?
     fn may_surprise(&mut self, rules: &SkipRules, pos: &Position, mv: Move) -> bool {
         // To be sure, the move has to be played, and that takes time. So first
         // see whether it is possible at all.
-        if !rules.may_repeat() && !rules.may_give_check(pos, mv) {
+        let may_draw = rules.may_repeat() || (rules.may_leave_a_dead_draw() && mv.is_capture());
+        if !may_draw && !rules.may_give_check(pos, mv) {
             return false;
         }
         let Some(child) = pos.play(mv) else { return false };
         self.path.push(pos.hash());
-        let surprise = child.in_check() || self.is_repetition(&child);
+        let surprise = child.in_check() || self.is_repetition(&child) || child.is_insufficient_material();
         self.path.pop();
         surprise
     }
@@ -1420,6 +1422,23 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_that_leaves_a_dead_draw_is_not_skipped() {
+        // Black is about to get a new queen on c1. The only thing White can do
+        // about it is to give the bishop for the pawn. That loses more than the
+        // limit with 2 plies left. But then there are only bishops on light
+        // squares, and with those nobody can win. A draw is much more than
+        // White could hope for.
+        let pos = Position::from_fen("8/7b/5k2/5B2/6K1/8/2p5/8 w - - 0 4").unwrap();
+        // Not with one ply left: there the search never notices a draw.
+        for depth in 2..=crate::hopeless::MAX_DEPTH {
+            for features in [Features::default(), hopeless(), Features { see: true, ..hopeless() }] {
+                let score = ask(&mut new_searcher(features), &pos, &[], -100, depth);
+                assert_eq!(score, 0, "depth {depth}, {features:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_forced_loss_is_still_seen() {
         // Black has 13 moves, all of them quiet, and after each one White
         // gives mate with Rd8. With 3 plies left only 12 quiet moves get a
@@ -1453,6 +1472,45 @@ mod tests {
                 assert_eq!(searcher.loses_more_than(&pos, mv, limit), loss > limit, "{what}, limit {limit}");
             }
         }
+    }
+
+    #[test]
+    fn a_skipped_capture_is_not_counted_as_searched() {
+        // White has three king moves and one capture: Bxb2 gives a bishop for a
+        // pawn. But after any king move Black takes the bishop and has a new
+        // queen. So the capture that is skipped is by far the best move, and
+        // the score of the king moves must not be passed on as the truth.
+        let pos = Position::from_fen("6k1/8/8/8/8/p7/1p6/B6K w - - 0 1").unwrap();
+        assert_eq!(legal_moves(&pos).len(), 4);
+        let alpha = PstEval::new().evaluate(&pos) + 100; // behind, but not too far
+        for depth in [1, 2] {
+            let truth = ask(&mut new_searcher(Features::default()), &pos, &[], alpha, depth);
+            // With `see` on, a losing capture comes after the quiet moves.
+            let mut searcher = new_searcher(Features { see: true, ..hopeless() });
+            assert!(truth < alpha, "depth {depth}: {truth}");
+            assert_eq!(ask(&mut searcher, &pos, &[], alpha, depth), alpha, "depth {depth}");
+            let remembered = searcher.tt.probe(pos.hash(), 1).unwrap();
+            assert_eq!((remembered.bound, remembered.score as i32), (Bound::Upper, alpha), "depth {depth}");
+        }
+    }
+
+    #[test]
+    fn a_side_with_only_king_and_pawns_skips_nothing_even_if_the_other_has_a_piece() {
+        let fen = "6k1/6n1/8/8/8/8/PP3K2/8 w - - 0 1";
+        let all = legal_moves(&Position::from_fen(fen).unwrap()).len();
+        assert_eq!(moves_searched(fen, "a2a3", (3_000, 3_001), 1, hopeless()).len(), all);
+    }
+
+    #[test]
+    fn captures_do_not_count_as_quiet_moves() {
+        // Four pawn captures come first, and none of them wins 190. After them
+        // four quiet moves still get their chance.
+        let fen = "4k3/8/8/2p1p1p1/3P1P2/8/8/1N2K1N1 w - - 0 1";
+        let alpha = PstEval::new().evaluate(&Position::from_fen(fen).unwrap()) + 190;
+        let searched = moves_searched(fen, "e1e2", (alpha, alpha + 1), 1, hopeless());
+        let captures = ["d4c5", "d4e5", "f4e5", "f4g5"];
+        assert!(captures.iter().all(|&mv| searched.iter().any(|found| found == mv)), "{searched:?}");
+        assert_eq!(searched.len(), 4 + 4, "{searched:?}");
     }
 
     // ---- The better history table ----
@@ -1513,6 +1571,45 @@ mod tests {
             assert!(values.iter().any(|&value| value > 0));
             assert_eq!(values.iter().any(|&value| value < 0), better);
             assert!(!better || values.iter().all(|&value| value.abs() <= HISTORY_BEST));
+        }
+    }
+
+    #[test]
+    fn a_move_that_is_against_the_rules_loses_no_points() {
+        // The white knight stands between its king and a rook, so it must stay.
+        // The search only finds that out when it tries to move it. Here it
+        // tries that first, then a king move that is not good enough, and then
+        // the pawn move, which is.
+        let pos = Position::from_fen("3kr3/8/P7/8/8/8/4N3/4K3 w - - 0 1").unwrap();
+        let [good, not_enough] = ["a6a7", "e1d2"].map(|text| parse_uci_move(&pos, text).unwrap());
+        let mut list = MoveList::new();
+        generate_pseudo_legal(&pos, &mut list, false);
+        let illegal = list.iter().find(|mv| mv.to_uci() == "e2d4").unwrap();
+        assert!(pos.play(illegal).is_none());
+
+        let after = pos.play(good).unwrap();
+        let worth = -new_searcher(Features::default()).negamax(&after, -INFINITY, INFINITY, 0, 2, true, &NoLimit);
+        let mut searcher = new_searcher(Features { better_history: true, ..Features::default() });
+        searcher.killers[1] = [illegal, not_enough];
+        assert_eq!(ask(&mut searcher, &pos, &[], worth - 1, 1), worth);
+        let points = |mv: Move| searcher.history[0][mv.from() as usize][mv.to() as usize];
+        assert_eq!([good, not_enough, illegal].map(points), [200, -200, 0]);
+    }
+
+    #[test]
+    fn a_move_that_worked_becomes_a_killer_with_either_history() {
+        let pos = Position::startpos();
+        let [first, second] = ["e2e4", "a2a3"].map(|text| parse_uci_move(&pos, text).unwrap());
+        for better_history in [false, true] {
+            let mut searcher = new_searcher(Features { better_history, ..Features::default() });
+            // The latest one comes first. One that works twice in a row does
+            // not take both places.
+            for (worked, expected) in
+                [(first, [first, Move::NULL]), (second, [second, first]), (second, [second, first])]
+            {
+                searcher.remember_good_quiet_move(&pos, worked, core::iter::empty(), 3, 5);
+                assert_eq!(searcher.killers[5], expected, "better history {better_history}");
+            }
         }
     }
 
