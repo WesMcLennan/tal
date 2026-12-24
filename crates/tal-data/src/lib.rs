@@ -11,6 +11,13 @@
 //! * `san`       - reading single moves in the notation people use (`Nf3`)
 //! * `pgn`       - reading whole games from PGN files
 //! * `openings`  - filling the block-list from the test opening file
+//! * `json`      - walking through JSON text without building anything
+//! * `lichess`   - one line of the Lichess file, and the rules for keeping it
+//! * `point_of_view` - finding out whose point of view the scores are from
+//! * `stream`    - reading the whole Lichess file, line by line
+//! * `survey`    - describing the Lichess file before using it
+//! * `filter`    - turning the Lichess file into training examples
+//! * `buckets`   - the 64 files between filtering and shuffling
 //! * `manifest`  - the note next to every data file that says how it was made
 //! * `sha256`    - fingerprints, to say exactly which file was used
 //! * `args`      - reading the command line
@@ -22,11 +29,18 @@
 
 pub mod args;
 pub mod blocklist;
+pub mod buckets;
+pub mod filter;
+pub mod json;
+pub mod lichess;
 pub mod manifest;
 pub mod openings;
 pub mod pgn;
+pub mod point_of_view;
 pub mod pretty;
 pub mod record;
 pub mod rng;
 pub mod san;
 pub mod sha256;
+pub mod stream;
+pub mod survey;

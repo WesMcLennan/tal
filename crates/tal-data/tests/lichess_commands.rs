@@ -1,0 +1,325 @@
+//! `survey-lichess` and `filter-lichess`, run as programs on thousands of
+//! sample lines whose right answers are known (see `common/samples.rs`).
+
+mod common;
+use common::samples::{blocklist, Sample, Samples};
+use common::{tal_data, Answer, Folder};
+
+use tal_data::buckets::bucket_path;
+use tal_data::lichess::Reason;
+use tal_data::manifest::Manifest;
+use tal_data::point_of_view::ScoresFrom;
+use tal_data::pretty::with_commas;
+
+/// Sample lines, tidy and untidy ones, from one point of view.
+fn samples(count: usize, scores_from: ScoresFrom) -> Vec<Sample> {
+    let mut samples = Samples::new(2026, scores_from);
+    samples.untidy = true;
+    (0..count).map(|_| samples.next_sample()).collect()
+}
+
+fn text(samples: &[Sample]) -> Vec<u8> {
+    samples.iter().map(|sample| sample.line.clone() + "\n").collect::<String>().into_bytes()
+}
+
+/// How many of the samples must be dropped for this reason.
+fn expected(samples: &[Sample], reason: Reason) -> u64 {
+    samples.iter().filter(|sample| sample.answer == Err(reason)).count() as u64
+}
+
+/// The records that must come out, sorted, because their order is random.
+fn expected_records(samples: &[Sample]) -> Vec<[u8; 32]> {
+    let mut records: Vec<[u8; 32]> =
+        samples.iter().filter_map(|sample| sample.answer.ok()).map(|record| record.to_bytes()).collect();
+    records.sort_unstable();
+    records
+}
+
+/// Runs the filter with the block-list the samples expect.
+fn filter(folder: &Folder, out: &str, scores_from: &str, seed: &str, input: &[u8]) -> Answer {
+    if !folder.path("list.bin").exists() {
+        blocklist().save(&folder.path("list.bin")).unwrap();
+    }
+    tal_data(
+        &[
+            "filter-lichess",
+            "--blocklist",
+            &folder.arg("list.bin"),
+            "--min-depth",
+            "24",
+            "--point-of-view",
+            scores_from,
+            "--seed",
+            seed,
+            "--out",
+            &folder.arg(out),
+            "--input-name",
+            "samples.jsonl",
+        ],
+        input,
+    )
+}
+
+/// All 64 bucket files.
+fn buckets(folder: &Folder, out: &str) -> Vec<Vec<u8>> {
+    (0..64).map(|i| std::fs::read(bucket_path(&folder.path(out), i)).unwrap()).collect()
+}
+
+fn manifest(folder: &Folder, out: &str) -> Manifest {
+    Manifest::load(&folder.path(out).join("manifest.txt")).unwrap()
+}
+
+#[test]
+fn the_filter_keeps_exactly_what_it_should() {
+    for scores_from in [ScoresFrom::White, ScoresFrom::Mover] {
+        let folder = Folder::new(&format!("filter-{}", scores_from.word()));
+        let samples = samples(20_000, scores_from);
+        let answer = filter(&folder, "buckets", scores_from.word(), "7", &text(&samples)).ok();
+
+        // Every record that should be there is, once, and nothing else.
+        let buckets = buckets(&folder, "buckets");
+        let mut records: Vec<[u8; 32]> =
+            buckets.concat().chunks(32).map(|bytes| bytes.try_into().unwrap()).collect();
+        records.sort_unstable();
+        let expected_records = expected_records(&samples);
+        assert!(expected_records.len() > 5_000, "too few to mean anything: {}", expected_records.len());
+        assert!(records == expected_records, "{} records, not {}", records.len(), expected_records.len());
+
+        // Every drop is counted under the right reason.
+        let manifest = manifest(&folder, "buckets");
+        assert_eq!(manifest.get("status"), Ok("VALID"));
+        assert_eq!(manifest.number("lines read"), Ok(20_000));
+        assert_eq!(manifest.number("kept"), Ok(expected_records.len() as u64));
+        for reason in Reason::ALL {
+            let count = expected(&samples, reason);
+            assert!(count > 0, "the samples have no case of {}", reason.label());
+            assert_eq!(manifest.number(&format!("dropped by {}", reason.label())), Ok(count), "{}", reason.label());
+            assert!(answer.out.contains(&with_commas(count)));
+        }
+        assert_eq!(manifest.get("point of view found in the data"), Ok(scores_from.word()));
+
+        // About the same number in every bucket. The limits are five times
+        // the usual spread away from the average.
+        let average = expected_records.len() as f64 / 64.0;
+        for (i, bucket) in buckets.iter().enumerate() {
+            let count = bucket.len() / 32;
+            assert_eq!(manifest.number(&format!("records in bucket {i:02}")), Ok(count as u64));
+            assert!((count as f64 - average).abs() < 5.0 * average.sqrt(), "bucket {i} holds {count}, not {average}");
+        }
+    }
+}
+
+#[test]
+fn the_manifest_says_how_the_data_was_made() {
+    let folder = Folder::new("filter-manifest");
+    let input = text(&samples(5_000, ScoresFrom::White));
+    filter(&folder, "buckets", "white", "7", &input).ok();
+    let text = folder.read_text("buckets/manifest.txt");
+    let list_sha = tal_data::sha256::sha256(&folder.read("list.bin"));
+    for line in [
+        "[filter-lichess]",
+        "input name: samples.jsonl",
+        "input sha256: not given",
+        "block-list file: list.bin",
+        "block-list keys: 21",
+        &format!("block-list sha256: {list_sha}"),
+        "depth cut-off: 24",
+        "score cut-off: 2000",
+        "point of view of the scores, as set: white",
+        "point of view found in the data: white",
+        "seed: 7",
+    ] {
+        assert!(text.lines().any(|l| l == line), "no line '{line}' in:\n{text}");
+    }
+    assert_eq!(text.lines().filter(|line| line.starts_with("score sign, ")).count(), 5, "{text}");
+    assert!(!text.contains(folder.path("").to_str().unwrap()), "a folder name got in:\n{text}");
+}
+
+#[test]
+fn the_same_seed_gives_the_same_bytes() {
+    let folder = Folder::new("filter-seed");
+    let input = text(&samples(5_000, ScoresFrom::White));
+    for (out, seed) in [("a", "7"), ("b", "7"), ("c", "8")] {
+        filter(&folder, out, "white", seed, &input).ok();
+    }
+    assert!(buckets(&folder, "a") == buckets(&folder, "b"));
+    assert_eq!(folder.read("a/manifest.txt"), folder.read("b/manifest.txt"));
+    // Another seed deals the same records differently.
+    assert!(buckets(&folder, "a") != buckets(&folder, "c"));
+    let fingerprint = |out| manifest(&folder, out).get("fingerprint of all records in any order").unwrap().to_string();
+    assert_eq!(fingerprint("a"), fingerprint("c"));
+}
+
+/// Runs both commands on input that must be refused, and checks that both
+/// say so and that the filter's manifest warns everyone.
+#[track_caller]
+fn both_refuse(name: &str, input: &[u8], clue: &str) {
+    let folder = Folder::new(name);
+    filter(&folder, "buckets", "white", "7", input).failed(1, clue);
+    let manifest = manifest(&folder, "buckets");
+    assert_eq!(manifest.get("status"), Ok("INVALID"));
+    assert!(manifest.to_text().contains(clue), "{}", manifest.to_text());
+    tal_data(&["survey-lichess"], input).failed(1, clue);
+}
+
+#[test]
+fn a_wrong_point_of_view_makes_the_data_invalid() {
+    for (truth, setting) in [(ScoresFrom::White, "mover"), (ScoresFrom::Mover, "white")] {
+        let folder = Folder::new(&format!("filter-wrong-{setting}"));
+        let input = text(&samples(8_000, truth));
+        let clue = format!("the setting says '{setting}', but the data says the scores are from '{}'", truth.word());
+        filter(&folder, "buckets", setting, "7", &input).failed(1, &clue);
+        let manifest = manifest(&folder, "buckets");
+        assert_eq!(manifest.get("status"), Ok("INVALID"));
+        assert!(manifest.get("problem 1").unwrap().contains(&clue));
+        assert_eq!(manifest.get("point of view found in the data"), Ok(truth.word()));
+    }
+}
+
+#[test]
+fn an_unclear_point_of_view_makes_the_data_invalid() {
+    // Half the lines from each point of view: no reading fits.
+    let mut mixed = samples(8_000, ScoresFrom::White);
+    mixed.extend(samples(8_000, ScoresFrom::Mover));
+    both_refuse("unclear", &text(&mixed), "fit neither White's point of view nor the mover's");
+    // Too few lines to tell anything.
+    both_refuse("too-few", &text(&samples(50, ScoresFrom::White)), "too few positions to tell");
+}
+
+#[test]
+fn unreadable_input_makes_the_data_invalid() {
+    let good = text(&samples(8_000, ScoresFrom::White));
+    let mut rubbish = good.clone();
+    rubbish.extend("what is this?\n".repeat(100).bytes());
+    both_refuse("rubbish", &rubbish, "More than 1% means the file is not in the format we expect");
+    // Cut off in the middle of the last line.
+    both_refuse("cut-short", &good[..good.len() - 30], "it was cut short");
+    both_refuse("nothing", b"", "there was nothing to read");
+}
+
+#[test]
+fn the_filter_needs_every_setting() {
+    let folder = Folder::new("filter-usage");
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let (list, out) = (folder.arg("list.bin"), folder.arg("buckets"));
+    let all = [
+        ("--blocklist", list.as_str()),
+        ("--min-depth", "24"),
+        ("--point-of-view", "white"),
+        ("--seed", "7"),
+        ("--out", out.as_str()),
+    ];
+    let run = |settings: &[(&str, &str)]| {
+        let words: Vec<&str> = settings.iter().flat_map(|(name, value)| [*name, *value]).collect();
+        tal_data(&[&["filter-lichess"], words.as_slice()].concat(), b"")
+    };
+    for missing in 0..all.len() {
+        let mut settings = all.to_vec();
+        let (name, _) = settings.remove(missing);
+        run(&settings).failed(2, &format!("the option {name} is required"));
+    }
+    for (place, wrong, clue) in [
+        (1, "256", "--min-depth needs a whole number"),
+        (1, "-1", "--min-depth needs a whole number"),
+        (2, "black", "the point of view must be 'white' or 'mover'"),
+        (3, "x", "--seed needs a whole number"),
+    ] {
+        let mut settings = all.to_vec();
+        settings[place].1 = wrong;
+        run(&settings).failed(2, clue);
+    }
+    run(&[all.as_slice(), &[("--input-sha256", "abc")]].concat()).failed(2, "64 hexadecimal digits");
+    run(&[all.as_slice(), &[("--depth", "24")]].concat()).failed(2, "unknown option --depth");
+    assert!(!folder.path("buckets").exists(), "a wrong command line must not leave anything behind");
+}
+
+#[test]
+fn the_filter_refuses_a_bad_block_list_and_a_used_folder() {
+    let folder = Folder::new("filter-refuses");
+    let input = text(&samples(100, ScoresFrom::White));
+    folder.write("buckets/notes.txt", "something of value");
+    filter(&folder, "buckets", "white", "7", &input).failed(1, "is not empty");
+    assert_eq!(folder.read_text("buckets/notes.txt"), "something of value");
+
+    let mut damaged = blocklist().to_bytes();
+    damaged[20] ^= 1;
+    folder.write("list.bin", damaged);
+    filter(&folder, "a", "white", "7", &input).failed(1, "damaged");
+    folder.write("list.bin", tal_data::blocklist::BlockList::empty().to_bytes());
+    filter(&folder, "b", "white", "7", &input).failed(1, "empty block-list");
+    std::fs::remove_file(folder.path("list.bin")).unwrap();
+    tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).failed(1, "cannot read");
+}
+
+#[test]
+fn an_interrupted_run_leaves_a_manifest_that_says_so() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let folder = Folder::new("filter-interrupted");
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tal-data"))
+        .args(["filter-lichess", "--min-depth", "24", "--point-of-view", "white", "--seed", "7"])
+        .args(["--blocklist", &folder.arg("list.bin"), "--out", &folder.arg("buckets")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // It waits for more input after these lines, and is stopped there.
+    child.stdin.as_mut().unwrap().write_all(&text(&samples(100, ScoresFrom::White))).unwrap();
+    let last_bucket = bucket_path(&folder.path("buckets"), 63);
+    for _ in 0..1_000 {
+        if last_bucket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(manifest(&folder, "buckets").get("status"), Ok("INCOMPLETE"));
+}
+
+#[test]
+fn the_survey_counts_the_same_as_the_filter() {
+    let folder = Folder::new("survey");
+    let samples = samples(20_000, ScoresFrom::Mover);
+    let input = text(&samples);
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let out = tal_data(&["survey-lichess", "--blocklist", &folder.arg("list.bin")], &input).ok().out;
+
+    // The number in a row of one of the tables.
+    let number = |row: &str, column: usize| -> u64 {
+        let line = out.lines().find(|line| line.trim_start().starts_with(row)).unwrap_or_else(|| panic!("{row}: {out}"));
+        let rest: Vec<&str> = line.trim_start()[row.len()..].split_whitespace().collect();
+        rest[column].replace(',', "").parse().unwrap_or_else(|_| panic!("{row}: {line}"))
+    };
+    assert_eq!(number("Lines read:", 0), 20_000);
+    for reason in Reason::ALL {
+        // These two depend on the cut-off, which a survey does not have.
+        if !matches!(reason, Reason::TooShallow | Reason::Blocked) {
+            assert_eq!(number(reason.label(), 0), expected(&samples, reason), "{}", reason.label());
+        }
+    }
+    assert!(number(Reason::Blocked.label(), 0) >= expected(&samples, Reason::Blocked));
+
+    // The table of depths must say what a cut-off at 24 keeps, which is what
+    // the filter keeps with that setting. And one at 0 keeps those as well
+    // that the filter drops for being too shallow, minus the blocked ones.
+    let kept = expected_records(&samples).len() as u64;
+    assert_eq!(number("24 ", 3), kept, "{out}");
+    let blocked_and_shallow = number(Reason::Blocked.label(), 0) - expected(&samples, Reason::Blocked);
+    assert_eq!(number("0 ", 3), kept + expected(&samples, Reason::TooShallow) - blocked_and_shallow, "{out}");
+    assert!(out.contains("Finding: the scores are from the point of view of the side TO MOVE."), "{out}");
+}
+
+#[test]
+fn a_survey_of_the_first_lines_only() {
+    let input = text(&samples(9_000, ScoresFrom::White));
+    let out = tal_data(&["survey-lichess", "--stop-after", "8000"], &input).ok().out;
+    assert!(out.starts_with("Lines read: 8,000  (stopped there because of --stop-after)\n"), "{out}");
+    assert!(out.contains("Finding: the scores are from WHITE's point of view."), "{out}");
+    // Without a block-list it must not look as if nothing were blocked.
+    assert!(out.contains("NOT COUNTED: no --blocklist was given"), "{out}");
+    tal_data(&["survey-lichess", "--stop-after", "many"], b"").failed(2, "--stop-after needs a whole number");
+    tal_data(&["survey-lichess", "file.jsonl"], b"").failed(2, "'file.jsonl' is not expected here");
+}
