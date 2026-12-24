@@ -6,6 +6,11 @@
 /tools/
 /builds/
 
+# Phase 2: downloads and training data (many GB), and training checkpoints.
+# Kept in git: finished networks in nets/, and each run's config.txt and log.txt.
+/data/
+/training/*/checkpoint*
+
 # macOS clutter
 .DS_Store
 
