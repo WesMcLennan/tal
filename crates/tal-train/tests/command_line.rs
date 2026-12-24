@@ -18,9 +18,12 @@ use tal_core::movegen::legal_moves;
 use tal_core::nnue::{checksum, Network};
 use tal_core::position::Position;
 use tal_data::blocklist::{record_key, BlockList};
+use tal_data::input::InputFile;
+use tal_data::point_of_view::ScoresFrom;
 use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
 use tal_data::rng::Rng;
 use tal_data::sha256::sha256;
+use tal_data::{filter, shuffle};
 use tal_train::checkpoint::{self, Checkpoint};
 use tal_train::data::DataFile;
 use tal_train::recipe;
@@ -1193,6 +1196,65 @@ fn data_has_to_fit_its_manifest() {
     fs::write(&path, manifest.replace("VALID", "INCOMPLETE")).unwrap();
     assert!(fails(&folder, 1, &train("run")).contains("status is INCOMPLETE"));
     assert!(!folder.path("run").exists(), "a refused run left a folder behind");
+}
+
+/// `tal-data` and the trainer were written separately, each with its own tests.
+/// This one shows that they fit together: lines like those of the Lichess file go
+/// in, and a run comes out whose record says where its data came from.
+#[test]
+fn a_pool_made_by_tal_data_can_be_trained_on() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("pool");
+    make_data(&folder, 12_000);
+    harmless_blocklist(&folder, "list.bin");
+
+    // Every quiet position becomes a line: the board without the two move
+    // counters, the score from White's point of view, and some quiet move.
+    let mut text = String::new();
+    for record in read_records(&folder, "data.bin") {
+        let pos = record.to_position().unwrap();
+        let quiet = legal_moves(&pos).iter().find(|mv| !mv.is_capture() && !mv.is_promotion());
+        let Some(mv) = quiet.filter(|_| !pos.in_check()) else { continue };
+        let fen = pos.to_fen();
+        let board = fen.rsplitn(3, ' ').last().unwrap();
+        let cp = if record.black_to_move { -record.score } else { record.score };
+        text += &format!(r#"{{"fen":"{board}","evals":[{{"pvs":[{{"cp":{cp},"line":"{mv}"}}],"knodes":1,"depth":30}}]}}"#);
+        text += "\n";
+    }
+    let input = InputFile {
+        name: "lichess.jsonl.zst".to_string(),
+        date: "2026-12-24".to_string(),
+        bytes: 1,
+        sha256: "0".repeat(64),
+        lines: text.lines().count() as u64,
+    };
+    let settings = filter::Settings {
+        blocklist: folder.path("list.bin"),
+        min_depth: 20,
+        scores_from: ScoresFrom::White,
+        seed: 1,
+        out: folder.path("buckets"),
+        input,
+    };
+    let report = filter::run(text.as_bytes(), &settings).unwrap();
+    assert!(report.problems.is_empty(), "{}", report.text);
+    shuffle::run(&folder.path("buckets"), 2, &folder.path("pool.bin"), 500).unwrap();
+    let kept = read_records(&folder, "pool.bin").len();
+    assert!(kept > 9_000, "{kept}");
+
+    let settings = "--seed 1 --blocklist list.bin --val 500 --batch 500 --passes 1 --threads 2";
+    succeeds(&folder, &format!("train --data pool.bin --run run {settings}"));
+    let config = fs::read_to_string(folder.path("run/config.txt")).unwrap();
+    for line in [
+        "manifest = pool.bin.manifest.txt gives the same SHA-256 checksum as the data file has",
+        &format!("training_source_1 = {} (Lichess evaluations)", kept - 500),
+        "| [filter-lichess]",
+        "| input name: lichess.jsonl.zst",
+        "| [shuffle]",
+        &format!("| records: {kept}"),
+    ] {
+        assert!(config.lines().any(|found| found == line), "no line '{line}' in:\n{config}");
+    }
 }
 
 #[test]
