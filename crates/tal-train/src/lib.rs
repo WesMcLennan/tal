@@ -19,17 +19,21 @@
 //! * `network`  - the network in decimals: its answer, its error, its slopes
 //! * `optimizer` - turning slopes into changes to the weights
 //! * `trainer`  - one training step, spread over several threads
+//! * `settings` - the settings of a run and their defaults
+//! * `checkpoint` - saving a run after every pass, so it can go on later
 //! * `data`     - the data file: splitting, checking, reading in random order
 //! * `artificial` - made-up data for testing the trainer, never for real use
 
 #![forbid(unsafe_code)]
 
 pub mod artificial;
+pub mod checkpoint;
 pub mod data;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
+pub mod settings;
 pub mod trainer;
 
 #[cfg(test)]
