@@ -36,14 +36,16 @@
 //! uses the last records of the pool for that, the validation set. In a
 //! shuffled pool they come from the same games as all the others, and two
 //! positions of one game are often only a few moves apart. Judged by them,
-//! the network would look better than it is. So the first few batches can be
-//! kept apart as a whole. Their records come last in the pool, in a random
-//! order of their own.
+//! the network would look better than it is. So whole batches can be kept
+//! apart, the last ones by name. Their records come last in the pool, in a
+//! random order of their own.
 //!
 //! No position is on both sides, since repeats are dropped. And it is always
-//! the training part that loses them, because the batches kept apart come
-//! first. So the validation set stays the same when batches are added whose
-//! names come later.
+//! the training part that loses them, because the batches kept apart are read
+//! first. So the validation set does not depend on the other batches. Two
+//! pools that keep the same batches apart, with the same block-list and seed,
+//! end with exactly the same bytes. Then it is fair to compare the networks
+//! trained on the two by their validation loss.
 
 use std::collections::hash_map::{Entry, HashMap};
 use std::fs::{self, File};
@@ -83,7 +85,8 @@ pub struct Settings {
     pub out: PathBuf,
     pub seed: u64,
     pub blocklist: PathBuf,
-    /// How many batches to keep apart as the validation set.
+    /// How many batches to keep apart as the validation set, the last ones by
+    /// name.
     pub validation_files: usize,
     /// Always `PILE_SIZE`, except in tests.
     pub pile_size: u64,
@@ -110,14 +113,7 @@ impl Input {
 pub fn run<P: AsRef<Path>>(files: &[P], settings: &Settings) -> Result<String, String> {
     let program = Program::running()?;
     let blocklist = load_list(&settings.blocklist)?;
-    let mut inputs = open_all(files)?;
-    if settings.validation_files >= inputs.len() {
-        return Err(format!(
-            "{} of {} batches are to be kept apart for validation, so none is left to train on",
-            settings.validation_files,
-            inputs.len()
-        ));
-    }
+    let mut inputs = open_all(files, settings.validation_files)?;
 
     prepare_output(&settings.out)?;
     let partial = with_ending(&settings.out, ".part");
@@ -143,20 +139,29 @@ pub fn run<P: AsRef<Path>>(files: &[P], settings: &Settings) -> Result<String, S
     })
 }
 
-/// Opens the batches and sorts them by their names. After that, nothing
-/// depends on the order on the command line or on the folders.
-fn open_all<P: AsRef<Path>>(files: &[P]) -> Result<Vec<Input>, String> {
+/// Opens the batches and puts them into the order in which they are read:
+/// first the ones to be kept apart for validation, which are the last ones by
+/// name, and then the others, sorted by name. After that, nothing depends on
+/// the order on the command line or on the folders.
+fn open_all<P: AsRef<Path>>(files: &[P], validation_files: usize) -> Result<Vec<Input>, String> {
     let open = |file: &P| Batch::open(file.as_ref()).map(Input::new);
     let mut inputs = files.iter().map(open).collect::<Result<Vec<_>, _>>()?;
     inputs.sort_by(|a, b| a.batch.name.cmp(&b.batch.name));
-    match inputs.windows(2).find(|pair| pair[0].batch.name == pair[1].batch.name) {
-        None => Ok(inputs),
-        Some(pair) => Err(format!(
+    if let Some(pair) = inputs.windows(2).find(|pair| pair[0].batch.name == pair[1].batch.name) {
+        return Err(format!(
             "two of the batches are called {}. If they are one and the same file, give it only once. If not, \
              rename one of them and its manifest, because the pool's manifest tells batches apart by their names",
             pair[0].batch.name
-        )),
+        ));
     }
+    if validation_files >= inputs.len() {
+        return Err(format!(
+            "{validation_files} of {} batches are to be kept apart for validation, so none is left to train on",
+            inputs.len()
+        ));
+    }
+    inputs.rotate_right(validation_files);
+    Ok(inputs)
 }
 
 /// Which pile every record belongs to.
@@ -227,7 +232,7 @@ fn stack(
     path: &Path,
 ) -> Result<Pool, String> {
     let (validation, repeats) = write_piles(inputs, piles, settings, file)?;
-    let contents = Contents::of(path, blocklist)?;
+    let contents = Contents::of(path, blocklist, validation)?;
 
     // Every record that was dealt has to be in the pool or among the repeats,
     // once, and none that is blocked. This is not taken on trust, but checked
@@ -259,8 +264,7 @@ fn write_piles(
 ) -> Result<(u64, Fingerprint), String> {
     let mut rng = rng_for(settings.seed, "shuffle the piles");
     let mut repeats = Fingerprint::default();
-    let mut write = |records: &mut [[u8; RECORD_BYTES]]| {
-        rng.shuffle(records);
+    let mut write = |records: &[[u8; RECORD_BYTES]]| {
         out.write_all(records.as_flattened()).map_err(|e| format!("cannot write the pool: {e}"))
     };
 
@@ -300,9 +304,14 @@ fn write_piles(
                 }
             }
         }
-        write(&mut training)?;
+        rng.shuffle(&mut training);
+        write(&training)?;
     }
-    write(&mut validation)?;
+    // The order in which these were found depends on the number of piles, and
+    // so on the size of the other batches. After sorting, it no longer does.
+    validation.sort_unstable();
+    rng_for(settings.seed, "shuffle the validation set").shuffle(&mut validation);
+    write(&validation)?;
     out.sync_all().map_err(|e| format!("cannot write the pool: {e}"))?;
     Ok((validation.len() as u64, repeats))
 }
@@ -313,6 +322,8 @@ struct Contents {
     /// How many of them show a position that is on the block-list.
     blocked: u64,
     sha256: String,
+    /// Of the validation set alone.
+    validation_sha256: String,
     fingerprint: Fingerprint,
     /// How many records have each value of these fields.
     sources: [u64; 256],
@@ -321,23 +332,28 @@ struct Contents {
 }
 
 impl Contents {
-    fn of(path: &Path, blocklist: &BlockList) -> Result<Contents, String> {
+    /// Reads the pool. Its last `validation` records are the validation set.
+    fn of(path: &Path, blocklist: &BlockList, validation: u64) -> Result<Contents, String> {
         let mut file = RecordFile::open(path)?;
         let mut blocked = 0;
-        let mut sha256 = Sha256::new();
+        let (mut sha256, mut validation_sha256) = (Sha256::new(), Sha256::new());
         let mut fingerprint = Fingerprint::default();
         let (mut sources, mut results, mut sides) = ([0; 256], [0; 256], [0; 2]);
         while let Some(record) = file.next_record()? {
             blocked += u64::from(blocklist.contains_record(&record));
             let bytes = record.to_bytes();
             sha256.update(&bytes);
+            if file.left() < validation {
+                validation_sha256.update(&bytes);
+            }
             fingerprint.add(&bytes);
             sources[usize::from(record.source)] += 1;
             results[usize::from(record.result)] += 1;
             sides[record.side_to_move().idx()] += 1;
         }
-        let (records, sha256) = (file.total(), sha256.finish());
-        Ok(Contents { records, blocked, sha256, fingerprint, sources, results, sides })
+        let (sha256, validation_sha256) = (sha256.finish(), validation_sha256.finish());
+        let records = file.total();
+        Ok(Contents { records, blocked, sha256, validation_sha256, fingerprint, sources, results, sides })
     }
 }
 
@@ -398,6 +414,7 @@ fn describe(
         files => {
             manifest.add("validation set, inputs kept apart for it", names(&inputs[..files]));
             manifest.add("validation set, records at the end", pool.validation);
+            manifest.add("validation set, sha256 of these records", &contents.validation_sha256);
         }
     }
     manifest.add("pool file", bare_name(&settings.out));
@@ -432,8 +449,8 @@ fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
     text.push_str(&format!(
         "\n\
          \x20 blocked    dropped, because the position is on the block-list\n\
-         \x20 repeats    dropped, because an earlier record shows the network the same\n\
-         \x20            position: {} of all records\n\
+         \x20 repeats    dropped, because an earlier record (in the order of this table)\n\
+         \x20            shows the network the same position: {} of all records\n\
          \x20 far apart  repeats whose score is more than {FAR_APART} centipawns ({} pawn) away\n\
          \x20            from that of the record that was kept: {} of the repeats\n\n",
         percent(repeats, records),

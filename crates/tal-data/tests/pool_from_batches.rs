@@ -72,9 +72,9 @@ fn pool(folder: &Folder, out: &str, more: &[&str], batches: &[&str]) -> Answer {
 
 /// Does the same with all three batches and seed 3, but without the command
 /// line. So the piles can have any size.
-fn pool_with_piles_of(pile_size: u64, folder: &Folder, out: &str) {
+fn pool_with_piles_of(pile_size: u64, folder: &Folder, out: &str, validation_files: usize) {
     let (out, blocklist) = (folder.path(out), folder.path("list.bin"));
-    let settings = Settings { out, seed: 3, blocklist, validation_files: 0, pile_size };
+    let settings = Settings { out, seed: 3, blocklist, validation_files, pile_size };
     pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
 }
 
@@ -89,7 +89,8 @@ struct Expected {
 }
 
 /// Works it out in the simplest way: all in memory, one after the other, and
-/// with positions compared as text.
+/// with positions compared as text. The batches are in the order in which they
+/// are read: first the ones that are kept apart.
 fn work_out(batches: &[Vec<Record>], validation_files: usize) -> Expected {
     let blocked: HashSet<String> =
         blocked_positions().iter().map(|pos| as_the_mover_sees_it(&pos.to_fen())).collect();
@@ -128,7 +129,7 @@ fn every_position_is_in_the_pool_exactly_once() {
 
     pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
     // The same with many piles, which need less memory.
-    pool_with_piles_of(500, &folder, "piles.bin");
+    pool_with_piles_of(500, &folder, "piles.bin", 0);
 
     for out in ["pool.bin", "piles.bin"] {
         assert!(sorted(records(&folder.read(out))) == sorted(expected.training.clone()), "{out}");
@@ -153,8 +154,8 @@ fn the_size_of_the_piles_is_fixed() {
     let folder = Folder::new("batches-piles");
     three_batches(&folder, 1_000);
     pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
-    pool_with_piles_of(PILE_SIZE, &folder, "same.bin");
-    pool_with_piles_of(500, &folder, "other.bin");
+    pool_with_piles_of(PILE_SIZE, &folder, "same.bin", 0);
+    pool_with_piles_of(500, &folder, "other.bin", 0);
     assert!(folder.read("pool.bin") == folder.read("same.bin"));
     assert!(folder.read("pool.bin") != folder.read("other.bin"));
 }
@@ -240,7 +241,7 @@ fn a_pool_from_batches_is_really_in_random_order() {
     }
     // In one pile, in a few, and in as many as there can be.
     for (pile_size, out) in [(1_000_000, "one.bin"), (4_000, "five.bin"), (1, "many.bin")] {
-        pool_with_piles_of(pile_size, &folder, out);
+        pool_with_piles_of(pile_size, &folder, out, 0);
         let order: Vec<usize> = records(&folder.read(out))
             .iter()
             .filter_map(|record| match places[record].as_slice() {
@@ -255,18 +256,19 @@ fn a_pool_from_batches_is_really_in_random_order() {
 #[test]
 fn whole_batches_can_be_kept_apart() {
     let folder = Folder::new("batches-validation");
-    let mut batches = three_batches(&folder, 3_000);
-    let expected = work_out(&batches, 1);
-    let options = ["--seed", "3", "--validation-files", "1"];
-    let report = pool(&folder, "pool.bin", &options, &["b.bin", "c.bin", "a.bin"]).ok().out;
+    let [a, b, c] = three_batches(&folder, 3_000).try_into().unwrap();
+    // The last one by name. It is read first, so it loses nothing to the
+    // others.
+    let expected = work_out(&[c, a, b], 1);
+    let report = pool(&folder, "pool.bin", &["--seed", "3", "--validation-files", "1"], &["b.bin", "c.bin", "a.bin"]);
+    let report = report.ok().out;
 
     let all = records(&folder.read("pool.bin"));
     let (training, validation) = all.split_at(all.len() - expected.validation.len());
-    // The records of the first batch, and only they, are at the end.
     assert!(sorted(validation.to_vec()) == sorted(expected.validation.clone()));
     assert!(sorted(training.to_vec()) == sorted(expected.training));
-    // They are shuffled too.
-    assert!(validation != expected.validation);
+    // It is shuffled, too.
+    assert!(validation != expected.validation && validation != sorted(expected.validation));
     // No position is in both parts.
     let seen = |part: &[[u8; 32]]| -> HashSet<String> {
         part.iter().map(|bytes| as_the_mover_sees_it(&Record::from_bytes(bytes).unwrap().to_fen())).collect()
@@ -275,23 +277,46 @@ fn whole_batches_can_be_kept_apart() {
 
     let count = validation.len();
     assert!(report.contains(&format!("Give tal-train this option: --val {count}\n")), "{report}");
+    assert!(report.contains("Kept apart for it: c.bin\n"), "{report}");
+    let expected = format!(
+        "\nvalidation set, inputs kept apart for it: c.bin\nvalidation set, records at the end: {count}\n\
+         validation set, sha256 of these records: {}\npool file: pool.bin\n",
+        sha256(validation.as_flattened())
+    );
     let manifest = folder.read_text("pool.bin.manifest.txt");
-    assert!(manifest.contains("\nvalidation set, inputs kept apart for it: a.bin\n"), "{manifest}");
-    assert!(manifest.contains(&format!("\nvalidation set, records at the end: {count}\n")), "{manifest}");
-
-    // One more batch of a later name changes nothing about the validation
-    // set, so networks trained before and after can be compared.
-    batches.push(sample_records(4, 3_000));
-    write_batch(&folder.path("d.bin"), 4, &batches[3]);
-    pool(&folder, "more.bin", &options, &["a.bin", "b.bin", "c.bin", "d.bin"]).ok();
-    let more = records(&folder.read("more.bin"));
-    assert!(sorted(more[more.len() - count..].to_vec()) == sorted(expected.validation));
+    assert!(manifest.contains(&expected), "{manifest}");
 
     // Without the option, the report says what the last records are worth.
     let report = pool(&folder, "none.bin", &["--seed", "3"], &["a.bin", "b.bin"]).ok().out;
     assert!(report.contains("Validation set: NONE."), "{report}");
     let manifest = folder.read_text("none.bin.manifest.txt");
     assert!(manifest.contains("\nvalidation set: none, the last records come from the same games"), "{manifest}");
+}
+
+/// Two networks can only be compared if both are judged by the same positions.
+/// So these must not depend on what the networks were trained on.
+#[test]
+fn the_validation_set_does_not_depend_on_the_other_batches() {
+    let folder = Folder::new("batches-compare");
+    three_batches(&folder, 3_000);
+    let options = ["--seed", "3", "--validation-files", "1"];
+    pool(&folder, "all.bin", &options, &ALL).ok();
+    pool(&folder, "fewer.bin", &options, &["b.bin", "c.bin"]).ok();
+    pool_with_piles_of(500, &folder, "piles.bin", 1);
+    // The records at the end, and what the manifest says about them.
+    let validation = |out: &str| {
+        let manifest = Manifest::load(&folder.path(&format!("{out}.manifest.txt"))).unwrap();
+        let count = manifest.number("validation set, records at the end").unwrap() as usize;
+        let hash = manifest.get("validation set, sha256 of these records").unwrap().to_string();
+        let mut all = records(&folder.read(out));
+        (all.split_off(all.len() - count), hash)
+    };
+    let expected = validation("all.bin");
+    assert!(expected.0.len() > 2_000);
+    assert!(validation("fewer.bin") == expected && validation("piles.bin") == expected);
+    // All three are different pools.
+    let hashes: HashSet<String> = ["all.bin", "fewer.bin", "piles.bin"].map(|out| sha256(&folder.read(out))).into();
+    assert_eq!(hashes.len(), 3);
 }
 
 /// Board number `number`: the two kings, and pawns that show the number. A
@@ -344,9 +369,9 @@ fn a_small_pool_from_batches_comes_out_as_worked_out_elsewhere() {
     let report = pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
     let pool = folder.read("pool.bin");
     let scores: Vec<i16> = pool.chunks(32).take(10).map(|r| i16::from_le_bytes([r[24], r[25]])).collect();
-    assert_eq!(scores, [641, -413, 404, -198, -684, -805, -647, 650, 283, 157], "{report}");
+    assert_eq!(scores, [114, -49, -965, 925, -934, -684, -364, 537, -623, -632], "{report}");
     assert_eq!(pool.len(), 966 * 32);
-    assert_eq!(sha256(&pool), "765777b4afabf7873d76ade8d3401525f3f28bd27270d866afffc16b6d8e038e");
+    assert_eq!(sha256(&pool), "9b46aa7e261117be833545f09f9a7d3ba54ff478d82965eaebc3c82f25588b74");
 }
 
 /// All values on lines of this name, found by the rules of tal-train: the name
@@ -618,12 +643,14 @@ fn a_pool_without_records_to_train_on_is_refused() {
     write_batch(&folder.path("good.bin"), 2, &good);
     // The same position as the only other one, so nothing is left of it.
     write_batch(&folder.path("same.bin"), 3, &[Record { score: 470, ..good[0] }]);
+    // The last batch by name, but it is all on the block-list.
+    write_batch(&folder.path("useless.bin"), 4, &on_the_list[1..]);
     let run = |validation_files: &str, batches: &[&str]| {
         pool(&folder, "pool.bin", &["--seed", "3", "--validation-files", validation_files], batches)
     };
     run("0", &["blocked.bin"]).failed(1, "no record is left to train on");
     run("1", &["good.bin", "same.bin"]).failed(1, "no record is left to train on");
-    run("1", &["blocked.bin", "good.bin"]).failed(1, "no record is left for the validation set");
+    run("1", &["useless.bin", "good.bin"]).failed(1, "no record is left for the validation set");
     run("2", &["blocked.bin", "good.bin"]).failed(1, "2 of 2 batches are to be kept apart");
     run("9", &["blocked.bin", "good.bin"]).failed(1, "9 of 2 batches are to be kept apart");
     assert!(!folder.path("pool.bin").exists() && !folder.path("pool.bin.part").exists());
