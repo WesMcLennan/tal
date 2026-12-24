@@ -4,7 +4,8 @@
 #   1. all tests (including the perft position counts)
 #   2. the engine core contains no file, network, thread or clock code
 #   3. the engine core builds for WebAssembly (so it can run in a browser later)
-#   4. the release build compiles without warnings
+#   4. the release build compiles without warnings, and in it, too, the fast
+#      network code gives exactly the scores of the slow and simple one
 #   5. without a neural network, Tal still searches exactly as v0.1.0 did
 
 set -euo pipefail
@@ -40,6 +41,9 @@ if echo "$output" | grep -q '^warning'; then
     echo "FAIL: the release build has warnings."
     exit 1
 fi
+# Matches are played with the release build. The tests in step 1 were compiled with
+# other settings, so for the code that plays with a network they are run again.
+cargo test --release -p tal-core --test net_eval --quiet
 echo "ok"
 
 echo "== 5. fingerprint of the search"
