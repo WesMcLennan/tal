@@ -417,15 +417,18 @@ fn reserve(config: &File, run: &Path) -> Result<(), String> {
 
 /// A new run must not mix its files with those of an old one.
 fn refuse_a_used_folder(run: &Path) -> Result<(), String> {
-    let used = ["config.txt", "log.txt"].iter().any(|name| run.join(name).exists())
-        || (run.exists() && checkpoint::newest(run).is_ok());
-    if used {
-        return Err(format!(
-            "{} already holds a training run. Go on with it by adding --resume, or choose another folder",
-            run.display()
-        ));
-    }
-    Ok(())
+    let has_records = ["config.txt", "log.txt"].iter().any(|name| run.join(name).exists());
+    let has_checkpoint = checkpoint::newest(run).is_ok();
+    let problem = match (has_checkpoint, has_records) {
+        (true, _) => "already holds a training run. Go on with it by adding --resume, or choose another folder",
+        // Interrupted in the first moments, before anything was trained.
+        (false, true) => {
+            "holds a training run that was interrupted before its first checkpoint, so there is nothing to go on \
+             from. Delete that folder and start again, or choose another one"
+        }
+        (false, false) => return Ok(()),
+    };
+    Err(format!("{} {problem}", run.display()))
 }
 
 fn check_stop_after(options: &Options, settings: &Settings, done: u32) -> Result<(), String> {
@@ -563,6 +566,25 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntw\nthree\n");
         Log::reopen(folder.root()).unwrap().line("four").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntw\nthree\nfour\n");
+    }
+
+    #[test]
+    fn a_folder_with_a_run_in_it_is_refused_with_the_right_advice() {
+        let folder = TempFolder::new("used-folder");
+        // A folder that is not there yet, an empty one, and one with
+        // something else in it.
+        assert_eq!(refuse_a_used_folder(&folder.path("new")), Ok(()));
+        assert_eq!(refuse_a_used_folder(folder.root()), Ok(()));
+        fs::write(folder.path("notes.txt"), "mine").unwrap();
+        assert_eq!(refuse_a_used_folder(folder.root()), Ok(()));
+
+        fs::write(folder.path("config.txt"), "").unwrap();
+        let error = refuse_a_used_folder(folder.root()).unwrap_err();
+        assert!(error.contains("Delete that folder") && !error.contains("--resume"), "{error}");
+        fs::write(folder.path("checkpoint-000.bin"), "").unwrap();
+        assert!(refuse_a_used_folder(folder.root()).unwrap_err().contains("--resume"));
+        fs::remove_file(folder.path("config.txt")).unwrap();
+        assert!(refuse_a_used_folder(folder.root()).unwrap_err().contains("--resume"));
     }
 
     #[test]

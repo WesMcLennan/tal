@@ -5,6 +5,8 @@
 //! ends the program with a message on standard error and an exit code other
 //! than 0: 2 if the command line was wrong, 1 for everything else.
 
+#![forbid(unsafe_code)]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
