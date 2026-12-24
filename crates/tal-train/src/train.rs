@@ -21,6 +21,7 @@ use tal_core::nnue::checksum;
 use tal_data::blocklist::BlockList;
 use tal_data::openings::load_list;
 use tal_data::rng::Rng;
+use tal_data::say;
 
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
@@ -62,7 +63,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     let mut data = DataFile::open(&options.data)?;
     let split = Split::new(data.examples(), settings.train, settings.validation)?;
     let manifests = Manifests::find(&options.data, std::env::var("HOME").ok().as_deref())?;
-    println!("Checking the data file ({} examples) ...", grouped(data.examples()));
+    say!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let (origin_is_known, origin) = manifests.compare(&mut data)?;
     let blocklist = read_blocklist(options)?;
     let Checked { train, validation, overlap } = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
@@ -181,7 +182,7 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
     check_config(&config, &state)?;
     check_log(&options.run, &state)?;
     if state.is_finished() {
-        println!("Nothing to do: all {} passes of this run are done.", state.settings.passes);
+        say!("Nothing to do: all {} passes of this run are done.", state.settings.passes);
         return Ok(());
     }
     check_stop_after(options, &state.settings, state.passes_done)?;
@@ -196,7 +197,7 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
         ));
     }
     let split = Split::new(data.examples(), state.settings.train, state.settings.validation)?;
-    println!("Checking the data file ({} examples) ...", grouped(data.examples()));
+    say!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let blocklist = read_blocklist(options)?;
     let found = data.check(&split, blocklist.as_ref().map(|blocked| &blocked.list))?;
     if (found.train, found.validation) != (state.train, state.validation) {
@@ -279,7 +280,7 @@ fn run_passes(
             seen += batch.len() as u64;
             if last_shown.elapsed() >= SHOW_PROGRESS_EVERY {
                 last_shown = Instant::now();
-                println!(
+                say!(
                     "  pass {pass} of {}: {} of {} examples, {} a second, training loss so far {:.8}",
                     settings.passes,
                     grouped(seen),
@@ -306,10 +307,10 @@ fn run_passes(
 
         if state.is_finished() {
             log.line(&format!("# Finished after {pass} passes"))?;
-            println!("The final state is in {}", saved.display());
+            say!("The final state is in {}", saved.display());
         } else if options.stop_after == Some(pass) {
             log.line(&format!("# Stopped after pass {pass} of {}, as asked with --stop-after", settings.passes))?;
-            println!("Go on with the same command plus --resume");
+            say!("Go on with the same command plus --resume");
             return Ok(());
         }
     }

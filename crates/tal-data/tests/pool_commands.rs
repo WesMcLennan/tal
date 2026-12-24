@@ -7,6 +7,7 @@ use common::{filter_args, mirrored, tal_data, Answer, Folder};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::process::Command;
 
 use tal_core::position::Position;
 use tal_data::blocklist::{position_key, BlockList};
@@ -390,6 +391,19 @@ fn stats_names_every_source() {
     let table = out.lines().skip_while(|line| *line != "Source").skip(1).take_while(|line| !line.is_empty());
     let names: Vec<&str> = table.map(|line| line.split("  ").find(|part| !part.is_empty()).unwrap().trim()).collect();
     assert_eq!(names, ["artificial data", "Lichess file", "Tal self-play", "Stockfish labels", "not defined: 4"]);
+}
+
+#[test]
+fn a_failure_is_a_failure_even_if_nobody_reads_why() {
+    // Standard error goes nowhere: it is a pipe (a connection between two
+    // programs), and the reader at its other end has gone.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    for (words, code) in [(["stats", "no-such-file.bin"], 1), (["stats", "--bogus"], 2)] {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_tal-data"));
+        let status = program.args(words).stderr(writer.try_clone().unwrap()).status().unwrap();
+        assert_eq!(status.code(), Some(code), "{words:?}: {status}");
+    }
 }
 
 #[test]

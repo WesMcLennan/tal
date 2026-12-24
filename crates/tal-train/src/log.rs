@@ -10,6 +10,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use tal_data::console::remark;
+use tal_data::say;
+
 use crate::checkpoint::{self, Checkpoint};
 use crate::validation::Losses;
 
@@ -114,14 +117,14 @@ impl Log {
     }
 
     pub fn line(&mut self, text: &str) -> Result<(), String> {
-        println!("{text}");
+        say!("{text}");
         self.write(text)
     }
 
     /// A line that somebody has to see. It goes to standard error instead of
     /// the ordinary output, so that it does not drown in it.
     pub fn warning(&mut self, text: &str) -> Result<(), String> {
-        eprintln!("{text}");
+        remark(text);
         self.write(&format!("# {text}"))
     }
 

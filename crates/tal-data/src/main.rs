@@ -10,6 +10,7 @@ use std::process::exit;
 
 use tal_data::args::{number, Args};
 use tal_data::blocklist::BlockList;
+use tal_data::console::remark;
 use tal_data::filter::{self, Settings};
 use tal_data::input::InputFile;
 use tal_data::point_of_view::ScoresFrom;
@@ -327,7 +328,7 @@ fn main() {
         match word.into_string() {
             Ok(word) => words.push(word),
             Err(word) => {
-                eprintln!("tal-data: cannot read '{}' on the command line", word.to_string_lossy());
+                remark(&format!("tal-data: cannot read '{}' on the command line", word.to_string_lossy()));
                 exit(2);
             }
         }
@@ -335,12 +336,11 @@ fn main() {
     match run(&words) {
         Ok(()) => {}
         Err(Failure::Usage(problem)) => {
-            eprintln!("tal-data: {problem}");
-            eprintln!("Run 'tal-data --help' for all commands and options.");
+            remark(&format!("tal-data: {problem}\nRun 'tal-data --help' for all commands and options."));
             exit(2);
         }
         Err(Failure::Job(problem)) => {
-            eprintln!("tal-data: FAILED: {problem}");
+            remark(&format!("tal-data: FAILED: {problem}"));
             exit(1);
         }
     }

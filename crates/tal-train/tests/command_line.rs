@@ -8,7 +8,7 @@
 //! All data here is artificial (see `artificial.rs`).
 
 use std::fs;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{pipe, Seek, SeekFrom, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -1295,6 +1295,45 @@ fn real_data_without_proof_of_its_origin_gets_warnings() {
     fs::write(&manifest, format!("data_checksum_fnv1a = {sum:016x}\n")).unwrap();
     assert_eq!(warnings("everything", &quick_with("list.bin")), (false, false));
     assert_eq!(warnings("no-list", QUICK), (false, true));
+}
+
+/// Runs the program with its standard output, or its standard error, going
+/// nowhere: it is a pipe (a connection between two programs), and the reader at
+/// its other end has gone. That happens when the program that shows or saves the
+/// messages is closed before the run is over. Returns the exit code.
+fn with_nobody_reading(folder: &TempFolder, line: &str, standard_output: bool) -> Option<i32> {
+    let (reader, writer) = pipe().unwrap();
+    drop(reader);
+    let mut command = command(folder, line);
+    if standard_output {
+        command.stdout(writer).stderr(Stdio::null());
+    } else {
+        command.stderr(writer).stdout(Stdio::null());
+    }
+    command.status().unwrap().code()
+}
+
+#[test]
+fn a_run_does_not_end_because_nobody_reads_its_messages() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("nobody-reads");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run read {QUICK}"));
+    for (run, standard_output) in [("no-output", true), ("no-errors", false)] {
+        for line in [
+            format!("train --run {run} {QUICK}"),
+            format!("export --run {run} --out ARTIFICIAL-{run}.talnet"),
+            format!("check-net --run {run} --net ARTIFICIAL-{run}.talnet --data data.bin"),
+            "baseline --data data.bin --val 500".to_string(),
+            "help".to_string(),
+        ] {
+            assert_eq!(with_nobody_reading(&folder, &line, standard_output), Some(0), "{run}: {line}");
+        }
+        assert_same_checkpoints(&folder, "read", run, 4);
+    }
+    // A failure is still a failure, even if nobody reads why.
+    assert_eq!(with_nobody_reading(&folder, "baseline --data missing.bin", false), Some(1));
+    assert_eq!(with_nobody_reading(&folder, "train --bogus", false), Some(2));
 }
 
 #[test]

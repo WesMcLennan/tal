@@ -28,6 +28,7 @@
 //! * `manifest`  - the note next to every data file that says how it was made
 //! * `sha256`    - fingerprints, to say exactly which file was used
 //! * `args`      - reading the command line
+//! * `console`   - messages to the person who started one of the tools
 //! * `pretty`    - making numbers easy to read
 //!
 //! The rules for what goes into the data are in `docs/phase2-design.md`.
@@ -37,6 +38,7 @@
 pub mod args;
 pub mod blocklist;
 pub mod buckets;
+pub mod console;
 pub mod filter;
 pub mod input;
 pub mod json;

@@ -37,6 +37,7 @@ use std::time::Instant;
 
 use tal_core::position::Position;
 
+use crate::console::remark;
 use crate::lichess::{read_line, read_position, rules_2_to_5, Reason};
 use crate::point_of_view::{PointOfViewCheck, ScoresFrom};
 use crate::pretty::{percent, with_commas};
@@ -296,7 +297,7 @@ pub fn read_stream(
         }
         if reading.lines % REPORT_EVERY == 0 {
             let speed = reading.lines as f64 / started.elapsed().as_secs_f64();
-            eprintln!("  {} lines read, {} a second", with_commas(reading.lines), with_commas(speed as u64));
+            remark(&format!("  {} lines read, {} a second", with_commas(reading.lines), with_commas(speed as u64)));
         }
     }
     Ok(reading)

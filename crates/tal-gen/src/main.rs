@@ -4,8 +4,9 @@
 
 use std::process::exit;
 
+use tal_data::console;
 use tal_gen::args::{self, Request};
-use tal_gen::{console, run};
+use tal_gen::run;
 
 fn main() {
     match read_command_line() {

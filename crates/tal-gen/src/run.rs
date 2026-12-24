@@ -18,11 +18,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tal_data::blocklist::BlockList;
+use tal_data::console;
 use tal_data::openings::load_list;
 use tal_data::record::{SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
 
 use crate::args::Settings;
-use crate::console;
 use crate::evaluation::EvalChoice;
 use crate::game::{play_out, to_record, EndReason};
 use crate::label::LabelEngine;

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tal_core::nnue::FILE_BYTES;
+use tal_data::console::{print, remark};
+use tal_data::say;
 use tal_data::sha256::sha256;
 use tal_train::artificial::{self, ARTIFICIAL_WARNING};
 use tal_train::check::{compare, Difference};
@@ -126,11 +128,11 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(Trouble::Usage(message)) => {
-            eprintln!("tal-train: {message}\nFor help: tal-train help");
+            remark(&format!("tal-train: {message}\nFor help: tal-train help"));
             ExitCode::from(2)
         }
         Err(Trouble::Failed(message)) => {
-            eprintln!("tal-train: ERROR: {message}");
+            remark(&format!("tal-train: ERROR: {message}"));
             ExitCode::from(1)
         }
     }
@@ -142,7 +144,7 @@ fn run(words: &[String]) -> Result<(), Trouble> {
     };
     let wants_help = |word: &String| word == "--help" || word == "-h";
     if command == "help" || words.iter().any(wants_help) {
-        print!("{HELP}");
+        print(HELP);
         return Ok(());
     }
     match command.as_str() {
@@ -216,16 +218,16 @@ fn export_command(words: &[String]) -> Result<(), Trouble> {
     let export = || -> Result<(), String> {
         let state = source.load()?;
         let network = write_network(&state, &out)?;
-        println!("Wrote {} ({} bytes)", out.display(), grouped(FILE_BYTES as u64));
+        say!("Wrote {} ({} bytes)", out.display(), grouped(FILE_BYTES as u64));
         // The engine shows the first of these when it loads the file. The list
         // of networks and the match script go by the second.
-        println!("  checksum         {:016x}", network.file_checksum());
-        println!("  sha256           {}", sha256(&network.to_bytes()));
+        say!("  checksum         {:016x}", network.file_checksum());
+        say!("  sha256           {}", sha256(&network.to_bytes()));
         let settings = &state.settings;
-        println!("  trained          {} of {} passes, seed {}", state.passes_done, settings.passes, settings.seed);
-        println!("  validation loss  {:.8} before rounding (lambda {})", state.validation_loss, settings.lambda);
-        println!("It was read back from the disk and the engine's own reader accepts it.");
-        println!("Next: tal-train check-net, which shows what the rounding costs.");
+        say!("  trained          {} of {} passes, seed {}", state.passes_done, settings.passes, settings.seed);
+        say!("  validation loss  {:.8} before rounding (lambda {})", state.validation_loss, settings.lambda);
+        say!("It was read back from the disk and the engine's own reader accepts it.");
+        say!("Next: tal-train check-net, which shows what the rounding costs.");
         warn_about_artificial_data(&state);
         Ok(())
     };
@@ -258,23 +260,23 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
 
     let lambda = state.settings.lambda;
     let report = compare(&state.weights, &file, &mut data, split.validation, lambda, threads)?;
-    println!("{} validation examples, scored in three ways:", grouped(report.examples));
-    println!("  (a) the trainer's decimals with the trained weights");
-    println!("  (b) the trainer's decimals with the rounded weights");
-    println!("  (c) the engine's whole numbers, from the network file");
-    println!();
-    println!("difference in centipawns              largest     average");
-    let line = |name: &str, d: &Difference| println!("  {name:<32} {:>10.3}  {:>10.3}", d.largest, d.average);
+    say!("{} validation examples, scored in three ways:", grouped(report.examples));
+    say!("  (a) the trainer's decimals with the trained weights");
+    say!("  (b) the trainer's decimals with the rounded weights");
+    say!("  (c) the engine's whole numbers, from the network file");
+    say!("");
+    say!("difference in centipawns              largest     average");
+    let line = |name: &str, d: &Difference| say!("  {name:<32} {:>10.3}  {:>10.3}", d.largest, d.average);
     line("(b) against (c), must be about 1", &report.rounded_against_engine);
     line("(a) against (b)", &report.trained_against_rounded);
     line("(a) against (c), price of rounding", &report.trained_against_engine);
-    println!("  largest price of rounding at: {}", report.trained_against_engine.position);
-    println!();
-    println!("validation loss (lambda {lambda})");
-    println!("  (a) {:.8}", report.loss_trained);
-    println!("  (b) {:.8}", report.loss_rounded);
-    println!("  (c) {:.8}   <- this is what will play", report.loss_engine);
-    println!("      {:.8}   for always answering \"equal\"", report.loss_equal);
+    say!("  largest price of rounding at: {}", report.trained_against_engine.position);
+    say!("");
+    say!("validation loss (lambda {lambda})");
+    say!("  (a) {:.8}", report.loss_trained);
+    say!("  (b) {:.8}", report.loss_rounded);
+    say!("  (c) {:.8}   <- this is what will play", report.loss_engine);
+    say!("      {:.8}   for always answering \"equal\"", report.loss_equal);
     warn_about_artificial_data(&state);
 
     let verdict = report.verdict()?;
@@ -284,8 +286,8 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
             state.validation_loss, report.loss_trained
         ));
     }
-    println!();
-    println!("{verdict}");
+    say!("");
+    say!("{verdict}");
     Ok(())
 }
 
@@ -308,22 +310,22 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
         let (_, origin) = Manifests::find(&path, None)?.compare(&mut data)?;
         let part = data.check_part(split.validation.clone(), None, |_| Ok(()))?;
         let baselines = Baselines::measure(&mut data, split.validation, settings.lambda, threads)?;
-        println!(
+        say!(
             "Validation loss on the last {} examples of {} (lambda {}):",
             grouped(part.examples),
             data.name(),
             settings.lambda
         );
         for line in baselines.lines() {
-            println!("{line}");
+            say!("{line}");
         }
-        println!("{}", how_to_compare(settings.lambda));
-        println!("Manifest: {origin}");
+        say!("{}", how_to_compare(settings.lambda));
+        say!("Manifest: {origin}");
         if let Some(warning) = baselines.warning() {
-            eprintln!("{warning}");
+            remark(warning);
         }
         if part.sources[0] > 0 {
-            eprintln!("{ARTIFICIAL_WARNING}");
+            remark(ARTIFICIAL_WARNING);
         }
         Ok(())
     };
@@ -336,7 +338,7 @@ fn test_data_command(words: &[String]) -> Result<(), Trouble> {
     let count = flags.needed_number("--count").map_err(Trouble::Usage)?;
     let seed = flags.needed_number("--seed").map_err(Trouble::Usage)?;
     let text = artificial::write_file(&out, count, seed).map_err(Trouble::Failed)?;
-    print!("{text}");
+    print(&text);
     Ok(())
 }
 
@@ -397,6 +399,6 @@ fn threads(flags: &Flags) -> Result<usize, String> {
 
 fn warn_about_artificial_data(state: &Checkpoint) {
     if state.artificial_examples() > 0 {
-        eprintln!("{ARTIFICIAL_WARNING}");
+        remark(ARTIFICIAL_WARNING);
     }
 }
