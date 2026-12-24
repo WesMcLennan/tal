@@ -392,19 +392,18 @@ async function prepareToThink(engineFile, networkFile) {
      this text, together with part 1, to a "Web Worker".
      ====================================================================== -->
 <script type="text/plain" id="thread-code">
-let ready = null;
+let prepared = null;
 onmessage = async ({ data }) => {
+  if (data.engineFile) {
+    prepared = prepareToThink(data.engineFile, data.networkFile);
+    prepared.then(() => postMessage({ ready: true }), () => postMessage({ ready: false }));
+    return;
+  }
   try {
-    if (data.engineFile) {
-      ready = prepareToThink(data.engineFile, data.networkFile);
-      await ready;
-      postMessage({ ready: true });
-    } else {
-      const think = await ready;
-      postMessage({ found: think(data) });
-    }
+    const think = await prepared;
+    postMessage({ found: think(data) });
   } catch (problem) {
-    postMessage({ problem: String((problem && problem.message) || problem) });
+    postMessage({ problem: problem.message });
   }
 };
 </script>
@@ -664,7 +663,7 @@ function playMove(uci, animate) {
   drawEverything();
   if (animate) glide(uci);
   save();
-  if (!referee.state() && !playersTurn()) askTal();
+  askTal();
 }
 
 /** The player wants to go from one square to another. */
@@ -713,7 +712,7 @@ function newGame(playerIsBlack, start = NORMAL_START) {
   drawTalSays(null);
   drawEverything();
   save();
-  if (!referee.state() && !playersTurn()) askTal();
+  askTal();
 }
 
 /** Takes back the player's last move, and Tal's reply to it if there is one. */
@@ -742,7 +741,9 @@ let questionNumber = 0;
 let askedAt = 0;
 let attempts = 0;
 
+/** If it is Tal's turn, asks for its move. The answer arrives in receive(). */
 function askTal() {
+  if (referee.state() || playersTurn()) return;
   question = {
     number: ++questionNumber,
     start: game.start,
@@ -817,6 +818,7 @@ function startThread() {
   const mine = thread;
   thread.onmessage = ({ data }) => {
     if (thread !== mine) return;
+    if (data.ready === false) return threadIsNotAllowed();  // Tal does not start there
     threadWorks = true;
     if (data.found) receive(data.found);
     if (data.problem) engineStopped(data.problem);
@@ -835,6 +837,7 @@ function startThread() {
   }
 }
 
+/** Then Tal thinks in the page itself. */
 function threadIsNotAllowed() {
   threadWorks = false;
   if (thread) thread.terminate();
@@ -894,8 +897,8 @@ function save() {
   } catch { /* some browsers do not allow it; then the game is simply not kept */ }
 }
 
-/** Puts the last game back on the board. False if there is none. */
-function restore() {
+/** Goes on with the game that was saved. False if there is none. */
+function goOnWithSavedGame() {
   try {
     const saved = JSON.parse(localStorage.getItem(SAVED));
     if (!saved) return false;
@@ -906,10 +909,13 @@ function restore() {
     const moves = saved.moves.map((uci) => ({ uci, san: referee.play(uci) }));
     game = { start: saved.start, playerIsBlack: saved.playerIsBlack === true, moves };
     flipped = saved.flipped === true;
-    return true;
   } catch {
     return false;
   }
+  drawTalSays(null);
+  drawEverything();
+  askTal();
+  return true;
 }
 
 // ---- Mouse, fingers and keys ----
@@ -974,8 +980,7 @@ function listen() {
     const there = here + steps[event.key];
     const sameRow = Math.floor(there / 8) === Math.floor(here / 8);
     if (there < 0 || there > 63 || (Math.abs(steps[event.key]) === 1 && !sameRow)) return;
-    squareButtons[here].tabIndex = -1;
-    squareButtons[there].tabIndex = 0;
+    squareButtons.forEach((button, cell) => { button.tabIndex = cell === there ? 0 : -1; });
     squareButtons[there].focus();
   });
   addEventListener("keydown", (event) => {
@@ -1023,6 +1028,22 @@ function embeddedFile(id) {
   return Uint8Array.from(atob(letters), (letter) => letter.charCodeAt(0));
 }
 
+/**
+ * For testing: ...tal-play.html#fen=<position> starts from any position, with the
+ * player to move. Spaces may be written as underscores. False if there is none.
+ */
+function startFromAddress() {
+  if (!location.hash.startsWith("#fen=")) return false;
+  try {
+    const position = decodeURIComponent(location.hash.slice(5)).replaceAll("_", " ");
+    newGame(position.split(" ")[1] === "b", position);
+    return true;
+  } catch (problem) {
+    console.warn("The position in the address is no good: " + problem.message);
+    return false;
+  }
+}
+
 async function start() {
   engineFile = embeddedFile("engine-file");
   networkFile = embeddedFile("network-file");
@@ -1030,7 +1051,7 @@ async function start() {
   element("sizes").textContent =
     `Size of what plays here: the program ${bytes(engineFile.length)}, ` +
     `the network (${element("network-file").dataset.name}) ${bytes(networkFile.length)}. ` +
-    "Nothing is loaded from the internet and nothing is sent.";
+    "This page loads nothing from the internet and sends nothing.";
   if (typeof WebAssembly !== "object" || !WebAssembly.validate(engineFile)) {
     throw new Error("This browser is too old for Tal. It needs a Chrome, Edge, Firefox or Safari from summer 2023 or later (on an iPhone: iOS 16.4 or later).");
   }
@@ -1038,25 +1059,7 @@ async function start() {
   levels = referee.levels();
   buildBoard();
   listen();
-
-  // For testing: ...tal-play.html#fen=<position> starts from any position, with
-  // the player to move. Spaces may be written as underscores.
-  const wanted = decodeURIComponent(location.hash).replace(/^#fen=/, "").replace(/_/g, " ");
-  let started = false;
-  if (location.hash.startsWith("#fen=")) {
-    try {
-      newGame(wanted.split(" ")[1] === "b", wanted);
-      started = true;
-    } catch (problem) {
-      console.warn("The position in the address is no good: " + problem.message);
-    }
-  }
-  if (!started && restore()) {
-    drawEverything();
-    if (!referee.state() && !playersTurn()) askTal();
-    started = true;
-  }
-  if (!started) newGame(false);
+  if (!startFromAddress() && !goOnWithSavedGame()) newGame(false);
   buildLevels();
   if (!thread && threadWorks === null) startThread();  // so that Tal is ready before the first move
 }

@@ -4,7 +4,8 @@
 //! purpose, so that people have a chance, and the page says so. All four work in
 //! the same way, and only three numbers differ from one level to the next:
 //!
-//! 1. Tal gives every legal move a score, looking only a few half-moves ahead.
+//! 1. Tal gives every legal move a score, looking only a few half-moves ahead
+//!    and then at the captures that follow, until things are quiet.
 //! 2. On some of its moves it does not even look at your reply. That is how
 //!    people lose pieces, too: they see what they want to do and forget to ask
 //!    what the other side will do about it.
@@ -94,9 +95,10 @@ impl Level {
             return String::from("Nothing held back: the whole search, as deep as it gets in the time.");
         }
         let looks = match self.depth {
-            2 => String::from("looks only at its move and your reply"),
-            3 => String::from("looks only at its move, your reply and its next move"),
-            depth => format!("looks only {depth} half-moves ahead (two by each side)"),
+            2 => "its move, your reply",
+            3 => "its move, your reply, its next move",
+            4 => "its next two moves, your replies",
+            _ => "its next few moves, your replies",
         };
         let overlooks = match self.overlooks {
             0 => String::new(),
@@ -104,7 +106,8 @@ impl Level {
         };
         let pawns = f64::from(self.error) / 100.0;
         format!(
-            "Deliberately weakened: {looks}{overlooks}, and misjudges every move by up to {pawns} pawns at random."
+            "Deliberately weakened: looks only at {looks} and the captures after that{overlooks}, \
+             and misjudges every move by up to {pawns} pawns at random."
         )
     }
 }
