@@ -13,7 +13,7 @@ use tal_data::blocklist::BlockList;
 use tal_data::filter::{self, Settings};
 use tal_data::point_of_view::ScoresFrom;
 use tal_data::stream::Report;
-use tal_data::{openings, survey};
+use tal_data::{openings, shuffle, stats, survey};
 
 const OVERVIEW: &str = "\
 tal-data: prepares training data for Tal's neural network.
@@ -24,6 +24,9 @@ Commands:
   blocklist        list the test-opening positions that training must skip
   survey-lichess   describe the Lichess evaluations file, without writing data
   filter-lichess   turn the Lichess evaluations file into training examples
+  shuffle          put the filtered examples into one file, in random order
+  stats            describe a file of training examples
+  dump             print the first examples of a file, to check them by eye
 
 Every option takes a value. Unknown options are refused. No command ever
 overwrites a file. Exit code 0 means success, 1 means the job failed, 2 means
@@ -73,8 +76,8 @@ tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
 
   Keeps the positions that pass every rule of section 5.3 of
   docs/phase2-design.md and deals them at random into 64 bucket files of
-  32-byte records. FOLDER/manifest.txt says how they were made. Run 'shuffle'
-  next.
+  32-byte records. FOLDER/manifest.txt says how they were made. Run
+  'tal-data shuffle' next.
 
   While reading, the point of view of the scores is checked against the data.
   If it contradicts the setting or is not clear, if more than 1% of the lines
@@ -90,6 +93,39 @@ tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
   --input-sha256 HEX     its SHA-256 fingerprint, for the manifest
 ";
 
+const SHUFFLE_HELP: &str = "\
+tal-data shuffle --in FOLDER --seed N --out FILE
+
+  Loads the 64 buckets made by filter-lichess one at a time, shuffles each one
+  and writes them all into one file, the pool. The pool is then in random order
+  as a whole. Never needs more memory than the largest bucket.
+
+  Refuses buckets whose manifest does not say VALID or that are not exactly
+  what the filter wrote. FILE.manifest.txt tells the whole story of the data,
+  with the settings of the filter and the SHA-256 fingerprint of the pool.
+
+  --in FOLDER   the folder filled by 'tal-data filter-lichess'
+  --seed N      decides the order
+  --out FILE    the pool, for example data/lichess-pool.bin
+";
+
+const STATS_HELP: &str = "\
+tal-data stats <records.bin>
+
+  Describes a file of 32-byte training examples: how many there are, and how
+  their scores, numbers of pieces, depths, sides to move, sources and results
+  are spread. Works on buckets, pools and self-play files.
+";
+
+const DUMP_HELP: &str = "\
+tal-data dump <records.bin> [--count N]
+
+  Prints the first examples of a file as score, depth and position (in FEN
+  notation), to check them by eye.
+
+  --count N   how many to print (default: 10)
+";
+
 /// One command: its name, its options, its help and what it does.
 struct Command {
     name: &'static str,
@@ -98,7 +134,7 @@ struct Command {
     run: fn(&Args) -> Result<(), Failure>,
 }
 
-const COMMANDS: [Command; 3] = [
+const COMMANDS: [Command; 6] = [
     Command { name: "blocklist", options: &["--out", "--results"], help: BLOCKLIST_HELP, run: blocklist },
     Command {
         name: "survey-lichess",
@@ -120,6 +156,9 @@ const COMMANDS: [Command; 3] = [
         help: FILTER_HELP,
         run: filter_lichess,
     },
+    Command { name: "shuffle", options: &["--in", "--seed", "--out"], help: SHUFFLE_HELP, run: shuffle },
+    Command { name: "stats", options: &[], help: STATS_HELP, run: stats },
+    Command { name: "dump", options: &["--count"], help: DUMP_HELP, run: dump },
 ];
 
 /// Why a command stopped. A wrong command line and a failed job get
@@ -174,6 +213,25 @@ fn filter_lichess(args: &Args) -> Result<(), Failure> {
     conclude(filter::run(piped_input()?, &settings).map_err(Failure::Job)?)
 }
 
+fn shuffle(args: &Args) -> Result<(), Failure> {
+    args.no_words().map_err(usage)?;
+    let folder = args.required("--in").map_err(usage)?;
+    let seed = number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?;
+    let out = args.required("--out").map_err(usage)?;
+    show(&shuffle::run(Path::new(folder), seed, Path::new(out)).map_err(Failure::Job)?)
+}
+
+fn stats(args: &Args) -> Result<(), Failure> {
+    let file = args.one_word("a file of training examples").map_err(usage)?;
+    show(&stats::stats(Path::new(file)).map_err(Failure::Job)?)
+}
+
+fn dump(args: &Args) -> Result<(), Failure> {
+    let file = args.one_word("a file of training examples").map_err(usage)?;
+    let count = number("--count", args.optional("--count").unwrap_or("10")).map_err(usage)?;
+    stats::dump(Path::new(file), count, print).map_err(Failure::Job)
+}
+
 /// The text another program pipes in. If nobody does, waiting for it would
 /// look as if this program had frozen.
 fn piped_input() -> Result<impl BufRead, Failure> {
@@ -194,13 +252,19 @@ fn conclude(report: Report) -> Result<(), Failure> {
     }
 }
 
-/// Prints a finished report. If whoever is reading stops early (as `head`
-/// does), that is not an error.
-fn show(text: &str) -> Result<(), Failure> {
+/// Prints a piece of text. Answers `false` if whoever was reading has stopped
+/// (as `head` does after a few lines). That is not an error.
+fn print(text: &str) -> Result<bool, String> {
     match std::io::stdout().lock().write_all(text.as_bytes()) {
-        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(Failure::Job(format!("cannot print the report: {e}"))),
-        _ => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(format!("cannot print the report: {e}")),
     }
+}
+
+/// Prints a finished report.
+fn show(text: &str) -> Result<(), Failure> {
+    print(text).map(drop).map_err(Failure::Job)
 }
 
 fn full_help() -> String {

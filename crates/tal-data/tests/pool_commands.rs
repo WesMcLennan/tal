@@ -1,0 +1,295 @@
+//! From the filter's buckets to the finished pool, and looking into it:
+//! `shuffle`, `stats` and `dump`, run as programs.
+
+mod common;
+use common::samples::{blocklist, Samples};
+use common::{tal_data, Answer, Folder};
+
+use std::collections::HashMap;
+use std::fs;
+
+use tal_core::position::Position;
+use tal_data::buckets::bucket_path;
+use tal_data::point_of_view::ScoresFrom;
+use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
+
+/// Fills the folder "buckets" from `lines` sample lines. Answers with the
+/// records that must be in it, in the order they came in.
+fn fill_buckets(folder: &Folder, lines: usize) -> Vec<[u8; 32]> {
+    let mut samples = Samples::new(77, ScoresFrom::White);
+    let samples: Vec<_> = (0..lines).map(|_| samples.next_sample()).collect();
+    let input: String = samples.iter().map(|sample| sample.line.clone() + "\n").collect();
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let (list, out) = (folder.arg("list.bin"), folder.arg("buckets"));
+    let settings = ["--blocklist", &list, "--min-depth", "24", "--point-of-view", "white", "--seed", "7", "--out", &out];
+    tal_data(&[&["filter-lichess"], settings.as_slice()].concat(), input.as_bytes()).ok();
+    samples.iter().filter_map(|sample| sample.answer.ok()).map(|record| record.to_bytes()).collect()
+}
+
+fn shuffle(folder: &Folder, seed: &str, out: &str) -> Answer {
+    tal_data(&["shuffle", "--in", &folder.arg("buckets"), "--seed", seed, "--out", &folder.arg(out)], b"")
+}
+
+fn records(bytes: &[u8]) -> Vec<[u8; 32]> {
+    let (records, rest) = bytes.as_chunks::<32>();
+    assert!(rest.is_empty(), "{} bytes are left over", rest.len());
+    records.to_vec()
+}
+
+fn sorted(mut records: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
+    records.sort_unstable();
+    records
+}
+
+#[test]
+fn every_record_is_in_the_pool_exactly_once() {
+    let folder = Folder::new("shuffle-once");
+    let expected = fill_buckets(&folder, 20_000);
+    assert!(expected.len() > 10_000);
+    shuffle(&folder, "3", "pool.bin").ok();
+    let pool = records(&folder.read("pool.bin"));
+    assert!(sorted(pool) == sorted(expected));
+    assert!(!folder.path("pool.bin.partial").exists());
+}
+
+#[test]
+fn the_pool_is_really_in_random_order() {
+    let folder = Folder::new("shuffle-order");
+    let expected = fill_buckets(&folder, 20_000);
+    shuffle(&folder, "3", "pool.bin").ok();
+
+    // Where in the input was each record of the pool? A few records occur
+    // more than once, and for those nobody can tell, so they are left out.
+    let mut places: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+    for (place, record) in expected.iter().enumerate() {
+        places.entry(*record).or_default().push(place);
+    }
+    let order: Vec<usize> = records(&folder.read("pool.bin"))
+        .iter()
+        .filter_map(|record| match places[record].as_slice() {
+            [place] => Some(*place),
+            _ => None,
+        })
+        .collect();
+    let count = order.len() as f64;
+    assert!(count > 10_000.0);
+
+    // In a random order a record comes later in the input than the one before
+    // it about half of the time. The limits below are five times the usual
+    // spread. In the order of the input, or if the buckets had only been put
+    // one after the other, it would be nearly always.
+    let rising = order.windows(2).filter(|pair| pair[0] < pair[1]).count() as f64;
+    assert!((rising - count / 2.0).abs() < 5.0 * (count / 12.0).sqrt(), "{rising} of {count}");
+    // And the first half of the pool has as much from the first half of the
+    // input as from the second.
+    let half = order.len() / 2;
+    let early = order[..half].iter().filter(|place| **place < expected.len() / 2).count() as f64;
+    assert!((early - count / 4.0).abs() < 5.0 * count.sqrt() / 4.0, "{early} of {half}");
+}
+
+#[test]
+fn the_same_seed_gives_the_same_pool() {
+    let folder = Folder::new("shuffle-seed");
+    let expected = fill_buckets(&folder, 5_000);
+    for (seed, out) in [("3", "a.bin"), ("3", "b.bin"), ("4", "c.bin")] {
+        shuffle(&folder, seed, out).ok();
+    }
+    assert!(folder.read("a.bin") == folder.read("b.bin"));
+    // Another seed: the same records in another order.
+    assert!(folder.read("a.bin") != folder.read("c.bin"));
+    assert!(sorted(records(&folder.read("c.bin"))) == sorted(expected));
+}
+
+#[test]
+fn the_pools_manifest_tells_the_whole_story() {
+    let folder = Folder::new("shuffle-manifest");
+    let expected = fill_buckets(&folder, 5_000);
+    shuffle(&folder, "3", "pool.bin").ok();
+    let text = folder.read_text("pool.bin.manifest.txt");
+    let (filtered, shuffled) = text.split_once("\n\n").unwrap();
+    assert_eq!(format!("{filtered}\n"), folder.read_text("buckets/manifest.txt"));
+    assert!(shuffled.starts_with("[shuffle]\nstatus: VALID\n"), "{shuffled}");
+    let sha256 = tal_data::sha256::sha256(&folder.read("pool.bin"));
+    for line in [
+        "seed: 3".to_string(),
+        "pool file: pool.bin".to_string(),
+        format!("records: {}", expected.len()),
+        format!("bytes: {}", expected.len() * 32),
+        format!("sha256: {sha256}"),
+    ] {
+        assert!(shuffled.lines().any(|l| l == line), "no line '{line}' in:\n{shuffled}");
+    }
+}
+
+/// Fills the buckets, lets `spoil` do something to them, and checks that
+/// `shuffle` refuses them and leaves nothing behind.
+#[track_caller]
+fn refused(name: &str, spoil: impl Fn(&Folder), clue: &str) {
+    let folder = Folder::new(name);
+    fill_buckets(&folder, 5_000);
+    spoil(&folder);
+    shuffle(&folder, "3", "pool.bin").failed(1, clue);
+    for file in ["pool.bin", "pool.bin.partial", "pool.bin.manifest.txt"] {
+        assert!(!folder.path(file).exists(), "{file} was left behind");
+    }
+}
+
+#[test]
+fn data_that_failed_a_check_is_refused() {
+    let with_status = |status: &str| {
+        let line = format!("status: {status}\n");
+        move |folder: &Folder| {
+            let text = folder.read_text("buckets/manifest.txt");
+            folder.write("buckets/manifest.txt", text.replace("status: VALID\n", &line));
+        }
+    };
+    refused("shuffle-invalid", with_status("INVALID"), "says INVALID, not VALID");
+    refused("shuffle-incomplete", with_status("INCOMPLETE"), "says INCOMPLETE, not VALID");
+    refused("shuffle-odd-status", with_status("valid"), "says valid, not VALID");
+    let without = |folder: &Folder| fs::remove_file(folder.path("buckets/manifest.txt")).unwrap();
+    refused("shuffle-no-manifest", without, "cannot read");
+}
+
+#[test]
+fn damaged_buckets_are_refused() {
+    let bucket = |folder: &Folder| bucket_path(&folder.path("buckets"), 40);
+    let missing = |folder: &Folder| fs::remove_file(bucket(folder)).unwrap();
+    refused("shuffle-missing", missing, "cannot look at");
+    let shorter = |folder: &Folder| {
+        let bytes = fs::read(bucket(folder)).unwrap();
+        fs::write(bucket(folder), &bytes[..bytes.len() - 32]).unwrap();
+    };
+    refused("shuffle-shorter", shorter, "bytes long, but its");
+    // Right length, wrong content: a changed bit, and one record twice in
+    // the place of another.
+    let changed = |folder: &Folder| {
+        let mut bytes = fs::read(bucket(folder)).unwrap();
+        bytes[100] ^= 4;
+        fs::write(bucket(folder), bytes).unwrap();
+    };
+    refused("shuffle-changed", changed, "are not what filter-lichess wrote");
+    let doubled = |folder: &Folder| {
+        let mut bytes = fs::read(bucket(folder)).unwrap();
+        bytes.copy_within(0..32, 32);
+        fs::write(bucket(folder), bytes).unwrap();
+    };
+    refused("shuffle-doubled", doubled, "are not what filter-lichess wrote");
+}
+
+#[test]
+fn a_finished_pool_is_never_overwritten() {
+    let folder = Folder::new("shuffle-overwrite");
+    fill_buckets(&folder, 5_000);
+    shuffle(&folder, "3", "pool.bin").ok();
+    let before = folder.read("pool.bin");
+    shuffle(&folder, "4", "pool.bin").failed(1, "already exists");
+    assert!(folder.read("pool.bin") == before);
+    // What an interrupted run left behind is not touched either.
+    folder.write("other.bin.partial", "half a pool");
+    shuffle(&folder, "3", "other.bin").failed(1, "delete this file and start again");
+    assert_eq!(folder.read_text("other.bin.partial"), "half a pool");
+
+    let buckets = folder.arg("buckets");
+    tal_data(&["shuffle", "--in", &buckets, "--seed", "3"], b"").failed(2, "--out is required");
+    tal_data(&["shuffle", "--in", &buckets, "--out", "x.bin"], b"").failed(2, "--seed is required");
+    tal_data(&["shuffle", "--out", "x.bin", "--seed", "3"], b"").failed(2, "--in is required");
+}
+
+/// Four records whose every number is known.
+fn four_records() -> Vec<u8> {
+    let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1";
+    let few = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 60";
+    [
+        (start, 35, RESULT_UNKNOWN, 36, 1),
+        (few, -2_000, RESULT_LOSS, 255, 2),
+        (few, 0, RESULT_DRAW, 0, 2),
+        (few, 1_500, RESULT_WIN, 36, 3),
+    ]
+    .iter()
+    .flat_map(|&(fen, score, result, depth, source)| {
+        Record::from_position(&Position::from_fen(fen).unwrap(), score, result, depth, source).unwrap().to_bytes()
+    })
+    .collect()
+}
+
+#[test]
+fn stats_counts_everything() {
+    let folder = Folder::new("stats");
+    folder.write("four.bin", four_records());
+    let out = tal_data(&["stats", &folder.arg("four.bin")], b"").ok().out;
+    // The tables, without their bars and with single blanks.
+    let rows: Vec<String> = out
+        .lines()
+        .map(|line| line.split_whitespace().filter(|word| !word.starts_with('#')).collect::<Vec<_>>().join(" "))
+        .collect();
+    for row in [
+        "Records: 4",
+        "-2000 to -1801 1 25.00%",
+        "exactly 0 1 25.00%",
+        "1 to 200 1 25.00%",
+        "1401 to 1600 1 25.00%",
+        // (35 - 2000 + 0 + 1500) / 4 and (35 + 2000 + 0 + 1500) / 4
+        "Average -116.2. Average distance from 0: 883.8.",
+        "10 3 75.00%",
+        "32 1 25.00%",
+        "unknown 1 25.00%",
+        "36 2 50.00%",
+        "255 or more 1 25.00%",
+        "White 1 25.00%",
+        "Black 3 75.00%",
+        "Lichess file 1 25.00%",
+        "Tal self-play 2 50.00%",
+        "Stockfish labels 1 25.00%",
+        "loss 1 25.00%",
+        "draw 1 25.00%",
+        "win 1 25.00%",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "no row '{row}' in:\n{out}");
+    }
+    // 4 rows of scores, 2 of pieces, 3 of depths, 2 sides, 3 sources and 4
+    // results. Nothing else has a bar.
+    assert_eq!(out.lines().filter(|line| line.ends_with('#')).count(), 18, "{out}");
+
+    folder.write("none.bin", "");
+    assert_eq!(tal_data(&["stats", &folder.arg("none.bin")], b"").ok().out, "Records: 0\n");
+}
+
+#[test]
+fn dump_prints_the_first_records() {
+    let folder = Folder::new("dump");
+    folder.write("four.bin", four_records());
+    let file = folder.arg("four.bin");
+    let out = tal_data(&["dump", &file], b"").ok().out;
+    let rows: Vec<&str> = out.lines().skip_while(|line| !line.contains("position")).skip(1).collect();
+    assert_eq!(
+        rows,
+        [
+            "    +35     36  rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+            "  -2000    255  8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 60",
+            "     +0      0  8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 60",
+            "  +1500     36  8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 b - - 0 60",
+        ],
+        "{out}"
+    );
+    let two = tal_data(&["dump", &file, "--count", "2"], b"").ok().out;
+    assert!(two.starts_with("The first 2 of 4 records.") && two.ends_with("8/4P1P1/8 b - - 0 60\n"), "{two}");
+    assert_eq!(two.lines().count(), out.lines().count() - 2);
+    tal_data(&["dump", &file, "--count", "x"], b"").failed(2, "--count needs a whole number");
+}
+
+#[test]
+fn files_that_are_not_records_are_refused() {
+    let folder = Folder::new("stats-refused");
+    folder.write("cut.bin", &four_records()[..100]);
+    // A piece kind that does not exist, in the third record.
+    let mut damaged = four_records();
+    damaged[64 + 8] |= 0x07;
+    folder.write("damaged.bin", damaged);
+    for command in ["stats", "dump"] {
+        tal_data(&[command, &folder.arg("cut.bin")], b"").failed(1, "not a whole number of 32-byte records");
+        tal_data(&[command, &folder.arg("damaged.bin")], b"").failed(1, "record 3: record has an unknown piece kind");
+        tal_data(&[command, &folder.arg("missing.bin")], b"").failed(1, "cannot read");
+        tal_data(&[command], b"").failed(2, "missing: a file of training examples");
+        tal_data(&[command, "a.bin", "--seed", "1"], b"").failed(2, "unknown option --seed");
+    }
+}

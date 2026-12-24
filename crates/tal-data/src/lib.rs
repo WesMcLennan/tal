@@ -18,6 +18,8 @@
 //! * `survey`    - describing the Lichess file before using it
 //! * `filter`    - turning the Lichess file into training examples
 //! * `buckets`   - the 64 files between filtering and shuffling
+//! * `shuffle`   - from the buckets to one file in random order
+//! * `stats`     - looking into a finished file of examples
 //! * `manifest`  - the note next to every data file that says how it was made
 //! * `sha256`    - fingerprints, to say exactly which file was used
 //! * `args`      - reading the command line
@@ -42,5 +44,7 @@ pub mod record;
 pub mod rng;
 pub mod san;
 pub mod sha256;
+pub mod shuffle;
+pub mod stats;
 pub mod stream;
 pub mod survey;

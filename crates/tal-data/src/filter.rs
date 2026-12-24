@@ -18,7 +18,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use crate::blocklist::BlockList;
-use crate::buckets::{count_line, BucketWriter, MANIFEST_NAME};
+use crate::buckets::{BucketWriter, MANIFEST_NAME};
 use crate::lichess::{Reason, SCORE_CUTOFF};
 use crate::manifest::{bare_name, Manifest, INCOMPLETE, INVALID, VALID};
 use crate::point_of_view::ScoresFrom;
@@ -92,7 +92,7 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
             Err(reason) => Ok(Some(reason)),
         }
     })?;
-    let (counts, fingerprint) = buckets.finish()?;
+    let contents = buckets.finish()?;
 
     let mut problems = reading.problems();
     let finding = reading.check.finding();
@@ -108,7 +108,7 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     if reading.kept == 0 {
         problems.push("not a single position was kept".to_string());
     }
-    if counts.iter().sum::<u64>() != reading.kept {
+    if contents.total() != reading.kept {
         problems.push("the buckets do not hold as many records as were kept, which is a bug".to_string());
     }
 
@@ -129,10 +129,7 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
         manifest.add(&format!("score sign, {group}"), share);
     }
     manifest.add("score sign, left out because the score is 0", reading.check.zeros());
-    manifest.add("fingerprint of all records in any order", fingerprint);
-    for (bucket, count) in counts.iter().enumerate() {
-        manifest.add(&count_line(bucket), count);
-    }
+    contents.describe(&mut manifest);
     manifest.save(&manifest_path)?;
 
     let text = format!(

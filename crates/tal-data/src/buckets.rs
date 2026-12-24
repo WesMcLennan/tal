@@ -8,7 +8,8 @@
 //! as if the whole deck had been shuffled at once.
 //!
 //! The piles are files, called buckets here. `filter-lichess` deals,
-//! `shuffle` does the rest. This file holds what both must agree on.
+//! `shuffle` does the rest. This file holds what both must agree on: how the
+//! files are called, and what the manifest next to them says they hold.
 
 use std::fmt;
 use std::fs::{self, File};
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use tal_core::nnue::checksum;
 
+use crate::manifest::Manifest;
 use crate::record::{Record, RECORD_BYTES};
 use crate::rng::Rng;
 
@@ -27,11 +29,6 @@ pub const MANIFEST_NAME: &str = "manifest.txt";
 
 pub fn bucket_path(folder: &Path, bucket: usize) -> PathBuf {
     folder.join(format!("bucket-{bucket:02}.bin"))
-}
-
-/// The name of the manifest line that says how many records a bucket holds.
-pub fn count_line(bucket: usize) -> String {
-    format!("records in bucket {bucket:02}")
 }
 
 /// Random numbers for one purpose.
@@ -67,12 +64,68 @@ impl fmt::Display for Fingerprint {
     }
 }
 
+/// What a folder of buckets holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    /// How many records are in each bucket.
+    pub counts: [u64; BUCKETS],
+    pub fingerprint: Fingerprint,
+}
+
+const FINGERPRINT_LINE: &str = "fingerprint of all records in any order";
+
+fn count_line(bucket: usize) -> String {
+    format!("records in bucket {bucket:02}")
+}
+
+impl Contents {
+    /// How many records there are in all.
+    pub fn total(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+
+    /// Adds the contents to a manifest.
+    pub fn describe(&self, manifest: &mut Manifest) {
+        manifest.add(FINGERPRINT_LINE, self.fingerprint);
+        for (bucket, count) in self.counts.iter().enumerate() {
+            manifest.add(&count_line(bucket), count);
+        }
+    }
+
+    /// Reads the contents back from a manifest.
+    pub fn from_manifest(manifest: &Manifest) -> Result<Contents, String> {
+        let text = manifest.get(FINGERPRINT_LINE)?;
+        let fingerprint = u64::from_str_radix(text, 16)
+            .map_err(|_| format!("the manifest says '{FINGERPRINT_LINE}: {text}', which is not a fingerprint"))?;
+        let mut counts = [0; BUCKETS];
+        for (bucket, count) in counts.iter_mut().enumerate() {
+            *count = manifest.number(&count_line(bucket))?;
+        }
+        Ok(Contents { counts, fingerprint: Fingerprint(fingerprint) })
+    }
+
+    /// Makes sure that every bucket is there and as long as it should be.
+    pub fn check_sizes(&self, folder: &Path) -> Result<(), String> {
+        for (bucket, records) in self.counts.iter().enumerate() {
+            let path = bucket_path(folder, bucket);
+            let found = fs::metadata(&path).map_err(|e| format!("cannot look at {}: {e}", path.display()))?.len();
+            let expected = records * RECORD_BYTES as u64;
+            if found != expected {
+                return Err(format!(
+                    "{} is {found} bytes long, but its {records} records are {expected} bytes",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Deals records onto the buckets.
 pub struct BucketWriter {
     folder: PathBuf,
     files: Vec<BufWriter<File>>,
-    counts: [u64; BUCKETS],
-    fingerprint: Fingerprint,
+    contents: Contents,
     rng: Rng,
 }
 
@@ -89,8 +142,7 @@ impl BucketWriter {
         Ok(BucketWriter {
             folder: folder.to_path_buf(),
             files,
-            counts: [0; BUCKETS],
-            fingerprint: Fingerprint::default(),
+            contents: Contents { counts: [0; BUCKETS], fingerprint: Fingerprint::default() },
             rng: rng_for(seed, "choose a bucket"),
         })
     }
@@ -102,39 +154,26 @@ impl BucketWriter {
         self.files[bucket]
             .write_all(&bytes)
             .map_err(|e| format!("cannot write {}: {e}", bucket_path(&self.folder, bucket).display()))?;
-        self.counts[bucket] += 1;
-        self.fingerprint.add(&bytes);
+        self.contents.counts[bucket] += 1;
+        self.contents.fingerprint.add(&bytes);
         Ok(())
     }
 
     /// Writes out what is still waiting in memory, and checks that every
     /// file has the size it should have.
-    pub fn finish(mut self) -> Result<([u64; BUCKETS], Fingerprint), String> {
+    pub fn finish(mut self) -> Result<Contents, String> {
         for (bucket, file) in self.files.iter_mut().enumerate() {
-            let path = bucket_path(&self.folder, bucket);
-            file.flush().map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            expect_records(&path, self.counts[bucket])?;
+            file.flush().map_err(|e| format!("cannot write {}: {e}", bucket_path(&self.folder, bucket).display()))?;
         }
-        Ok((self.counts, self.fingerprint))
+        self.contents.check_sizes(&self.folder)?;
+        Ok(self.contents)
     }
-}
-
-/// Makes sure that a file is exactly as long as `records` records.
-pub fn expect_records(path: &Path, records: u64) -> Result<(), String> {
-    let found = fs::metadata(path).map_err(|e| format!("cannot look at {}: {e}", path.display()))?.len();
-    let expected = records * RECORD_BYTES as u64;
-    if found != expected {
-        return Err(format!(
-            "{} is {found} bytes long, but {records} records are {expected} bytes",
-            path.display()
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::VALID;
 
     #[test]
     fn a_seed_gives_different_numbers_for_different_purposes() {
@@ -164,5 +203,22 @@ mod tests {
         let mut damaged = records.clone();
         damaged[50][31] ^= 1;
         assert_ne!(of(&damaged), whole);
+    }
+
+    #[test]
+    fn the_contents_survive_the_manifest() {
+        let mut contents = Contents { counts: [0; BUCKETS], fingerprint: Fingerprint(0x0123_4567_89ab_cdef) };
+        for (bucket, count) in contents.counts.iter_mut().enumerate() {
+            *count = 1_000 + bucket as u64;
+        }
+        assert_eq!(contents.total(), 64 * 1_000 + 63 * 32);
+        let mut manifest = Manifest::new("filter-lichess", VALID);
+        contents.describe(&mut manifest);
+        assert_eq!(Contents::from_manifest(&manifest), Ok(contents));
+        // A manifest that lacks a line is refused.
+        let text = manifest.to_text().replace("records in bucket 63", "records in bucket 64");
+        assert!(Contents::from_manifest(&Manifest::from_text(&text).unwrap()).unwrap_err().contains("bucket 63"));
+        let text = manifest.to_text().replace("0123456789abcdef", "0123456789abcdeg");
+        assert!(Contents::from_manifest(&Manifest::from_text(&text).unwrap()).unwrap_err().contains("fingerprint"));
     }
 }
