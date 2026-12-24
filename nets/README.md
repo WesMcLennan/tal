@@ -5,8 +5,8 @@ was trained on, with which settings and seed, and what happened when it was
 tested. **Failures stay on the list.** A list of only the successes would be
 a lie about how many tries it took.
 
-No network has played a recorded game yet. The first one is listed below,
-before its first game.
+So far one network has played: attempt 1 in the table at the end. It was listed
+there before its first game, passed its test on 24 December 2026, and is kept.
 
 ## What a network is
 
@@ -65,4 +65,4 @@ actually play.
 
 | Attempt | File | sha256 | Trained on | Settings and seed | Validation loss (network / hand-typed) | Test | Verdict |
 |---|---|---|---|---|---|---|---|
-| 1 | nets/tal-r1-a1.talnet | 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0 | 6,921,668 positions from Tal's own games (34 batches), scored by Stockfish 19 at depth 6 or 8. Batches sf8-seed1014 and sf8-seed1015 were kept out of training to measure the loss | 20 passes, batch 4,096, learning rate 0.001 falling to 0.00001, seed 1. State after pass 20 of `training/r1-all-b4096/` | 0.00584 / 0.01516 | not played yet | |
+| 1 | nets/tal-r1-a1.talnet | 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0 | 6,921,668 positions from Tal's own games (34 batches), scored by Stockfish 19 at depth 6 or 8. Batches sf8-seed1014 and sf8-seed1015 were kept out of training to measure the loss | 20 passes, batch 4,096, learning rate 0.001 falling to 0.00001, seed 1. State after pass 20 of `training/r1-all-b4096/` | 0.00584 / 0.01516 | Played 24 December 2026 with `builds/tal-p2r1`, every game at 10+0.1. Trial, 20 games: clean (no crashes, illegal moves or losses on time). Sequential test against the hand-typed evaluation: PASS after 208 games. Confirmation, 400 games against the hand-typed evaluation: 90.2%, +387 Elo (95% interval +342 to +442). Outside check, 200 games against Stockfish 19 set to 2000: 90.5%, where v0.1.0 scored 69.5%. Bytes: program 569,840, network 197,420. Full account in `RESULTS.md` | **KEPT.** Training made Tal stronger. The first attempt of round 1, and so far the only one |

@@ -8,6 +8,9 @@ These steps are for En Croissant 0.16.2. Button names were read from that
 version's source code. If your version looks different, the idea is the
 same: add a local engine, then start a game against it.
 
+(A page for playing against Tal in a web browser is being built. It is not ready
+yet.)
+
 ## 1. Install En Croissant (once)
 
 Download `en-croissant_0.16.2_aarch64.dmg` (for Apple Silicon Macs) from
@@ -37,10 +40,16 @@ simply open the app. That is normal too.)
 From the project folder:
 
 ```bash
-scripts/build-release.sh v0.1.0
+scripts/build-release.sh play-1
 ```
 
-That makes the file `builds/tal-v0.1.0`. This is the engine.
+That makes the file `builds/tal-play-1`. This is the engine. The name `play-1`
+is up to you, but each name works only once. For a newer Tal, take a new name.
+
+On the laptop where Tal is developed you can skip this step. Two engines are
+there already: `builds/tal-p2r1`, which played our matches with the neural
+network (section 5), and `builds/tal-v0.1.0`, the last finished version, which
+knows no networks.
 
 ## 3. Add Tal to En Croissant (once)
 
@@ -49,10 +58,12 @@ That makes the file `builds/tal-v0.1.0`. This is the engine.
 2. Click the **+** button (its hover text is "Add New").
 3. In the **Add Engine** window, click the **Local** tab.
 4. Click the **Binary file** box. A file picker opens.
-5. Find `builds/tal-v0.1.0` inside the Tal project folder. If the folder is
-   hidden from the picker (anything under `Library` is), press
-   **Cmd + Shift + G**, paste the full path to the file, and press Return.
-6. The **Name** box fills in with "Tal 0.1.0" by itself.
+5. Find the file from step 2 inside the Tal project folder, for example
+   `builds/tal-play-1`. If the folder is hidden from the picker (anything under
+   `Library` is), press **Cmd + Shift + G**, paste the full path to the file,
+   and press Return.
+6. The **Name** box fills in by itself with the name Tal gives, for example "Tal
+   0.2.0-dev". ("dev" means: in development, not a finished version.)
 7. Click **Add**.
 
 En Croissant remembers where the file is. It does not make its own copy. If
@@ -65,33 +76,43 @@ you move or rename the Tal folder, remove the engine and add it again.
 2. On the **Play Chess** card, click **Play**.
 3. There are two columns, one for each player. The left one is White. Leave
    yours as **Human**.
-4. In the other column, switch **Human** to **Engine** and pick **Tal 0.1.0**
-   from the list underneath.
+4. In the other column, switch **Human** to **Engine** and pick Tal from the
+   list underneath.
 5. To play Black instead, click the arrows between **White** and **Black**.
 6. Under **Time Settings**, choose **Time** and set the minutes and the
    increment (seconds added after each move). 3 minutes + 2 seconds is the
    default. Tal manages its own clock.
 7. Click **Start game**.
 
-## 5. Playing with a neural network (not possible yet)
+## 5. Playing with the neural network
 
-Tal can judge positions with a small **neural network** (a scorer whose numbers
-come from training) instead of its typed-in values. `LEARNING.md` explains it
-from section 11 on. **There is nothing to load yet.** The folder `nets/` has no
-network in it, and none has been tested in a recorded match. You are not missing
-anything: nobody knows whether one will make Tal stronger.
+So far your Tal judges positions with values that were typed in by hand. It can
+also use a small **neural network**: a scorer whose numbers come from training.
+`LEARNING.md` explains it from section 11 on.
 
-Once there is one, this is how it works:
+**With the network Tal is clearly stronger.** In 400 games against the same
+program without it, at 10 seconds + 0.1 per move, it scored 90.2% (+387 Elo, 95%
+interval +342 to +442). The program that played has 569,840 bytes and the
+network 197,420. `RESULTS.md` says what that does and does not show.
 
-1. Build a newer Tal (step 2 above, with a new name instead of `v0.1.0`) and add
-   it to the app. Version 0.1.0 does not know neural networks. It ignores the
-   setting without a word.
-2. In the engine's settings, look for **EvalFile** and enter the full path of
-   the network file. It ends in `.talnet`. A short path such as
-   `nets/<name>.talnet` only works if Tal was started in the project folder,
-   and a chess app usually does not do that. (We have not tried this in En
-   Croissant yet, so we cannot name the buttons.)
-3. To go back to the typed-in values, leave **EvalFile** empty.
+The network is the file `nets/tal-r1-a1.talnet` in the project folder. To use
+it:
+
+1. Take a Tal that is newer than version 0.1.0. Step 2 gives you one. Version
+   0.1.0 does not know neural networks and ignores the setting without a word.
+2. Find out the full path of the network file. In the Terminal, in the project
+   folder, this line prints it:
+
+   ```bash
+   echo "$PWD/nets/tal-r1-a1.talnet"
+   ```
+
+3. In the app, look for the engine's setting **EvalFile** and paste the path
+   there, without quotation marks. Spaces in the path do no harm. A short path
+   such as `nets/tal-r1-a1.talnet` works only if Tal was started in the project
+   folder, and a chess app usually does not do that. (We have not tried this in
+   En Croissant yet, so we cannot name the buttons.)
+4. To go back to the typed-in values, leave **EvalFile** empty.
 
 If the file is missing or damaged, Tal stops with an error message. In a chess
 app that looks like a crash. It is on purpose: otherwise you might play against
@@ -100,23 +121,31 @@ the wrong evaluation and never notice.
 To check a network file without an app, type this in the project folder:
 
 ```bash
-./target/release/tal "setoption name EvalFile value nets/<name>.talnet" "position startpos" "eval"
+./target/release/tal "setoption name EvalFile value nets/tal-r1-a1.talnet" "position startpos" "eval"
 ```
 
-The last line should begin with `static evaluation (network nets/<name>.talnet`.
-If it says `material + piece-square tables`, Tal is using the typed-in values.
+The last line should begin like this:
+
+```
+static evaluation (network nets/tal-r1-a1.talnet
+```
+
+If it says `material + piece-square tables` there, Tal is using the typed-in
+values.
 
 To see how fast Tal is with the network, use `bench`, which searches twelve
 fixed positions:
 
 ```bash
-./target/release/tal bench 6 --net nets/<name>.talnet
+./target/release/tal bench 6 --net nets/tal-r1-a1.talnet
 ```
 
-**Always give a small depth, such as the 6 here.** With a random or badly
-trained network the search can grow out of control. With one random network, Tal
-visited 139,522,327 positions at depth 4. Without a network it is 134,211. At
-the default depth of 9 it may never end. If that happens, press **Ctrl + C**.
+**Always give a small depth, such as the 6 here.** With Tal's first network it
+takes about a second. With a random or badly trained network the search can grow
+out of control. With one random network, Tal visited 139,522,327 positions at
+depth 4. Without a network it is 134,211. At the default depth of 9 it may never
+end. If that happens, press **Ctrl + C**. (Tal's first network did finish depth
+9, after a minute and a half on our busy laptop.)
 
 ## Good to know
 
@@ -126,7 +155,10 @@ the default depth of 9 it may never end. If that happens, press **Ctrl + C**.
 - If you choose **Unlimited** time, the engine column shows a search mode.
   Pick **Depth** or **Time**. Do not pick **Infinite**: Tal would think
   forever and never move.
-- Any chess app that supports the UCI protocol works the same way: point it
-  at the `builds/tal-v0.1.0` file.
-- Builds newer than v0.1.0 also show an option **EvalFile**, for a neural
-  network file (section 5). Leave it empty: no network has been tested yet.
+- Any chess app that supports the UCI protocol works the same way: point it at
+  the file from step 2.
+- Builds newer than v0.1.0 also have switches for new search techniques. Two of
+  them, **UseNullMove** and **UseLateMoveReductions**, have passed their tests,
+  but without the network. Nobody has measured yet how the two and the network
+  work together. If you want the Tal from our matches with the network, leave
+  all switches as they are.

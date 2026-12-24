@@ -14,10 +14,13 @@ A chess engine does three things, over and over:
 2. **Search**: look ahead through those moves and the replies to them.
 3. **Evaluate**: when it has to stop looking ahead, judge who is better.
 
-Everything else exists to make those three correct and fast. Tal plays with
-chess values that were typed in by hand. The tools to train a neural network
-are written (sections 11 to 14), but no trained network has been tested in a
-recorded match yet.
+Everything else exists to make those three correct and fast.
+
+Tal has two ways to do the third one. The older way uses chess values that were
+typed in by hand (section 5). The newer way is a small **neural network**,
+trained to copy the scores of Stockfish, a far stronger engine (sections 11 to
+14). On 24 December 2026 the first trained network made Tal stronger. Section 14
+says how that was measured.
 
 Tal is split into two parts:
 
@@ -137,9 +140,9 @@ pawns shelter the king.) Tal blends the two scores depending on how many
 pieces are left. This is called a **tapered** evaluation.
 
 The search sees none of this. It only asks: "here is a position, what is the
-score?" An agreed question and answer like that is called an **interface**.
-It means the scorer can be swapped, for example for a small **neural network**
-(a scorer trained on examples, see section 11), without changing the search.
+score?" An agreed question and answer like that is called an **interface**. It
+means the scorer can be swapped without changing the search. That is what
+happens when Tal plays with its neural network (section 11).
 
 ## 6. Search (`search.rs`)
 
@@ -233,11 +236,13 @@ One caution: Stockfish's strength dial (`UCI_Elo`) is not a human rating.
 
 ## 10. The v0.2 candidates (`search.rs`, `see.rs`)
 
-**Status: none of this is part of Tal yet.** The five techniques below are
-written, the code **compiles** (turns into a program the computer can run),
-and it passes its tests. But all five are switched OFF, and no match has
-tested whether any of them helps. Each will be switched on only if it passes
-its own match.
+**Status on 24 December 2026: two of the five techniques below have passed their
+match, null-move pruning and late-move reductions. The other three have not been
+tested yet.** All five are written, the code **compiles** (turns into a program
+the computer can run), and it passes its tests. In a fresh build all five are
+still switched OFF. Only what has passed is to be switched on in version 0.2.0,
+which does not exist yet. Whatever these techniques bring is a gain by **code
+change**: nothing in this section is trained.
 
 Each one is meant to **spend less time on moves that probably do not
 matter**, to leave more time for the ones that do. Skipping lines without
@@ -250,41 +255,40 @@ to +1 pawn. Then beta is +1. If you find a move worth +3 here, they will
 avoid this position. So you can stop looking at it. That stop is called a
 **cutoff**.
 
-**Null-move pruning.** Imagine skipping your turn and letting the opponent
-move twice. That is not legal; it is a thought experiment. If the position is
-still at or above beta after giving away a free move, a real move should do
-at least as well, so the search would stop there. A much shallower search
-does the check, so it is meant to be cheap. The danger is **zugzwang**:
-positions, mostly king-and-pawn endgames, where every move makes things
-worse. So the code never tries this with only king and pawns, in check, or
-twice in a row.
+**Null-move pruning** (passed its match). Imagine skipping your turn and letting
+the opponent move twice. That is not legal; it is a thought experiment. If the
+position is still at or above beta after giving away a free move, a real move
+should do at least as well, so the search stops there. A much shallower search
+does the check, so it is cheap. The danger is **zugzwang**: positions, mostly
+king-and-pawn endgames, where every move makes things worse. So the code never
+tries this with only king and pawns, in check, or twice in a row.
 
-**Principal variation search and late-move reductions** (one switch). The
-"principal variation" is the best line found so far. Moves are sorted so the
-most promising come first. So for each move after the first, the search would
-ask a cheap yes-or-no question: "does this beat the best so far?" Usually the
-answer is no, and one strong reply proves it. Only on a yes would it search
-the move properly. Late-move reductions go further: moves far down the list
-would also be searched less deeply. A yes means searching again at full
-depth. But a good move that wrongly gets a no is missed. That is the risk,
-and it is why a match has to decide. Captures, promotions, checks, killer
-moves, the first three moves and replies to check are never reduced.
+**Principal variation search and late-move reductions** (one switch, passed its
+match). The "principal variation" is the best line found so far. Moves are
+sorted so the most promising come first. So for each move after the first, the
+search asks a cheap yes-or-no question: "does this beat the best so far?"
+Usually the answer is no, and one strong reply proves it. Only on a yes does it
+search the move properly. Late-move reductions go further: moves far down the
+list are also searched less deeply. A yes means searching again at full depth.
+But a good move that wrongly gets a no is missed. That is the risk, and it is
+why a match had to decide. Captures, promotions, checks, killer moves, the first
+three moves and replies to check are never reduced.
 
-**Reverse futility pruning.** With six plies or fewer left to search, this
-would stop if the evaluation is already far above beta before any move is
-made. "Far" means one pawn per ply left. It is never used in check. It needs
-the yes-or-no searches above and does almost nothing without them.
+**Reverse futility pruning** (not tested yet). With six plies or fewer left to
+search, this would stop if the evaluation is already far above beta before any
+move is made. "Far" means one pawn per ply left. It is never used in check. It
+needs the yes-or-no searches above and does almost nothing without them.
 
-**Aspiration windows.** Tal searches one ply deeper each pass, and the score
-often changes little between passes. With this on, it would guess that the
-score will stay within a quarter of a pawn. Last score +0.50? Search only
-from +0.25 to +0.75, which should let more moves be dismissed quickly. If the
-guess is wrong, it would widen the range and try again.
+**Aspiration windows** (not tested yet). Tal searches one ply deeper each pass,
+and the score often changes little between passes. With this on, it would guess
+that the score will stay within a quarter of a pawn. Last score +0.50? Search
+only from +0.25 to +0.75, which should let more moves be dismissed quickly. If
+the guess is wrong, it would widen the range and try again.
 
-**Static exchange evaluation (SEE).** "If I take here, and they take back,
-and I take back... who comes out ahead?" SEE answers by counting, with no
-search. Queen takes a pawn, a pawn takes the queen: +1, then -9. Bad trade.
-The cheapest piece captures first, and either side may stop. It is an
+**Static exchange evaluation (SEE)** (not tested yet). "If I take here, and they
+take back, and I take back... who comes out ahead?" SEE answers by counting,
+with no search. Queen takes a pawn, a pawn takes the queen: +1, then -9. Bad
+trade. The cheapest piece captures first, and either side may stop. It is an
 estimate; for example, it ignores pins. With the switch on, losing captures
 would be skipped in quiescence search and tried last in the main search.
 
@@ -308,24 +312,39 @@ Two checks guard the test itself:
   print how many positions it visited. With all five switches off, the count
   is exactly the same as version 0.1.0's. This is evidence that the new code
   changes nothing until it is switched on.
-- **Step 0.** The development build with all switches off plays v0.1.0 for
-  400 games. They should be level, within the error margin. If not, stop and
-  check the setup before going on.
+- **Step 0.** The development build with all switches off plays v0.1.0 for 400
+  games. They should be level, within the error margin. If not, stop and check
+  the setup before going on. They were level: 137 wins, 131 draws and 132 losses
+  (50.6%, +4 Elo, error margin -24 to +32).
+
+### What came out so far
+
+Both tests were played on 24 December 2026, at 8 seconds + 0.08 per move, with
+the typed-in values of section 5 on both sides. They could have gone on for
+4,000 games. Null-move pruning passed after 144, late-move reductions after 120.
+
+**How big the gains are, we do not say.** A test that stops as soon as it is
+convinced tends to stop on a lucky run, so its Elo figure would flatter. The
+size is measured later, in matches of a fixed length.
+
+Neither has played together with the neural network of section 11. That is the
+next match. It is needed because the network's scores are on another scale than
+the typed-in ones, and some of these techniques compare scores with fixed
+limits.
 
 ## 11. The neural network (`nnue.rs`, `net_eval.rs`)
 
-**Status: the code in sections 11 to 14 is written and passes its tests. But no
-trained network has played a recorded match yet, so nobody knows whether one
-makes Tal stronger.** Until a network passes its match, Tal judges positions
-with the typed-in values of section 5.
+**Status on 24 December 2026: the first trained network has passed its match and
+is kept** (section 14). It lies in a file of its own, `nets/tal-r1-a1.talnet`. A
+fresh build of Tal still uses the typed-in values of section 5 until you give it
+that file. `PLAYING.md`, section 5, says how.
 
-**What it is meant to replace.** The evaluation answers one question without
-looking ahead: who is better here, and by how much? Tal's present one is a list
-of about 500 typed-in numbers. Apart from counting how many pieces are left, it
-looks at every piece by itself. A knight on e4 gets +22 whether or not a pawn
-can chase it away. A rook gets nothing extra for an open file. Such things could
-be typed in too, rule by rule. A network is the other way: its numbers are
-found from examples.
+**What it replaces.** The evaluation answers one question without looking ahead:
+who is better here, and by how much? The typed-in one is a list of about 500
+numbers. Apart from counting how many pieces are left, it looks at every piece
+by itself. A knight on e4 gets +22 whether or not a pawn can chase it away. A
+rook gets nothing extra for an open file. Such things could be typed in too,
+rule by rule. A network is the other way: its numbers are found from examples.
 
 A **neural network** is a long calculation with many adjustable numbers in it.
 They are called **weights**. Tal's network has 98,689 of them. The position goes
@@ -365,10 +384,9 @@ on average. One score then takes about a fifth of the time of a full count.
 Networks made for this trick are called **NNUE** ("efficiently updatable neural
 network"). Yu Nasu published the idea in 2018 for shogi, a relative of chess.
 
-Even so, a network costs time. In a rehearsal Tal looked at 4.2 to 4.4 million
-positions a second with one and 5.1 million without. (Other programs were
-running on the laptop, so these numbers are rough.) The network has to judge
-well enough to make up for that.
+Even so, a network costs time. In the 400-game match of section 14 Tal looked at
+5.52 million positions a second with it and 6.53 million without. So the network
+has to judge well enough to make up for that. The match says that it does.
 
 **Two versions, one answer.** `nnue.rs` works out the score in the slow and
 simple way, which is easy to check. `net_eval.rs` does it the quick way. Tests
@@ -434,13 +452,15 @@ chess site Lichess. That file has not been downloaded.)
 so the network's answers are nonsense. Then the trainer repeats four steps,
 thousands of times:
 
-1. Take about 16,000 positions and let the network score them.
+1. Take a **batch** of positions, 4,096 at a time for the network Tal has now,
+   and let the network score them.
 2. Compare the answers with Stockfish's.
 3. Work out for every single weight: would the answers come closer if it were a
    little larger, or a little smaller?
 4. Move each weight a tiny step in the better direction.
 
-It goes through all the positions 20 times.
+For Tal's first network it went through 6,921,668 positions 20 times. That took
+33,800 of these steps.
 
 **The loss.** One number says how far the answers are from the teacher's: the
 **loss**. 0 would be perfect. The scores are turned into chances of winning
@@ -467,19 +487,23 @@ on, and 0.0098 on games it had never seen. The first number flatters. The second
 is honest.
 
 The validation loss is also used to choose between settings, and between several
-trained networks. That is fair, because it happens before any match game.
+trained networks. That is fair, because it happens before any match game. Three
+networks were trained in the first round, one with batches of 4,096 positions
+and two with batches of 16,384. Their validation losses were 0.00583, 0.00633
+and 0.00659. The typed-in values had 0.01516 on the same positions. The network
+with the lowest loss was chosen. The other two have never played.
 
 **Into the engine.** During training the weights are decimals. The engine
 calculates with whole numbers, which is faster and gives the same score on every
 computer. So `tal-train export` rounds the weights and writes them into a file
-of about 197,000 bytes. `tal-train check-net` then scores the validation set in
-both ways. That shows whether the engine really uses the network that was
-trained, and what the rounding costs. `PLAYING.md` says how to load such a file.
+of 197,420 bytes. `tal-train check-net` then scores the validation set in both
+ways. That shows whether the engine really uses the network that was trained,
+and what the rounding costs. `PLAYING.md` says how to load such a file.
 
 Everything can be repeated. The same positions, settings and seed give the same
 network, byte for byte, even if the training was interrupted on the way.
 
-## 14. How we will know whether it worked (`matches/README.md`)
+## 14. Did it work? (`matches/README.md`, `RESULTS.md`)
 
 A low loss shows that the network copies its teacher well. It does not show that
 Tal plays better. The network may be wrong in just the positions that decide
@@ -497,14 +521,38 @@ written down and saved before there was any network:
    is, and 200 games against Stockfish, because two versions of Tal share the
    same blind spots.
 
+The first network went through all of this on 24 December 2026, at 10 seconds +
+0.1 per move:
+
+| Match | What came out |
+|---|---|
+| Trial, 20 games | Clean: no crashes, illegal moves or losses on time |
+| The test | A yes (PASS) after 208 games |
+| 400 games against Tal with the typed-in values | 90.2%, which is +387 Elo (error margin +342 to +442) |
+| 200 games against Stockfish 19 set to 2000 | 90.5%. Tal 0.1.0 (495,088 bytes), with the typed-in values, scored 69.5% against the same setting |
+
+**So the first trained network made Tal stronger.** The gain is labelled
+**training**, to keep it apart from gains through **code changes**. What played
+was a program of 569,840 bytes with a network of 197,420 bytes.
+
+What this does not show:
+
+- **It is no rating.** The 2000 is a number on Stockfish's dial (section 9).
+- **The +387 flatters.** It was measured against Tal itself, and two versions of
+  one engine share blind spots. Against Stockfish set to 2000, in 200 games
+  each, the Elo difference was +143 without the network (error margin +94 to
+  +198) and +392 with it (+324 to +490). So there the step is roughly 250.
+  Nobody has worked out the error margin of that step.
+- **The outside judge is not independent.** Stockfish 19 was also the network's
+  teacher.
+- **It is one network from one training run.** Another one could do better or
+  worse.
+
 Every network that plays a match is listed in `nets/README.md`, failures
 included. That matters, because a useless network would still pass about 1 time
 in 20, by luck. Whoever tries twenty of them can expect to see one pass. So a
-success is always reported together with the number of tries.
-
-If a network passes, the gain will be labelled **training**, to keep it apart
-from gains through **code changes**. If none passes, that will be written down
-just as plainly.
+success is always reported together with the number of tries. This network was
+the first try, and so far the only one.
 
 ## 15. The grandmaster exam (`crates/tal-exam`)
 
@@ -526,13 +574,16 @@ Three things it is not:
 
 ## What Tal does not have yet
 
-These help other engines but are unproven for Tal. Each can be added later
-and measured on its own: looking deeper after a check, a hash table with
-several entries per slot, judging pawn structure and king safety, faster rook
-and bishop moves, using more than one processor core, an opening book (stored
-opening moves), and a trained network that has passed its match (sections 11 to
-14). The five techniques in section 10 are written but count as "not in Tal"
-until they pass their matches.
+These help other engines but are unproven for Tal. Each can be added later and
+measured on its own: looking deeper after a check, a hash table with several
+entries per slot, typed-in rules for pawn structure and king safety, faster rook
+and bishop moves, using more than one processor core, and an opening book
+(stored opening moves). The three techniques in section 10 that have not been
+tested are written, but they count as "not in Tal" until they pass.
+
+One thing is missing that the project is aiming for. Tal's network was trained
+on a teacher's answers. An engine that gets better by playing itself, training
+on who won and playing again (section 13), does not exist here yet.
 
 ## Words used in this guide
 
@@ -556,7 +607,7 @@ until they pass their matches.
 - **Centipawn**: one hundredth of a pawn.
 - **Evaluation**: scoring a position without looking ahead.
 - **Material**: the total value of the pieces on the board.
-- **Neural network**: a calculation with many weights that are found from examples instead of typed in. Tal can use one, but none has been tested in a recorded match yet.
+- **Neural network**: a calculation with many weights that are found from examples instead of typed in. Tal's first one made it stronger.
 - **Piece-square table**: a bonus or penalty for a piece on each square.
 - **Tapered evaluation**: blending middlegame and endgame scores.
 
@@ -564,28 +615,29 @@ until they pass their matches.
 
 - **Alpha and beta**: the score you are sure of; the most the opponent has to allow.
 - **Alpha-beta**: minimax that skips moves which cannot change the answer.
-- **Aspiration window**: a narrow range of scores to search, guessed from the last pass (switched off).
+- **Aspiration window**: a narrow range of scores to search, guessed from the last pass (not tested yet).
 - **Cutoff**: stopping early because the opponent would avoid this position.
 - **Depth**: how many half-moves ahead the search looks.
 - **Iterative deepening**: searching 1 deep, then 2, then 3, until time runs out.
 - **Killer move**: a quiet move that just worked in a nearby line.
-- **Late-move reduction**: a shallower look at moves far down the list (switched off).
+- **Late-move reduction**: a shallower look at moves far down the list (passed its match).
 - **Minimax**: judging a move by the opponent's best reply.
 - **Move ordering**: trying the most promising moves first.
 - **Node**: one position visited during a search.
-- **Null move**: skipping a turn, as a thought experiment (switched off).
+- **Null move**: skipping a turn, as a thought experiment (passed its match).
 - **Principal variation**: the best line found so far.
 - **Pruning**: skipping lines without fully searching them.
 - **Quiescence search**: following captures until the trades are over.
 - **Quiet move**: a move that is not a capture or promotion.
-- **Reverse futility pruning**: stopping when already far above beta (switched off).
+- **Reverse futility pruning**: stopping when already far above beta (not tested yet).
 - **Soft limit and hard limit**: when to stop going deeper; when to stop at once.
-- **Static exchange evaluation (SEE)**: counting who wins a run of captures on one square (switched off).
+- **Static exchange evaluation (SEE)**: counting who wins a run of captures on one square (not tested yet).
 - **Transposition table (hash table)**: the search's memory of positions already seen.
 - **Zugzwang**: any move makes your position worse.
 
 **Training a network**
 
+- **Batch**: the positions the trainer looks at before it moves the weights once.
 - **Block-list**: positions that must never be used for training, because Tal is tested on them.
 - **Checksum**: a number worked out from a whole file, to notice if anything in it changes.
 - **Layer**: one of the steps a neural network takes from the position to the score.
