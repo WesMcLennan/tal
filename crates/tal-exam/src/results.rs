@@ -391,7 +391,15 @@ pub mod tests {
             let mut writer = Writer::open(&part.0, &notes(500)).unwrap();
             // What was finished is known, and nothing else.
             let lines = expected[..length].iter().filter(|byte| **byte == b'\n').count();
-            assert_eq!(writer.answers().len(), lines.saturating_sub(top), "cut off after {length} bytes");
+            let finished = lines.saturating_sub(top);
+            assert_eq!(writer.answers().len(), finished, "cut off after {length} bytes");
+            // It is interrupted a second time after one more position.
+            for answer in four().into_iter().skip(finished).take(1) {
+                writer.add(answer).unwrap();
+            }
+            drop(writer);
+            let mut writer = Writer::open(&part.0, &notes(500)).unwrap();
+            assert_eq!(writer.answers().len(), 4.min(finished + 1), "cut off after {length} bytes");
             for answer in four() {
                 if !writer.answers().contains_key(&answer.question.number) {
                     writer.add(answer).unwrap();
