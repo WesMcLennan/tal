@@ -785,7 +785,9 @@ def result_part(facts):
         head, players = ["Match", "First engine", "Second engine"], [f"`{first['name']}`", f"`{second['name']}`"]
     row = [f"`{facts['match']}`", *players, time_control, known(result["games"], "{:,}"),
            " / ".join(known(result[key]) for key in ("wins", "draws", "losses")), percent(result["score"]),
-           known(result["elo_text"])]
+           # By the plan (matches/README.md) the Elo figure of a sequential test is
+           # not quoted as the size of a gain. `sequential_part` says why.
+           "not quoted" if settings["sprt"] else known(result["elo_text"])]
     parts = ["**Result**", paragraph(text),
              table(head + ["Time", "Games", "W / D / L", "Score", "Elo difference"], [row])]
     if settings["sprt"]:
@@ -796,8 +798,11 @@ def result_part(facts):
 def sequential_part(setting, sprt, problems):
     """What a sequential test said, and what that does and does not mean."""
     chosen = options_in(setting)
+    not_quoted = ("Do not quote the Elo difference above as the size of the gain. A test that stops as soon as it is "
+                  "convinced tends to stop on a lucky run.")
     if not sprt:
-        return bullet("**Sequential test (SPRT): NO DECISION.** The referee printed no evidence score.")
+        lines = ["**Sequential test (SPRT): NO DECISION.** The referee printed no evidence score.", not_quoted]
+        return "\n".join(map(bullet, lines))
     # The referee has three scales. Only "logistic" is the Elo used everywhere else.
     model = chosen.get("model", "normalized")
     unit = "Elo" if model == "logistic" else f"Elo on the \"{model}\" scale"
@@ -818,8 +823,7 @@ def sequential_part(setting, sprt, problems):
         f"**Sequential test (SPRT): {sprt['verdict']}.** The evidence score (log-likelihood ratio, LLR) is "
         f"{sprt['llr']:.2f}. {sprt['upper']:.2f} or more is a pass, {sprt['lower']:.2f} or less a fail.",
         f"In plain words: {meaning}",
-        "Do not quote the Elo difference above as the size of the gain. A test that stops as soon as it is convinced "
-        "tends to stop on a lucky run.",
+        not_quoted,
     ]
     if problems and sprt["verdict"] == "PASS":
         lines.append("There are problem games, listed below. The rules in `matches/README.md` say when a PASS does not "
@@ -1078,7 +1082,7 @@ def self_test():
                  "| Size of the program | 1,000,000 bytes | 99,771,448 bytes |",
                  "| Size of the network file | 234,567 bytes | no network file |",
                  "| Size of both together | 1,234,567 bytes | 99,771,448 bytes |",
-                 "| `made-up` | Stockfish 19, `UCI_Elo` 1500 | 10+0.1 | 3 | 2 / 1 / 0 | 83.3% |",
+                 "| `made-up` | Stockfish 19, `UCI_Elo` 1500 | 10+0.1 | 3 | 2 / 1 / 0 | 83.3% | +280 (95% ",
                  "of which 11 minutes without a game (2 Jan 23:58 to 3 Jan 00:10)", "**6.00 (+50.0%)**",
                  "| 2 | 3 Jan 00:10 to 3 Jan 00:10 |", "`Fish-1500`: 1 loss on time.",
                  "agrees with the referee's own count",
@@ -1099,6 +1103,12 @@ def self_test():
     check("spoiled", report(facts(None, spoiled="A network\nis gone.")).splitlines()[0], "### `made-up`: SPOILED")
     sprt = {"verdict": "PASS", "llr": 2.96, "lower": -2.94, "upper": 2.94, "elo0": 0.0, "elo1": 10.0}
     conf = TEST_CONF + 'SPRT="elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic"\n'
+    for verdict in (sprt, None):
+        text = " ".join(report(facts({**TEST_SUMMARY, "sprt": verdict}, conf=conf)).split())
+        check("no Elo figure in the table", "| 3 | 2 / 1 / 0 | 83.3% | not quoted |" in text, True)
+        check("the reason for that", "Do not quote the Elo difference above as the size of the gain. A test that "
+              "stops as soon as it is convinced tends to stop on a lucky run." in text, True)
+    check("a sequential test without evidence", "**Sequential test (SPRT): NO DECISION.**" in text, True)
     text = " ".join(report(facts({**TEST_SUMMARY, "sprt": sprt}, conf=conf)).split())
     check("a sequential test", "**Sequential test (SPRT): PASS.** The evidence score (log-likelihood ratio, LLR) is "
           "2.96. 2.94 or more is a pass, -2.94 or less a fail." in text, True)
