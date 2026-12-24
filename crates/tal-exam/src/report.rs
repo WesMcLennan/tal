@@ -30,6 +30,11 @@ const WORST_SHOWN: usize = 50;
 /// How many of the winning positions that Tal gave away are shown.
 const GIVEN_AWAY_SHOWN: usize = 10;
 
+/// A move that leaves less than this has given a win away. By Stockfish's own
+/// estimate (its option UCI_ShowWDL), a score of 100 means winning about half of
+/// the games against an equal opponent, and 300 nearly all of them.
+const NOT_WON: i32 = 100;
+
 /// The only place that links may lead to.
 const LICHESS: &str = "https://lichess.org/";
 
@@ -158,6 +163,14 @@ fn result(answered: usize, decided: usize, counted: &[&Answer]) -> String {
     text.push_str(&format!("| Tal chose the grandmaster's move | {} |\n", count(figures.same_move)));
     text.push_str(&format!("| Average loss | {} centipawns |\n", decimal(figures.average)));
     text.push_str(&format!("| Median loss | {} centipawns |\n", decimal(figures.median)));
+    let others: Vec<&Answer> = counted.iter().copied().filter(|answer| !answer.is_same_move()).collect();
+    if let Some(others) = Figures::of(&others) {
+        let line = |what, loss| {
+            format!("| {what} loss where Tal chose another move | {} centipawns |\n", decimal(loss))
+        };
+        text.push_str(&line("Average", others.average));
+        text.push_str(&line("Median", others.median));
+    }
     for (step, worse) in WORSE_BY.iter().zip(figures.worse) {
         text.push_str(&format!("| Tal's move was worse by more than {step} | {} |\n", count(worse)));
     }
@@ -167,7 +180,9 @@ fn result(answered: usize, decided: usize, counted: &[&Answer]) -> String {
     ));
     text.push_str(
         "The median is the loss in the middle: half of the others are smaller, half are\n\
-         larger. A few very bad moves pull the average up, but not the median.\n\n",
+         larger. A few very bad moves pull the average up, but not the median. Where Tal\n\
+         chose the grandmaster's move, the loss is 0. If that is more than half of the\n\
+         positions, the median is 0 as well. So both are also given without them.\n\n",
     );
     let forced = counted.iter().filter(|answer| legal_moves(&answer.question.position).len() == 1).count();
     if forced > 0 {
@@ -266,26 +281,37 @@ fn worst_cases(counted: &[&Answer]) -> Result<String, String> {
 }
 
 /// Decided positions are left out of all figures. But there is one kind of them
-/// that must not be kept quiet about.
+/// that must not be kept quiet about: Tal threw away a win. To be fair, the
+/// opposite is counted too: the grandmaster blundered, and Tal did not.
 fn given_away(decided: &[&Answer]) -> Result<String, String> {
     let given_away: Vec<&Answer> = decided
         .iter()
         .copied()
-        .filter(|answer| answer.grandmaster.capped() > DECIDED && answer.tal.capped() <= 0)
+        .filter(|answer| answer.grandmaster.capped() > DECIDED && answer.tal.capped() < NOT_WON)
         .collect();
+    let opposite = decided
+        .iter()
+        .filter(|answer| answer.grandmaster.capped() < -DECIDED && answer.tal.capped() > -NOT_WON)
+        .count();
+    let shown = worst(&given_away, GIVEN_AWAY_SHOWN);
     let mut text = format!(
         "## Winning positions that Tal gave away\n\n\
          These are not in the figures above, because they count as decided. But they are real\n\
-         mistakes: the grandmaster's move left a score above {DECIDED}, and Tal's move left 0 or\n\
-         less. It happened in {} of the {} decided positions.",
+         mistakes: the grandmaster's move left a score above {DECIDED}, and Tal's move left less\n\
+         than {NOT_WON}. (By Stockfish's own estimate, {NOT_WON} means winning about half of the games\n\
+         against an equal opponent, and {DECIDED} nearly all of them.) It happened in {} of the\n\
+         {} decided positions.{}\n\n\
+         The opposite happened in {}: the grandmaster's move left less than -{DECIDED}, and Tal's\n\
+         move more than -{NOT_WON}.\n\n",
         with_commas(given_away.len() as u64),
-        with_commas(decided.len() as u64)
+        with_commas(decided.len() as u64),
+        if given_away.len() > shown.len() {
+            format!(" The {} worst are shown.", shown.len())
+        } else {
+            String::new()
+        },
+        with_commas(opposite as u64)
     );
-    let shown = worst(&given_away, GIVEN_AWAY_SHOWN);
-    if given_away.len() > shown.len() {
-        text.push_str(&format!(" The {} worst are shown.", shown.len()));
-    }
-    text.push_str("\n\n");
     for (rank, answer) in (1..).zip(&shown) {
         text.push_str(&case(rank, answer)?);
     }
@@ -484,6 +510,9 @@ mod tests {
             // (0 + 55 - 70 + 1030) / 4, and the middle of 0 and 55.
             "| Average loss | 253.8 centipawns |",
             "| Median loss | 27.5 centipawns |",
+            // Without the 0: (55 - 70 + 1030) / 3.
+            "| Average loss where Tal chose another move | 338.3 centipawns |",
+            "| Median loss where Tal chose another move | 55.0 centipawns |",
             "| Tal's move was worse by more than 50 | 2 (50.0%) |",
             "| Tal's move was worse by more than 100 | 1 (25.0%) |",
             "| Tal's move was worse by more than 300 | 1 (25.0%) |",
@@ -600,22 +629,34 @@ mod tests {
         let page = page(&results(
             9,
             vec![
-                answer(1, "a2a3", cp(301), cp(0)),
-                answer(2, "a2a3", cp(301), cp(1)),
+                answer(1, "a2a3", cp(301), cp(99)),
+                answer(2, "a2a3", cp(301), cp(100)),
                 answer(3, "a2a3", Mates(2), cp(-700)),
                 // It was lost already.
                 answer(4, "a2a3", cp(-400), cp(-900)),
                 // This one is counted, so it is one of the worst cases.
                 answer(5, "a2a3", cp(300), cp(0)),
+                // Here only the first one is a blunder that Tal did not make.
+                answer(6, "a2a3", cp(-301), cp(-99)),
+                answer(7, "a2a3", cp(-301), cp(-100)),
             ],
         ))
         .unwrap();
-        assert!(page.contains("**This exam is not finished.** Only 5 of 9 positions"), "{page}");
+        assert!(page.contains("**This exam is not finished.** Only 7 of 9 positions"), "{page}");
         let given_away = part(&page, "Winning positions that Tal gave away");
-        assert!(given_away.contains("in 2 of the 4 decided positions."), "{given_away}");
+        assert!(given_away.contains("It happened in 2 of the\n6 decided positions.\n"), "{given_away}");
+        assert!(given_away.contains("The opposite happened in 1:"), "{given_away}");
         assert!(given_away.contains("**1. Loss 1,700.** Position 3,"), "{given_away}");
-        assert!(given_away.contains("**2. Loss 301.** Position 1,"), "{given_away}");
+        assert!(given_away.contains("**2. Loss 202.** Position 1,"), "{given_away}");
+        assert!(!given_away.contains("**3."), "{given_away}");
         assert!(part(&page, "The worst cases").contains("Position 5,"));
+
+        // A long list is cut short, and the page says so.
+        let page =
+            super::page(&results(12, (1..=12).map(|n| answer(n, "a2a3", cp(400), cp(0))).collect())).unwrap();
+        let given_away = part(&page, "Winning positions that Tal gave away");
+        assert!(given_away.contains("12 decided positions. The 10 worst are shown.\n"), "{given_away}");
+        assert_eq!(given_away.matches("** Position ").count(), 10);
     }
 
     #[test]
