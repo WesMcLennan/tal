@@ -95,10 +95,10 @@ const LEFT_OUT: u8 = u8::MAX;
 /// From this 50-move counter on, positions are left out of the batches in which
 /// it moved the scores, unless another limit is asked for.
 ///
-/// How far the counter alone moves the scores was measured on 421 positions
+/// How far the counter alone moves the scores was measured on 558 positions
 /// (`docs/research/network-exam.md`, section 7), on the same scale as the error
-/// of Tal's networks, which is 5 to 8. From 20 to 39 half-moves it is 0.5, from 40
-/// to 59 it is 1.8, from 60 to 79 it is 3.8, and after that 15.5. By these numbers
+/// of Tal's networks, which is 5 to 8. From 20 to 39 half-moves it is 0.7, from 40
+/// to 59 it is 1.9, from 60 to 79 it is 4.1, and after that 20.9. By these numbers
 /// a limit of 40 takes away about nine tenths of the harm, for 4% of the positions
 /// in the old batches. A limit of 20 would cost 7% of them.
 pub const COUNTER_LIMIT: u32 = 40;
