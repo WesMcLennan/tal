@@ -7,6 +7,10 @@
 // Every test file is compiled separately and uses only some of these.
 #![allow(dead_code)]
 
+// The scripts need bash, git and python3, as the project itself does.
+#[cfg(unix)]
+pub mod project;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

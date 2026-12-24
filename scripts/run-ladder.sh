@@ -12,6 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
+source scripts/play.sh
 
 LEVELS="1320 1600 1800 2000"
 CONTINUE_ABOVE="0.70"
@@ -19,17 +20,17 @@ last=""
 
 for elo in $LEVELS; do
     conf="matches/ladder-sf$elo-fast.conf"
-    scripts/run-match.sh "$conf" >/dev/null
+    play "$conf"
     last="$elo"
     id="$(grep '^MATCH_ID=' "$conf" | cut -d= -f2)"
     score="$(python3 -c "import json; print(json.load(open('results/$id/summary.json'))['score'])")"
-    echo "$(date '+%Y-%m-%d %H:%M:%S')  level $elo finished: Tal scored $score"
+    say "level $elo finished: Tal scored $score"
     if ! python3 -c "import sys; sys.exit(0 if $score > $CONTINUE_ABOVE else 1)"; then
         echo "Score is not above $CONTINUE_ABOVE, so the ladder stops at $elo."
         break
     fi
 done
 
-echo "$(date '+%Y-%m-%d %H:%M:%S')  starting the slow confirmation match at level $last"
-scripts/run-match.sh "matches/slow-sf$last.conf" >/dev/null
-echo "$(date '+%Y-%m-%d %H:%M:%S')  ladder complete"
+say "starting the slow confirmation match at level $last"
+play "matches/slow-sf$last.conf"
+say "ladder complete"

@@ -22,6 +22,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
+source scripts/play.sh
 
 # Keep the Mac awake for as long as this script runs.
 if [ -z "${TAL_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
@@ -40,8 +41,6 @@ ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration
 # else in this project.
 SPRT_SETTINGS="elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic"
 
-say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
-
 # Engine options with exactly the listed switches on.
 options_for() {
     local out="option.Hash=32" sw
@@ -52,16 +51,6 @@ options_for() {
         esac
     done
     echo "$out"
-}
-
-# Runs one match quietly. If it cannot run, shows why and stops.
-play() {
-    local out
-    if ! out="$(scripts/run-match.sh "$1" 2>&1)"; then
-        say "could not run $1:"
-        echo "$out" | tail -5
-        exit 4
-    fi
 }
 
 field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }

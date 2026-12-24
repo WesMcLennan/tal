@@ -292,6 +292,14 @@ check_own_copies() {
     done
 }
 
+# For when fastchess ends before the match does, for example because somebody
+# interrupted it. Ends this script with the same exit code.
+not_over() { # <exit code of fastchess>
+    echo "$MATCH_ID is not over: fastchess, the referee, stopped with exit code $1." >&2
+    echo "What it said is in $OUT/log.txt. Run the same command again to carry on." >&2
+    exit "$1"
+}
+
 check_words "$ENGINE1_OPTIONS"
 check_words "$ENGINE2_OPTIONS"
 NETWORK1="$(network_in "$ENGINE1_OPTIONS")"
@@ -313,7 +321,7 @@ if [ -f "$STATE" ]; then
     check_own_copies
     check_same_networks
     echo "=== resuming $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
-    "$FASTCHESS" -config file="$STATE" outname="$STATE" >>"$OUT/log.txt" 2>&1
+    "$FASTCHESS" -config file="$STATE" outname="$STATE" >>"$OUT/log.txt" 2>&1 || not_over $?
 else
     check_options "$E1" "$ENGINE1_OPTIONS"
     check_options "$E2" "$ENGINE2_OPTIONS"
@@ -372,7 +380,7 @@ else
         -autosaveinterval 10 \
         -ratinginterval 20 \
         -log file="$PWD/$OUT/fastchess.log" level=warn \
-        >>"$OUT/log.txt" 2>&1
+        >>"$OUT/log.txt" 2>&1 || not_over $?
 fi
 
 check_own_copies

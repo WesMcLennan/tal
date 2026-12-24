@@ -22,6 +22,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
+source scripts/play.sh
 
 N="${1:?usage: scripts/run-net-experiment.sh <attempt number> <network file> <frozen build>}"
 NET="${2:?missing the network file, for example nets/tal-r1-a1.talnet}"
@@ -32,7 +33,6 @@ if [ -z "${TAL_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
     TAL_AWAKE=1 exec caffeinate -i "$PWD/scripts/run-net-experiment.sh" "$@"
 fi
 
-say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
 stop() { say "$*"; exit 1; }
 field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }
 
@@ -86,16 +86,6 @@ settings() {
             [ "$tries" -lt 5 ] || stop "could not commit $conf"
             sleep 5
         done
-    fi
-}
-
-# Runs one match quietly. If it cannot run, shows why and stops.
-play() {
-    local out
-    if ! out="$(scripts/run-match.sh "$1" 2>&1)"; then
-        say "could not run $1:"
-        echo "$out" | tail -5
-        exit 4
     fi
 }
 
