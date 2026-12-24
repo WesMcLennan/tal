@@ -131,7 +131,9 @@ pub struct Picked {
 pub fn run(input: impl BufRead, settings: &Settings) -> Result<String, String> {
     prepare(&settings.out)?;
     let blocklist = load_list(&settings.blocklist)?;
-    let picked = pick(input, settings.seed, &blocklist)?;
+    let picked = pick(input, settings.seed, &blocklist, &mut |remark| {
+        console::remark(&format!("tal-exam: {remark}"));
+    })?;
     if picked.questions.is_empty() {
         return Err(format!("no position was picked. Nothing was written.\n{}", counts(&picked)));
     }
@@ -160,8 +162,14 @@ pub fn prepare(out: &Path) -> Result<(), String> {
     }
 }
 
-/// Goes through all the games and draws the questions.
-pub fn pick(input: impl BufRead, seed: u64, blocklist: &BlockList) -> Result<Picked, String> {
+/// Goes through all the games and draws the questions. `say` is given remarks
+/// for the user.
+pub fn pick(
+    input: impl BufRead,
+    seed: u64,
+    blocklist: &BlockList,
+    say: &mut dyn FnMut(&str),
+) -> Result<Picked, String> {
     let mut picked = Picked::default();
     let mut fingerprint = Sha256::new();
     let mut known_games = HashSet::new();
@@ -195,7 +203,7 @@ pub fn pick(input: impl BufRead, seed: u64, blocklist: &BlockList) -> Result<Pic
                     // Of a thousand games by players without a title, nobody
                     // wants to read. But something may be wrong with these.
                     if matches!(reason, Reason::Damaged | Reason::Unplayable) {
-                        complain(&picked, &details);
+                        complain(&picked, &details, say);
                     }
                     if reason == Reason::Damaged {
                         break; // The reader has lost its place in this piece.
@@ -218,14 +226,14 @@ pub fn pick(input: impl BufRead, seed: u64, blocklist: &BlockList) -> Result<Pic
     Ok(picked)
 }
 
-/// Says on the screen which game was left out and why, but not without end. The
-/// details can quote the file, and a terminal obeys certain characters.
-fn complain(picked: &Picked, details: &str) {
+/// Says which game was left out and why, but not without end. The details can
+/// quote the file, and a terminal obeys certain characters. Hence `tidy`.
+fn complain(picked: &Picked, details: &str, say: &mut dyn FnMut(&str)) {
     let so_far = picked.skipped[Reason::Damaged as usize] + picked.skipped[Reason::Unplayable as usize];
     if so_far <= MOST_COMPLAINTS {
-        console::remark(&format!("tal-exam: left out: {}", tidy(details)));
+        say(&format!("left out: {}", tidy(details)));
     } else if so_far == MOST_COMPLAINTS + 1 {
-        console::remark("tal-exam: more games like these are only counted");
+        say("more games like these are only counted");
     }
 }
 
@@ -348,8 +356,13 @@ mod tests {
         game(["GM", "GM"], "", &knights(half_moves))
     }
 
+    /// Picks from these games with this block-list. The remarks are thrown away.
+    fn pick_quietly(text: &str, seed: u64, blocklist: &BlockList) -> Result<Picked, String> {
+        pick(text.as_bytes(), seed, blocklist, &mut |_| {})
+    }
+
     fn picked(text: &str, seed: u64) -> Picked {
-        pick(text.as_bytes(), seed, &BlockList::empty()).unwrap()
+        pick_quietly(text, seed, &BlockList::empty()).unwrap()
     }
 
     /// How many half-moves were played before a question's position.
@@ -456,7 +469,7 @@ mod tests {
         let expected = all.iter().filter(on_the_list).count();
         assert!((5..20).contains(&expected), "{expected}");
 
-        let found = pick(games.as_bytes(), 1, &BlockList::from_keys(vec![blocked])).unwrap();
+        let found = pick_quietly(&games, 1, &BlockList::from_keys(vec![blocked])).unwrap();
         assert_eq!(found.skipped[Reason::Blocked as usize], expected as u64);
         assert_eq!(found.questions.len(), all.len() - expected);
         assert!(!found.questions.iter().any(|question| on_the_list(&question)));
@@ -466,13 +479,39 @@ mod tests {
     fn input_that_was_cut_short_is_an_error() {
         let whole = gm_game(70) + &gm_game(80);
         for cut in ["", "\n", "no games here"] {
-            assert!(pick(cut.as_bytes(), 1, &BlockList::empty()).is_err(), "{cut:?}");
+            assert!(pick_quietly(cut, 1, &BlockList::empty()).is_err(), "{cut:?}");
         }
         for missing in [3, 20, 300] {
-            let problem =
-                pick(&whole.as_bytes()[..whole.len() - missing], 1, &BlockList::empty()).unwrap_err();
+            let problem = pick_quietly(&whole[..whole.len() - missing], 1, &BlockList::empty()).unwrap_err();
             assert!(problem.contains("cut short"), "{problem}");
         }
+    }
+
+    #[test]
+    fn games_with_something_wrong_are_named_but_not_without_end() {
+        // The bell character makes a terminal beep. Others do worse.
+        let odd = game(["GM", "GM"], "[Result \"1\u{7}0\"]\n", &knights(80));
+        let damaged = gm_game(80).replace("20. Ng1", "20. --");
+        let remarks = |games: &str| {
+            let mut remarks = Vec::new();
+            pick(games.as_bytes(), 1, &BlockList::empty(), &mut |text| remarks.push(text.to_string()))
+                .unwrap();
+            remarks
+        };
+        // Games that merely do not fit are not worth a word.
+        assert!(remarks(&(gm_game(30) + &game(["GM", "IM"], "", &knights(80)) + &gm_game(80))).is_empty());
+
+        let two = remarks(&(damaged.clone() + &odd + &gm_game(80)));
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert!(two[0].starts_with("left out: game 1 (starts on line 1): "), "{two:?}");
+        assert!(two[0].contains("unexpected character '-'"), "{two:?}");
+        assert!(two[1].starts_with("left out: game 2 (starts on line "), "{two:?}");
+        assert!(two[1].contains("the Result tag says '1 0'"), "{two:?}");
+
+        let many = remarks(&(damaged.repeat(30) + &gm_game(80)));
+        assert_eq!(many.len(), 11);
+        assert!(many[9].starts_with("left out: game 10 "), "{many:?}");
+        assert_eq!(many[10], "more games like these are only counted");
     }
 
     #[test]

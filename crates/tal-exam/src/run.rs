@@ -288,7 +288,7 @@ fn collect(
             let seconds = started.elapsed().as_secs_f64();
             let left = seconds / f64::from(saved.max(1)) * (expected as f64 - f64::from(saved));
             console::remark(&format!(
-                "tal-exam: {saved} of {expected} positions, {seconds:.0} seconds, about {left:.0} more to go"
+                "tal-exam: {saved} of {expected} positions after {seconds:.0} seconds, about {left:.0} seconds left"
             ));
         }
     }
