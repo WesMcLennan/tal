@@ -59,12 +59,13 @@ pub struct Report {
 }
 
 impl Report {
-    /// Complains if (b) and (c) are further apart than dropped fractions can
-    /// explain.
-    pub fn verdict(&self) -> Result<(), String> {
+    /// Says that the trainer and the engine agree, or complains if (b) and (c)
+    /// are further apart than dropped fractions can explain. The good news is
+    /// only ever printed from here, so it cannot appear without the check.
+    pub fn verdict(&self) -> Result<&'static str, String> {
         let found = &self.rounded_against_engine;
         if found.largest <= MOST_ALLOWED {
-            return Ok(());
+            return Ok("The trainer and the engine agree.");
         }
         Err(format!(
             "the trainer and the engine disagree about the same network by up to {:.3} centipawns; \
@@ -225,7 +226,7 @@ mod tests {
             let weights = lively_weights(seed);
             let network = round_weights(&weights).unwrap();
             let report = compare(&weights, &network, &mut data, 0..3000, 1.0, 2).unwrap();
-            assert_eq!(report.verdict(), Ok(()));
+            assert_eq!(report.verdict(), Ok("The trainer and the engine agree."));
             let bc = &report.rounded_against_engine;
             assert!(bc.largest < 1.03 && bc.average < 0.7, "{bc:?}");
             // Dropping fractions does make a difference, so a comparison

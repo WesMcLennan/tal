@@ -233,7 +233,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
     println!("  (c) {:.8}   <- this is what will play", report.loss_engine);
     warn_about_artificial_data(&state);
 
-    report.verdict()?;
+    let verdict = report.verdict()?;
     if (report.loss_trained - state.validation_loss).abs() > 1e-9 {
         return Err(format!(
             "the loss of (a) should be the one saved with the checkpoint, {:.12}, but it is {:.12}",
@@ -241,7 +241,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
         ));
     }
     println!();
-    println!("The trainer and the engine agree.");
+    println!("{verdict}");
     Ok(())
 }
 

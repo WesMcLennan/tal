@@ -175,6 +175,10 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     assert!(end < start / 50.0, "the validation loss only fell from {start} to {end}");
     let training: Vec<f64> = table[1..].iter().map(|line| line[1].parse().unwrap()).collect();
     assert!(training[5] < training[0] / 20.0, "{training:?}");
+    // With this much data the network does about as well on examples it was
+    // not trained on, so the two numbers must have the same size. A sum
+    // divided by the wrong count would not.
+    assert!(training[5] > end / 3.0 && training[5] < end * 1.5, "{} against {end}", training[5]);
 
     let export = succeeds(&folder, "export --run run --out run.talnet");
     let bytes = fs::read(folder.path("run.talnet")).unwrap();
@@ -183,6 +187,7 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
 
     // The three-way check: the numbers it prints must be plausible.
     let check = succeeds(&folder, "check-net --run run --net run.talnet --data data.bin --threads 2");
+    assert!(check.ends_with("\nThe trainer and the engine agree.\n"), "{check}");
     let number = |start: &str, column: usize| -> f64 {
         let line = check.lines().find(|line| line.trim_start().starts_with(start)).expect(start);
         line[start.len()..].split_whitespace().rev().nth(column).unwrap().parse().unwrap()

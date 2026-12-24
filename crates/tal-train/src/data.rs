@@ -405,6 +405,10 @@ mod tests {
             // may turn up.
             assert_eq!(seen, (0..900).collect::<Vec<u16>>(), "block {block}, batch {batch}");
         }
+        // A part that does not start at the beginning of the file.
+        let mut seen = one_pass(&mut data, 250..700, 64, 30, &mut Rng::new(1)).concat();
+        seen.sort_unstable();
+        assert_eq!(seen, (250..700).collect::<Vec<u16>>());
     }
 
     #[test]
