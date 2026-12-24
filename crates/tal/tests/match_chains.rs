@@ -271,6 +271,13 @@ fn make_up(project: &Project, id: &str, games: &str, count: usize, crashes: usiz
     project.write(&format!("tools/{id}.txt"), report.as_bytes());
 }
 
+/// The same games, but played by two other engines.
+fn rename_players(project: &Project, id: &str, names: [&str; 2]) {
+    let file = format!("tools/{id}.pgn");
+    let games = project.read(&file).replace("Tal-net-a1", names[0]).replace("Tal-handtyped", names[1]);
+    project.write(&file, games.as_bytes());
+}
+
 /// Makes the stand-in referee end every match in the way that was made up for it.
 const AS_MADE_UP: &str = r#"id="$(basename "$(dirname "$state")")"; cp "tools/$id.pgn" tools/two-games.pgn; cat "tools/$id.txt""#;
 
@@ -405,6 +412,69 @@ fn the_ladder_is_played_in_order_and_its_log_stays_short() {
     assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
     assert_eq!(matches_played(&project), ["ladder-sf1320-fast", "slow-sf1320"]);
     assert!(run.out.contains("Score is not above 0.70, so the ladder stops at 1320."), "{}", run.out);
+}
+
+#[test]
+fn the_slow_match_of_the_ladder_can_be_left_for_later() {
+    let project = Project::new();
+    let levels = ["1320", "1600", "1800", "2000"];
+    for level in levels {
+        project.settle(&format!("ladder-sf{level}-fast"), "builds/tal", "", "");
+        project.settle(&format!("slow-sf{level}"), "builds/tal", "", "");
+    }
+    let run = project.run_with(&[("TAL_LADDER_FAST_ONLY", "1")], "run-ladder.sh", &[], "");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    let mut order: Vec<String> = levels.iter().map(|level| format!("ladder-sf{level}-fast")).collect();
+    assert_eq!(matches_played(&project), order);
+    assert!(run.out.contains("The slow match at level 2000 is left for later"), "{}", run.out);
+    assert!(!run.out.contains("complete"), "{}", run.out);
+
+    // Later, the same script without that plays the slow match and nothing else.
+    let run = project.run("run-ladder.sh", &[], "");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    order.push("slow-sf2000".to_string());
+    assert_eq!(matches_played(&project), order);
+}
+
+#[test]
+fn the_v0_2_steps_can_stop_early_and_go_on_later() {
+    let project = Project::new();
+    project.write_program("builds/tal-v0.2-dev", &fs::read(TAL).unwrap());
+    project.write("openings/8moves_v3.pgn", b"");
+    let check = "v0.2-step0-selfcheck";
+    project.settle(check, "builds/tal", "", "");
+    let settings = project.read(&format!("matches/{check}.conf")).replace("ROUNDS=1\n", "ROUNDS=100\n");
+    project.write(&format!("matches/{check}.conf"), settings.as_bytes());
+    project.commit("matches");
+
+    // Step 0 comes out level, and then every technique passes.
+    let steps = ["1-nullmove", "2-lmr", "3-rfp", "4-aspiration", "5-see"].map(|step| format!("v0.2-step{step}"));
+    make_up(&project, check, "WDL", 198, 0, None);
+    rename_players(&project, check, ["One", "Two"]);
+    for id in &steps {
+        let name = id.rsplit('-').next().unwrap();
+        make_up(&project, id, "WWDL", 300, 0, Some("2.95"));
+        rename_players(&project, id, [&format!("Tal-dev-with-{name}"), &format!("Tal-dev-without-{name}")]);
+    }
+
+    let run = project.run_with(&[("TAL_V02_LAST_STEP", "two")], "run-v02-steps.sh", &[], AS_MADE_UP);
+    assert_eq!(run.code, Some(1), "{}", run.out);
+    assert!(run.out.contains("must be a step from 0 to 5, not 'two'"), "{}", run.out);
+    assert_eq!(matches_played(&project), [""; 0]);
+
+    let run = project.run_with(&[("TAL_V02_LAST_STEP", "2")], "run-v02-steps.sh", &[], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(matches_played(&project), [check, &steps[0], &steps[1]]);
+    assert!(run.out.contains("stopping before step 3."), "{}", run.out);
+    // What passed is not final yet, so it is not written down as final.
+    assert!(!project.exists("results/v0.2-accepted.txt"));
+    assert!(!project.exists(&format!("matches/{}.conf", steps[2])));
+
+    let run = project.run("run-v02-steps.sh", &[], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(matches_played(&project)[3..], steps[2..]);
+    let accepted = "UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee\n";
+    assert_eq!(project.read("results/v0.2-accepted.txt"), accepted);
 }
 
 #[test]

@@ -25,7 +25,9 @@ if [ -e "builds/tal-$LABEL" ]; then
     exit 1
 fi
 
-cargo build --release --quiet
+# The folder is named because the variable CARGO_TARGET_DIR could send the new
+# program somewhere else. Then the line after this one would freeze an old one.
+cargo build --release --quiet --target-dir target
 mkdir -p builds
 cp target/release/tal "builds/tal-$LABEL"
 git rev-parse HEAD > "builds/tal-$LABEL.commit"

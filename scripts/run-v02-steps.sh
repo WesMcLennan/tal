@@ -18,6 +18,9 @@
 # writing it are fixed here and in matches/README.md, in advance.
 #
 # Safe to interrupt: run it again and it carries on.
+#
+# With TAL_V02_LAST_STEP=2 in front of the command it ends after step 2. That only
+# puts the other steps off: run it again without that.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,6 +37,12 @@ if [ ! -x "$BUILD" ]; then
     echo "Build it first: scripts/build-release.sh v0.2-dev"
     exit 1
 fi
+
+LAST_STEP="${TAL_V02_LAST_STEP:-5}"
+case "$LAST_STEP" in
+    [0-5]) ;;
+    *) echo "TAL_V02_LAST_STEP must be a step from 0 to 5, not '$LAST_STEP'."; exit 1 ;;
+esac
 
 STEPS="1:nullmove:UseNullMove 2:lmr:UseLateMoveReductions 3:rfp:UseReverseFutility 4:aspiration:UseAspiration 5:see:UseSee"
 ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee"
@@ -70,6 +79,10 @@ fi
 accepted=""
 for step in $STEPS; do
     IFS=: read -r number name switch <<<"$step"
+    if [ "$number" -gt "$LAST_STEP" ]; then
+        say "stopping before step $number. The rest is left for later (TAL_V02_LAST_STEP)."
+        exit 0
+    fi
     id="v0.2-step$number-$name"
     conf="matches/$id.conf"
     if [ ! -f "$conf" ]; then

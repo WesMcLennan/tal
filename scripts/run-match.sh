@@ -319,6 +319,12 @@ NETWORK2="$(network_in "$ENGINE2_OPTIONS")"
 if pgrep -x fastchess >/dev/null; then
     refuse "another match (fastchess) is already running."
 fi
+# The script that makes training data pauses for a match, but only between two of
+# its batches, and one batch takes minutes. (The pattern finds the script itself,
+# not a shell whose command only mentions it.)
+if pgrep -f '^([^ ]*/)?bash ([^-].*)?gen-selfplay-chain[.]sh' >/dev/null; then
+    refuse "training data is being made (scripts/gen-selfplay-chain.sh), which slows both engines down. Stop that first: touch data/selfplay/STOP, then wait until it has ended."
+fi
 
 engine_id() { printf 'uci\nquit\n' | "$1" 2>/dev/null | grep '^id name' | head -1; }
 

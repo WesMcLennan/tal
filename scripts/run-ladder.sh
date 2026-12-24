@@ -8,6 +8,9 @@
 #
 # These rules were fixed and committed before the first game. See
 # matches/README.md. Safe to interrupt: run it again and it resumes.
+#
+# With TAL_LADDER_FAST_ONLY=1 in front of the command it ends before the slow
+# match. That only puts the slow match off: run it again without that.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,6 +34,10 @@ for elo in $LEVELS; do
     fi
 done
 
+if [ -n "${TAL_LADDER_FAST_ONLY:-}" ]; then
+    say "fast levels finished. The slow match at level $last is left for later (TAL_LADDER_FAST_ONLY)."
+    exit 0
+fi
 say "starting the slow confirmation match at level $last"
 play "matches/slow-sf$last.conf"
 say "ladder complete"

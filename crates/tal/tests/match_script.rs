@@ -14,7 +14,7 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use common::project::*;
 use common::*;
@@ -36,6 +36,20 @@ while read -r line; do
     case "$line" in FORGETS_ON*) evaluation="hand-typed" ;; esac
 done
 "#;
+
+/// A command for bash.
+fn shell(commands: &str) -> Command {
+    let mut command = Command::new("bash");
+    command.args(["-c", commands]);
+    command
+}
+
+/// Runs a command that has to work. Returns what it printed.
+fn output(command: Command) -> String {
+    let run = finish(command, "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    run.out
+}
 
 /// True if this is what Tal says while it uses exactly this network, whatever
 /// the name of the file.
@@ -149,6 +163,80 @@ fn a_finished_match_is_not_played_again_in_a_fresh_copy_of_the_project() {
     assert_eq!(project.referee_calls().len(), 1);
     project.write("results/nets/DONE", b"");
     assert!(project.play("nets", "").out.contains("already finished"));
+}
+
+#[test]
+fn no_match_starts_while_something_else_needs_the_processor() {
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "", "");
+    for (busy, complaint) in [
+        ("fastchess", "another match (fastchess) is already running"),
+        ("gen-selfplay-chain", "training data is being made"),
+    ] {
+        // Here `pgrep` finds this one program and nothing else.
+        project.write_program("tools/bin/pgrep", format!("#!/bin/bash\n[[ \"$*\" == *{busy}* ]]\n").as_bytes());
+        project.expect_refusal("nets", complaint);
+    }
+}
+
+#[test]
+fn only_the_script_that_makes_data_holds_a_match_back() {
+    // The test above only shows that the question is asked. Here the real `pgrep`
+    // answers it, but it looks at the programs started by this test only, because
+    // training data may really be being made on this computer.
+    let project = Project::new();
+    project.settle("nets", "builds/tal", "", "");
+    let pgrep = format!("#!/bin/bash\n[ \"$2\" != fastchess ] || exit 1\nexec pgrep.real -P {} \"$@\"\n", std::process::id());
+    let real = output(project.at_home(shell("command -v pgrep")));
+    std::os::unix::fs::symlink(real.trim(), project.root.join("tools/bin/pgrep.real")).unwrap();
+    project.write_program("tools/bin/pgrep", pgrep.as_bytes());
+
+    // It waits until its input ends.
+    let name = "scripts/gen-selfplay-chain.sh";
+    project.write_program(name, b"#!/bin/bash\nread -r line\n");
+    let directly = Command::new(project.root.join(name));
+    let mut with_bash = Command::new("bash");
+    with_bash.arg(name);
+    let only_mentions_it = shell(&format!("read -r line; echo {name}"));
+    for (mut command, holds_back) in [(directly, true), (with_bash, true), (only_mentions_it, false)] {
+        let mut running = command.current_dir(&project.root).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        if holds_back {
+            project.expect_refusal("nets", "training data is being made");
+        } else {
+            let run = project.play("nets", "");
+            assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+        }
+        drop(running.stdin.take());
+        running.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_frozen_build_is_the_program_that_was_just_built() {
+    // This stand-in puts the new program where the real cargo would.
+    let project = Project::new();
+    let cargo = r#"#!/bin/bash
+folder="${CARGO_TARGET_DIR:-target}"
+while [ $# -gt 0 ]; do [ "$1" != --target-dir ] || folder="$2"; shift; done
+mkdir -p "$folder/release" && echo new >"$folder/release/tal"
+"#;
+    project.write_program("tools/bin/cargo", cargo.as_bytes());
+    project.write_program("target/release/tal", b"old\n");
+    let run = project.run_with(&[("CARGO_TARGET_DIR", "elsewhere")], "build-release.sh", &["one"], "");
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(project.read("builds/tal-one"), "new\n");
+    assert_eq!(project.read("builds/tal-one.commit"), output(project.at_home(shell("git rev-parse HEAD"))));
+
+    // A label is used once, and only for code that is saved in git.
+    for (label, complaint) in [("one", "already exists"), ("two", "uncommitted changes")] {
+        if label == "two" {
+            project.write("crates/new.rs", b"");
+        }
+        let run = project.run("build-release.sh", &[label], "");
+        assert_eq!(run.code, Some(1), "{}", run.out);
+        assert!(run.out.contains(complaint), "{}", run.out);
+    }
+    assert!(!project.exists("builds/tal-two"));
 }
 
 #[test]

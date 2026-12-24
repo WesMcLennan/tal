@@ -125,6 +125,7 @@ impl Project {
 
         let real_scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
         for name in [
+            "build-release.sh",
             "env.sh",
             "play.sh",
             "run-ladder.sh",
@@ -219,6 +220,11 @@ impl Project {
     /// does between the two games of every match; `exit 1` makes it look like an
     /// interruption.
     pub fn run(&self, script: &str, args: &[&str], referee_also: &str) -> Finished {
+        self.run_with(&[], script, args, referee_also)
+    }
+
+    /// The same, with these variables set in front of the command.
+    pub fn run_with(&self, variables: &[(&str, &str)], script: &str, args: &[&str], referee_also: &str) -> Finished {
         let mut command = Command::new("/bin/bash");
         let path = format!("{}:{}", self.root.join("tools/bin").display(), std::env::var("PATH").unwrap());
         command
@@ -231,6 +237,11 @@ impl Project {
             .env("FASTCHESS", self.root.join("tools/fastchess"))
             .env("REFEREE_CALLS", self.root.join("tools/calls.txt"))
             .env("REFEREE_ALSO", referee_also);
+        // Whoever runs the tests may have set these.
+        for name in ["CARGO_TARGET_DIR", "TAL_LADDER_FAST_ONLY", "TAL_V02_LAST_STEP"] {
+            command.env_remove(name);
+        }
+        command.envs(variables.iter().copied());
         finish(self.at_home(command), "")
     }
 
