@@ -12,10 +12,12 @@ use tal_core::nnue::{checksum, Network};
 use tal_core::position::Position;
 use tal_core::types::Color;
 use tal_data::blocklist::{position_key, record_key, BlockList};
+use tal_data::mirror::seen_by_the_network;
+use tal_data::pool;
 use tal_data::record::{Record, RECORD_BYTES};
 use tal_data::rng::Rng;
 
-use crate::common::{fail, succeed, Folder};
+use crate::common::{fail, fake_engine, succeed, Folder};
 use crate::retell::{all_records, retell};
 
 // ---- What a run produces ----
@@ -247,6 +249,54 @@ fn git(question: &[&str]) -> Option<String> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let done = Command::new("git").arg("--no-optional-locks").arg("-C").arg(project).args(question).output().ok()?;
     done.status.success().then(|| String::from_utf8(done.stdout).unwrap().trim().to_string())
+}
+
+/// `tal-data pool` was written separately, and it reads the manifests of this
+/// program line by line. This shows that the two fit together.
+#[test]
+fn a_pool_can_be_made_of_the_batches() {
+    let folder = Folder::new("pool");
+    let start = START_AND_IMAGE.map(|fen| position_key(&Position::from_fen(fen).unwrap()).unwrap());
+    BlockList::from_keys(start.to_vec()).save(&folder.path("list.bin")).unwrap();
+    for (kind, scored_by) in [("own", "Tal itself"), ("labelled", "id name Fake Engine 1")] {
+        let names = ["1", "2", "3"].map(|number| format!("{kind}{number}.bin"));
+        for (name, seed) in names.iter().zip(61..) {
+            let settings = format!("--games 4 --seed {seed} --nodes 300 --blocklist list.bin");
+            let mut batch = folder.tal_gen(&format!("selfplay --out {name} {settings}"));
+            if kind == "labelled" {
+                batch.args(["--label-depth", "6", "--label-engine"]).arg(fake_engine());
+                batch.env("FAKE_ENGINE", "counts-half-moves");
+            }
+            succeed(batch);
+        }
+        let out = format!("{kind}-pool.bin");
+        let settings = pool::Settings {
+            out: folder.path(&out),
+            seed: 1,
+            blocklist: folder.path("list.bin"),
+            validation_files: 1,
+            pile_size: pool::PILE_SIZE,
+        };
+        let report = pool::run(&names.each_ref().map(|name| folder.path(name)), &settings).unwrap();
+        assert!(report.contains(scored_by), "{report}");
+
+        // What the network is shown by the last batch, which was kept apart, and
+        // by the two others.
+        let shown = |records: &[Record]| records.iter().map(seen_by_the_network).collect::<BTreeSet<u64>>();
+        let apart = shown(&folder.records(&names[2]));
+        let mut others = shown(&folder.records(&names[0]));
+        others.append(&mut shown(&folder.records(&names[1])));
+        let others: BTreeSet<u64> = others.difference(&apart).copied().collect();
+        assert!(apart.len() > 100 && others.len() > 200, "{} and {}", apart.len(), others.len());
+
+        // All of it is in the pool, every position once, and those of the last
+        // batch come last.
+        let records = folder.records(&out);
+        assert_eq!(records.len(), apart.len() + others.len());
+        let (training, validation) = records.split_at(others.len());
+        assert_eq!((shown(training), shown(validation)), (others, apart));
+        assert!(report.contains(&format!("--val {}", validation.len())), "{report}");
+    }
 }
 
 #[test]
