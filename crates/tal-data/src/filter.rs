@@ -6,12 +6,12 @@
 //! the position into a 32-byte record, and deals the records into 64 buckets
 //! (see `buckets.rs`).
 //!
-//! Three settings have no default, because a wrong one would quietly spoil
-//! the data: the block-list, the depth cut-off, and whose point of view the
-//! scores are from. The last one is even checked against the data while
-//! reading. If the data disagrees with the setting, or gives no clear answer,
-//! the run ends with an error and its manifest says INVALID, and `shuffle`
-//! will refuse to touch the result.
+//! None of the settings has a default, because a wrong one would quietly
+//! spoil the data. The most dangerous one is whose point of view the scores
+//! are from, so that one is even checked against the data while reading. If
+//! the data disagrees with the setting, or gives no clear answer, the run
+//! ends with an error and its manifest says INVALID, and `shuffle` will
+//! refuse to touch the result.
 
 use std::fs;
 use std::io::BufRead;

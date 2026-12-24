@@ -28,9 +28,9 @@ Commands:
   stats            describe a file of training examples
   dump             print the first examples of a file, to check them by eye
 
-Every option takes a value. Unknown options are refused. No command ever
-overwrites a file. Exit code 0 means success, 1 means the job failed, 2 means
-the command line was wrong.
+They are listed in the order they are used. Every option takes a value.
+Unknown options are refused. No command ever overwrites a file. Exit code 0
+means success, 1 means the job failed, 2 means the command line was wrong.
 ";
 
 const BLOCKLIST_HELP: &str = "\

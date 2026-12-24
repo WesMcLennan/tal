@@ -14,7 +14,8 @@
 //!
 //! * `fen`: the position, without the two move counters a FEN usually has.
 //! * `evals`: one entry for each time the position was analysed. `depth` is
-//!   how many moves deep, `knodes` how many thousand positions were looked at.
+//!   how many half-moves (moves by one side) ahead Stockfish looked, `knodes`
+//!   how many thousand positions it looked at.
 //! * `pvs`: the best lines of play found, best first. Each has a score,
 //!   either `cp` (hundredths of a pawn) or `mate` (moves until checkmate),
 //!   and `line`, its moves as coordinates.
