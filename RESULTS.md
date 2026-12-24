@@ -123,11 +123,34 @@ on the same laptop. They took processor time from both engines.
   happened, and level 1600 is replayed with identical settings
   (`matches/ladder-sf1600-fast-replay.conf`) on an otherwise idle laptop. The
   replay is the result that counts, whichever way it comes out.
-- The first few games of the 1800 match were also played while helpers were
-  running, before the ladder was paused at 03:10. That match then continued
-  from where it stopped.
+- The first 5 games of the 1800 match were also played while helpers were
+  running, before the ladder was paused at 03:10. The full account of that
+  match's pauses is given with its result.
 - The 20-game trial and the second and third feature checks were also played
   while helper chats were working on the laptop (see the note above about
   the hash-table match). Tal's speed in the trial was about 15% lower than in
   the undisturbed 1320 match. Those results stand as recorded, with this
   caution attached.
+
+Level 1600, replay: **this is the result that counts for the ladder.**
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `v0.1.0-vs-sf19-elo1600-fast-replay` | Stockfish 19, `UCI_Elo` 1600 | 10+0.1 | 200 | 171 / 6 / 23 | 87.0% | +330 (95% interval +269 to +413) |
+
+- Same engines, options, time control, seed and openings as the disturbed
+  run. Played 24 December 2026, 03:21 to 04:01.
+- Tal had 0 losses on time, crashes or illegal moves. Stockfish lost 1 game
+  on time (Black loses on time (21ms overrun)), against 17 in the disturbed run.
+- Score above 70%, so by the rule fixed in advance the ladder goes on to 1800.
+- **Not perfectly quiet either, stated plainly.** No helper agents ran. But
+  the main chat kept working (reading and writing files), the Claude app was
+  restarted once, and other programs were in use for a few minutes. Tal's search speed, worked out from the saved games in
+  blocks of 20, ranged from 4.4 to 6.3 million positions a second
+  (average 5.1; the disturbed half of the first run was at 3.3). The
+  slowest blocks were while the main chat was busiest, the fastest came
+  right after the app restart. A speed difference of this size is worth
+  roughly 10 Elo, far less than the error margin above. The remaining ladder
+  matches are played with nothing else going on.
+- The two runs agree: 87.0% here, 87.5% in the quiet first 80 games of
+  the first run, 85.2% for the first run as a whole.

@@ -135,3 +135,24 @@ the evidence supports; those are reworded. When the processor was free the
 code compiled first time and all 86 tests passed. With every new switch
 off, it visits exactly the same 236,965,677 positions as v0.1.0 on twelve
 fixed positions, so the new code does nothing until switched on.
+
+## 2026-12-23, late evening: the replay, and what "quiet" really means
+
+**The replay of level 1600** finished: 171 wins, 6 draws, 23 losses
+(87.0%), with one Stockfish loss on time instead of seventeen. So the
+conclusion of the disturbed run survives, and the disturbance mainly showed
+up as time forfeits.
+
+**But measuring speed again taught us something.** Even with no helper
+agents, Tal's speed in the replay moved between 4.4 and 6.3 million positions
+a second. It was lowest while the main chat was working hardest, and highest
+just after the Claude app happened to be restarted. A look at the processor
+at that moment showed the Claude app's own window-drawing process, and
+macOS's file indexer (Spotlight) reading the files we were writing. So "no
+agents" is not the same as "quiet".
+
+**What changed.** Agents and matches take turns now, so a match runs while
+nothing else does. The ladder was paused eleven games into the 1800 match (the referee saves its place and replays the
+unfinished pair on resume). Every match now gets a speed check from its own
+saved games before its result is written up.
+
