@@ -25,7 +25,9 @@
 //! * `validation` - measuring how well something predicts the teacher
 //! * `export`   - rounding the weights and writing the engine's network file
 //! * `check`    - do the trainer and the engine agree?
+//! * `train`    - a whole training run: passes, log, checkpoints, resuming
 //! * `artificial` - made-up data for testing the trainer, never for real use
+//! * `flags`    - reading the command line (`main.rs` holds the commands)
 
 #![forbid(unsafe_code)]
 
@@ -34,11 +36,13 @@ pub mod check;
 pub mod checkpoint;
 pub mod data;
 pub mod export;
+pub mod flags;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
 pub mod settings;
+pub mod train;
 pub mod trainer;
 pub mod validation;
 
