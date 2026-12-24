@@ -58,6 +58,41 @@ fn a_good_network_is_loaded_announced_and_used() {
 }
 
 #[test]
+fn a_network_that_is_slower_than_it_has_to_be_is_announced_as_such() {
+    // Tal has a quick way to work out a score that is only safe if no output
+    // weight is bigger than 128 in size. One that is bigger makes every single
+    // score slower. The scores are right all the same, so without a warning
+    // nobody would know why such a network does badly in matches.
+    let folder = TemporaryFolder::new();
+    for (name, weights, count) in [
+        ("fine", vec![128, -128], 0),
+        ("one-too-big", vec![129], 1),
+        ("three-too-big", vec![-129, i16::MIN, 5, i16::MAX], 3),
+    ] {
+        let mut net = constant_network();
+        for (place, weight) in net.output_weights.iter_mut().flatten().rev().zip(&weights) {
+            *place = *weight;
+        }
+        let path = folder.write(&format!("{name}.talnet"), &net.to_bytes());
+        let run = uci(&[&load(&path), "eval", "quit"]);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert_eq!(score_in(run.line("static evaluation")), 123, "{name}");
+
+        // The line that says which network is in use comes first, as always.
+        let lines: Vec<&str> = run.out.lines().collect();
+        assert!(lines[0].starts_with(&format!("info string evaluation: network {path}, checksum ")), "{}", run.out);
+        let warnings: Vec<&&str> = lines.iter().filter(|line| line.contains("WARNING")).collect();
+        if count == 0 {
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        } else {
+            assert_eq!(warnings, [&lines[1]], "{name}");
+            assert!(lines[1].starts_with("info string WARNING: this network is slow"), "{}", lines[1]);
+            assert!(lines[1].contains(&format!("(it has {count})")), "{}", lines[1]);
+        }
+    }
+}
+
+#[test]
 fn the_search_uses_the_network() {
     // This network says "123 for whoever is to move" about every position. So
     // after one move the opponent is 123 up, which makes it -123 for us, and

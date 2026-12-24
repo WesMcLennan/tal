@@ -213,6 +213,10 @@ with_own_copy() { # <engine number> <engine options>
 # has to say that it is using the network. (`eval` is a command of Tal's that is
 # not part of UCI.) This finds a damaged file. It would also find a Tal that takes
 # the network and then forgets it, or one that lists the option and ignores it.
+#
+# If the engine has a warning about the network, it is kept in WARNING1 or
+# WARNING2, for versions.txt.
+WARNING1="" WARNING2=""
 check_network_is_used() { # <engine number> <engine program> <path of its network, or nothing> <options with the copy>
     [ -n "$3" ] || return 0
     local copy commands word answer
@@ -229,6 +233,7 @@ check_network_is_used() { # <engine number> <engine program> <path of its networ
     answer="$(printf '%s' "$commands" | "$2" 2>&1 || true)"
     grep -qF "static evaluation (network $copy, checksum " <<<"$answer" ||
         refuse "${2#"$PWD"/} does not use the network $3. The last thing it said was: $(tail -3 <<<"$answer")"
+    printf -v "WARNING$1" '%s' "$(sed -n 's/^info string WARNING: //p' <<<"$answer")"
 }
 
 # The line about a network in versions.txt. Nothing if there is no network.
@@ -319,12 +324,14 @@ else
         echo "  reports as: $(engine_id "$E1")"
         echo "  sha256:     $(sha256 "$E1")"
         network_line 1 "$NETWORK1" "$(own_copy 1)"
+        [ -z "$WARNING1" ] || echo "  warning:    $WARNING1"
         [ -f "$E1.commit" ] && echo "  built from: git commit $(cat "$E1.commit")"
         echo "engine 2:     $ENGINE2_NAME"
         echo "  program:    ${E2#"$PWD"/}"
         echo "  reports as: $(engine_id "$E2")"
         echo "  sha256:     $(sha256 "$E2")"
         network_line 2 "$NETWORK2" "$(own_copy 2)"
+        [ -z "$WARNING2" ] || echo "  warning:    $WARNING2"
         [ -f "$E2.commit" ] && echo "  built from: git commit $(cat "$E2.commit")"
         echo "referee:      $("$FASTCHESS" --version | head -1)"
         echo "openings:     $BOOK sha256 $(sha256 "$BOOK")"

@@ -32,7 +32,8 @@ use crate::position::Position;
 use crate::types::{Color, PieceType};
 
 /// If no output weight is bigger than this (in either direction), the
-/// arithmetic in `output_small` cannot overflow.
+/// arithmetic in `output_small` cannot overflow. If even one is, every score
+/// has to go through `Network::output`, which is several times slower.
 ///
 /// Every network Tal's trainer writes is well inside: the trainer keeps these
 /// weights between -1.98 and 1.98, and 1.98 x `QB` rounds to 127.
@@ -53,10 +54,9 @@ const _: () = assert!(
     (QA as i64) * (QA as i64) * (SMALL_WEIGHT as i64) * (2 * HIDDEN as i64) <= i32::MAX as i64
 );
 
-/// How the running totals were worked out, counted since the `NetEval` was
-/// made. This is for measuring speed and for tests. A version that always
-/// started again would still give right scores, only slowly, and these counts
-/// are what would give it away.
+/// How the scores were worked out, counted since the `NetEval` was made. This is
+/// for measuring speed and for tests. A version that always took the slow way
+/// would still give right scores, and these counts are what would give it away.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workload {
     /// Positions scored the quick way, by updating the remembered totals.
@@ -65,14 +65,16 @@ pub struct Workload {
     pub recounts: u64,
     /// Inputs that switched on or off, added up over all the updates.
     pub changed_inputs: u64,
+    /// Scores worked out with the slow `Network::output`.
+    pub slow_outputs: u64,
 }
 
 /// Scores positions with a network, quickly.
 #[derive(Clone, Debug)]
 pub struct NetEval {
     net: Network,
-    /// True if every output weight is at most `SMALL_WEIGHT` in size.
-    small_output_weights: bool,
+    /// How many output weights are bigger than `SMALL_WEIGHT` in size.
+    large_output_weights: usize,
     /// The last position scored. `None` if there has not been one yet.
     last: Option<Position>,
     /// The running totals of `last`: `[0]` as White sees the board, `[1]` as
@@ -90,11 +92,11 @@ impl NetEval {
     /// net for one that was put together in memory.
     pub fn new(net: Network) -> Result<NetEval, String> {
         net.check_ranges()?;
-        let small_output_weights =
-            net.output_weights.iter().flatten().all(|weight| i32::from(*weight).abs() <= SMALL_WEIGHT);
+        let is_large = |weight: &&i16| i32::from(**weight).abs() > SMALL_WEIGHT;
+        let large_output_weights = net.output_weights.iter().flatten().filter(is_large).count();
         Ok(NetEval {
             net,
-            small_output_weights,
+            large_output_weights,
             last: None,
             totals: [[0; HIDDEN]; 2],
             workload: Workload::default(),
@@ -112,9 +114,22 @@ impl NetEval {
         &self.net
     }
 
-    /// How the running totals have been worked out so far.
+    /// How the scores have been worked out so far.
     pub fn workload(&self) -> Workload {
         self.workload
+    }
+
+    /// If scoring with this network is slower than it has to be: why, in words
+    /// for people. The scores are right all the same, so without being told
+    /// nobody would notice, except that Tal plays worse than it could.
+    pub fn slow_because(&self) -> Option<String> {
+        if self.large_output_weights == 0 {
+            return None;
+        }
+        Some(format!(
+            "output weights above {SMALL_WEIGHT} in size (it has {}) rule out the quick way to work out a score",
+            self.large_output_weights
+        ))
     }
 
     /// Makes `totals` right for `pos`, by the cheaper of two ways.
@@ -163,9 +178,10 @@ impl Evaluator for NetEval {
         let us = pos.side_to_move();
         let ours = &self.totals[us.idx()];
         let theirs = &self.totals[us.flip().idx()];
-        if self.small_output_weights {
+        if self.large_output_weights == 0 {
             output_small(&self.net, ours, theirs)
         } else {
+            self.workload.slow_outputs += 1;
             self.net.output(ours, theirs)
         }
     }
@@ -180,8 +196,11 @@ impl Evaluator for NetEval {
 /// `^` leaves a bit on exactly where its two sides differ. A position stores
 /// one bitboard for each colour and one for each kind of piece. Together
 /// those eight say what stands on every square, so a square has changed
-/// exactly when at least one of the eight differs there. All eight are
-/// needed: when a knight takes a knight, only the colour boards show it.
+/// exactly when at least one of the eight differs there. The colours matter as
+/// much as the kinds: when a knight takes a knight, only they show it.
+///
+/// (Any seven of the eight would do, because they give away the eighth. Looking
+/// at all of them costs next to nothing and needs no such reasoning.)
 fn changed_squares(a: &Position, b: &Position) -> Bitboard {
     let mut changed = 0;
     for color in [Color::White, Color::Black] {
@@ -323,9 +342,9 @@ mod tests {
     }
 
     #[test]
-    fn the_quick_output_is_used_only_when_it_is_safe() {
+    fn the_quick_output_is_used_whenever_it_is_safe_and_only_then() {
         // 128 is allowed, 129 is not, in both directions and in both halves.
-        for (half, weight, small) in [
+        for (half, weight, quick) in [
             (0, 128, true),
             (0, -128, true),
             (1, 128, true),
@@ -339,10 +358,26 @@ mod tests {
         ] {
             let mut net = Network::zeroed();
             net.output_weights[half][HIDDEN - 1] = weight;
-            let eval = NetEval::new(net).unwrap();
-            assert_eq!(eval.small_output_weights, small, "weight {weight} in half {half}");
-            assert_eq!(eval.fresh().small_output_weights, small, "weight {weight} in half {half}");
+            let original = NetEval::new(net).unwrap();
+            for mut eval in [original.fresh(), original] {
+                eval.evaluate(&Position::startpos());
+                eval.evaluate(&Position::startpos());
+                let slow_outputs = if quick { 0 } else { 2 };
+                assert_eq!(eval.workload().slow_outputs, slow_outputs, "weight {weight} in half {half}");
+                assert_eq!(eval.slow_because().is_none(), quick, "weight {weight} in half {half}");
+            }
         }
+    }
+
+    #[test]
+    fn a_slow_network_says_how_many_weights_are_to_blame() {
+        let mut net = Network::zeroed();
+        net.output_weights[0][3] = -129;
+        net.output_weights[1][3] = 300;
+        net.output_weights[1][4] = 128;
+        net.output_weights[1][5] = i16::MIN;
+        let reason = NetEval::new(net).unwrap().slow_because().expect("three are too big");
+        assert!(reason.contains("above 128") && reason.contains("(it has 3)"), "{reason}");
     }
 
     #[test]

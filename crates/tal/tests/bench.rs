@@ -80,6 +80,31 @@ fn bench_uses_the_network_that_is_loaded_and_says_so() {
 }
 
 #[test]
+fn bench_warns_about_a_network_that_is_slower_than_it_has_to_be() {
+    // `bench` is where people look for the speed, so it has to say so if a
+    // network is slow for a reason that could be avoided.
+    let folder = TemporaryFolder::new();
+    let fine = folder.write("fine.talnet", &material_network().to_bytes());
+    let mut net = material_network();
+    net.output_weights[1][77] = -129;
+    let slow = folder.write("slow.talnet", &net.to_bytes());
+
+    let run = tal(&["bench", "2", "--net", &fine], "");
+    assert!(!run.out.contains("WARNING"), "{}", run.out);
+    for run in [
+        tal(&["bench", "2", "--net", &slow], ""),
+        // Loaded before, so only what comes after the first line counts.
+        uci(&[&format!("setoption name EvalFile value {slow}"), "bench 2", "quit"]),
+    ] {
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        let (_, bench) = run.out.split_once("\nevaluation: network ").expect("the first line of the bench");
+        assert!(bench.lines().any(|line| line.starts_with("WARNING: this network is slow")), "{}", run.out);
+    }
+    let run = tal(&["bench", "2"], "");
+    assert!(!run.out.contains("WARNING"), "{}", run.out);
+}
+
+#[test]
 fn bench_goes_back_to_the_old_count_when_the_network_is_gone() {
     let folder = TemporaryFolder::new();
     let path = folder.write("material.talnet", &material_network().to_bytes());

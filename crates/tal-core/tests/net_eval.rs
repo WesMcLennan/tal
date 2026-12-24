@@ -168,12 +168,15 @@ struct Comparer {
     before: Option<Position>,
     /// What `fast` should report about its own work.
     expected_work: Workload,
+    /// 128 is the biggest output weight that the quick output can deal with.
+    needs_slow_output: bool,
 }
 
 impl Comparer {
     fn new(net: Network) -> Comparer {
         let fast = NetEval::new(net.clone()).unwrap();
-        Comparer { net, fast, before: None, expected_work: Workload::default() }
+        let needs_slow_output = net.output_weights.iter().flatten().any(|weight| *weight > 128 || *weight < -128);
+        Comparer { net, fast, before: None, expected_work: Workload::default(), needs_slow_output }
     }
 
     fn check(&mut self, pos: &Position) -> i32 {
@@ -200,6 +203,7 @@ impl Comparer {
             }
             _ => self.expected_work.recounts += 1,
         }
+        self.expected_work.slow_outputs += u64::from(self.needs_slow_output);
         assert_eq!(self.fast.workload(), self.expected_work, "at {}", pos.to_fen());
 
         self.before = Some(*pos);
@@ -316,7 +320,7 @@ fn a_fresh_copy_remembers_nothing_and_gives_the_same_scores() {
         let mut fresh = used.fresh();
         assert_eq!(fresh.workload(), Workload::default());
         assert_eq!(fresh.evaluate(&read(fen)), net.evaluate(&read(fen)), "{fen}");
-        assert_eq!(fresh.workload(), Workload { updates: 0, recounts: 1, changed_inputs: 0 });
+        assert_eq!(fresh.workload(), Workload { recounts: 1, ..Workload::default() });
     }
 }
 

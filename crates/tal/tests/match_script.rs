@@ -410,6 +410,28 @@ fn a_match_is_resumed_only_with_the_networks_it_started_with() {
     assert!(project.exists("results/nets/DONE"));
 }
 
+#[test]
+fn a_warning_about_a_network_goes_on_record() {
+    // Such a network plays its right moves, but takes longer over them. Whoever
+    // reads the result later has to know.
+    let project = Project::new();
+    let mut slow = constant_network();
+    slow.output_weights[0][5] = 129;
+    project.write("nets/slow.talnet", &slow.to_bytes());
+    project.commit("nets");
+    let options = ["option.EvalFile=nets/slow.talnet", "option.EvalFile=nets/constant.talnet"];
+    for (id, first, second) in [("one", options[0], options[1]), ("two", options[1], options[0])] {
+        project.settle(id, "builds/tal", first, second);
+        let run = project.play(id, "");
+        assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+        let versions = project.read(&format!("results/{id}/versions.txt"));
+        let (before, after) = versions.split_once("\nengine 2: ").expect("two engines");
+        let (slow, fine) = if id == "one" { (before, after) } else { (after, before) };
+        assert!(slow.lines().any(|line| line.starts_with("  warning:    this network is slow")), "{versions}");
+        assert!(!fine.contains("warning"), "{versions}");
+    }
+}
+
 /// Ways in which the file in nets/ can change while a match is being played, for
 /// example because someone trains again or goes to another version in git.
 const WAYS_TO_CHANGE_THE_FILE: [&str; 3] = [

@@ -238,6 +238,9 @@ impl Engine {
         // (The rest of what a search remembers is wiped whenever one starts.)
         searcher.new_game();
         println!("info string evaluation: {}", describe_evaluation(&searcher.eval, &self.net_path));
+        if let Some(warning) = warning_about(&searcher.eval) {
+            println!("info string {warning}");
+        }
     }
 
     /// Runs `bench` with the switches and the evaluation now in use.
@@ -485,6 +488,17 @@ fn describe_evaluation(eval: &AnyEval, net_path: &str) -> String {
     }
 }
 
+/// What people have to know about this evaluation before they judge its speed or
+/// its results. `None` if there is nothing.
+fn warning_about(eval: &AnyEval) -> Option<String> {
+    match eval {
+        AnyEval::Pst(_) => None,
+        AnyEval::Net(net_eval) => {
+            net_eval.slow_because().map(|reason| format!("WARNING: this network is slow, because {reason}"))
+        }
+    }
+}
+
 /// Reads a network file and gets the network ready for play.
 fn load_network(path: &str) -> Result<NetEval, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
@@ -581,6 +595,9 @@ fn run_bench(depth: u32, features: Features, eval: AnyEval, eval_label: String) 
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
             println!("evaluation: {eval_label}");
+            if let Some(warning) = warning_about(&eval) {
+                println!("{warning}");
+            }
             let started = Instant::now();
             let mut total: u64 = 0;
             let mut workload = Workload::default();
