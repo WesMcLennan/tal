@@ -229,6 +229,7 @@ fn the_filter_needs_every_setting() {
         run(&settings).failed(2, clue);
     }
     run(&[all.as_slice(), &[("--input-sha256", "abc")]].concat()).failed(2, "64 hexadecimal digits");
+    run(&[all.as_slice(), &[("--input-name", "/home/ann/evals.zst")]].concat()).failed(2, "without folders");
     run(&[all.as_slice(), &[("--depth", "24")]].concat()).failed(2, "unknown option --depth");
     assert!(!folder.path("buckets").exists(), "a wrong command line must not leave anything behind");
 }

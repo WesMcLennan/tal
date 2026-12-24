@@ -57,8 +57,12 @@ tal-data survey-lichess [--stop-after N] [--blocklist FILE]
   Prints the number of lines, how many positions each rule for keeping them
   would drop, how deep the positions were searched, and whose point of view
   the scores are from. Writes no files. Fails if more than 1% of the lines
-  cannot be read, if the input was cut short, or if the point of view is not
-  clear. Do not run filter-lichess on a file that fails here.
+  cannot be read, if the input ends in the middle of a line, or if the point
+  of view is not clear. Do not run filter-lichess on a file that fails here.
+
+  A damaged download makes zstd stop early. That is noticed unless the cut
+  falls exactly between two lines. So compare the number of lines read with
+  the number of positions given on the download page.
 
   --stop-after N     read only the first N lines
   --blocklist FILE   the list made by 'tal-data blocklist'. Without it the
@@ -81,15 +85,17 @@ tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
 
   While reading, the point of view of the scores is checked against the data.
   If it contradicts the setting or is not clear, if more than 1% of the lines
-  cannot be read, or if the input was cut short, the command fails at the end
-  and the manifest says INVALID.
+  cannot be read, or if the input ends in the middle of a line, the command
+  fails at the end and the manifest says INVALID. Compare the number of lines
+  read with that of survey-lichess: it must be the same.
 
   --blocklist FILE       the list made by 'tal-data blocklist'
   --min-depth N          drop positions searched less than N deep (0 to 255)
   --point-of-view WHOSE  'white' or 'mover', as found by survey-lichess
   --seed N               decides the random choice of bucket
   --out FOLDER           where the buckets go; must be empty or not exist yet
-  --input-name TEXT      name of the file being read, for the manifest
+  --input-name TEXT      name of the file being read, without folders, for
+                         the manifest
   --input-sha256 HEX     its SHA-256 fingerprint, for the manifest
 ";
 
@@ -209,6 +215,10 @@ fn filter_lichess(args: &Args) -> Result<(), Failure> {
         if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(usage(format!("--input-sha256 needs 64 hexadecimal digits, not '{text}'")));
         }
+    }
+    // Manifests get published, and folder names can hold a person's name.
+    if settings.input_name.as_ref().is_some_and(|name| name.contains(['/', '\\'])) {
+        return Err(usage("--input-name must be the name of the file only, without folders".to_string()));
     }
     conclude(filter::run(piped_input()?, &settings).map_err(Failure::Job)?)
 }
