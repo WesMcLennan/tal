@@ -202,20 +202,17 @@ impl Network {
         self.file_form
     }
 
-    /// The numbers that stand one after another in this network's file: the rows,
-    /// the starting values of the totals, the output weights. Everything that
-    /// reads or writes a file goes through them in this order.
-    fn numbers_in_file(&self) -> impl Iterator<Item = &i16> {
+    /// The rows of numbers in this network's file, in the order of the file: the
+    /// weights of each input, the starting values of the totals, and both halves
+    /// of the output weights. Reading and writing both go by this list, so they
+    /// cannot disagree about the order.
+    fn rows_in_file(&mut self) -> Vec<&mut [i16; HIDDEN]> {
         let form = self.file_form;
-        let rows = self.feature_weights.iter().enumerate().filter(move |(input, _)| form.has_row(*input));
-        rows.flat_map(|(_, row)| row).chain(&self.feature_bias).chain(self.output_weights.iter().flatten())
-    }
-
-    /// The same numbers, to be filled in.
-    fn numbers_in_file_mut(&mut self) -> impl Iterator<Item = &mut i16> {
-        let form = self.file_form;
-        let rows = self.feature_weights.iter_mut().enumerate().filter(move |(input, _)| form.has_row(*input));
-        rows.flat_map(|(_, row)| row).chain(&mut self.feature_bias).chain(self.output_weights.iter_mut().flatten())
+        let inputs = self.feature_weights.iter_mut().enumerate();
+        let mut rows: Vec<_> = inputs.filter(|(input, _)| form.has_row(*input)).map(|(_, row)| row).collect();
+        rows.push(&mut self.feature_bias);
+        rows.extend(&mut self.output_weights);
+        rows
     }
 
     /// Reads a network from the bytes of a `.talnet` file, in either form.
@@ -263,38 +260,33 @@ impl Network {
         }
 
         let mut net = Network { file_form: form, ..Network::zeroed() };
-        for number in net.numbers_in_file_mut() {
-            *number = match form {
-                FileForm::Big => reader.i16(),
-                FileForm::Small => i16::from(reader.i8()),
-            };
+        // The numbers that only have a mark so far. (In the big form there are none.)
+        let mut marked: Vec<&mut i16> = Vec::new();
+        for number in net.rows_in_file().into_iter().flatten() {
+            if form == FileForm::Big {
+                *number = reader.i16();
+            } else {
+                *number = i16::from(reader.i8());
+                if *number == IN_THE_LIST {
+                    marked.push(number);
+                }
+            }
         }
-        net.output_bias = reader.i32();
-        if form == FileForm::Small {
-            net.read_list(&mut reader, body_end)?;
-        }
-        debug_assert_eq!(reader.at, body_end);
+        let output_bias = reader.i32();
 
-        net.check_ranges()?;
-        Ok(net)
-    }
-
-    /// Reads the list at the end of a small file, which is everything up to
-    /// `list_end`, and puts its numbers where the marks are.
-    ///
-    /// The list does not say where its numbers belong. The marks do. So it cannot
-    /// name a place that does not exist, or the same place twice.
-    fn read_list(&mut self, reader: &mut Reader, list_end: usize) -> Result<(), String> {
-        let marks = self.numbers_in_file().filter(|number| **number == IN_THE_LIST).count();
-        let list_bytes = list_end - reader.at;
-        if list_bytes != 2 * marks {
+        // The rest is the list. It does not say where its numbers belong, because
+        // the marks do. So it cannot name a place that does not exist, or the same
+        // place twice.
+        let list_bytes = body_end - reader.at;
+        if list_bytes != 2 * marked.len() {
             return Err(format!(
-                "the network file marks {marks} numbers as being in the list at its end. They take {} bytes, but \
-                 the list has {list_bytes}",
-                2 * marks
+                "the network file marks {} numbers as being in the list at its end. They take {} bytes, but the \
+                 list has {list_bytes}",
+                marked.len(),
+                2 * marked.len()
             ));
         }
-        for number in self.numbers_in_file_mut().filter(|number| **number == IN_THE_LIST) {
+        for number in marked {
             *number = reader.i16();
             if fits_in_one_byte(*number) {
                 return Err(format!(
@@ -302,7 +294,10 @@ impl Network {
                 ));
             }
         }
-        Ok(())
+        net.output_bias = output_bias;
+
+        net.check_ranges()?;
+        Ok(net)
     }
 
     /// Writes the network as a `.talnet` file, in the form it is in. `from_bytes`
@@ -314,14 +309,15 @@ impl Network {
             out.extend_from_slice(&number.to_le_bytes());
         }
         let mut list: Vec<u8> = Vec::new();
-        for number in self.numbers_in_file() {
-            match self.file_form {
-                FileForm::Big => out.extend_from_slice(&number.to_le_bytes()),
-                FileForm::Small if fits_in_one_byte(*number) => out.push(*number as u8),
-                FileForm::Small => {
-                    out.push(IN_THE_LIST as u8);
-                    list.extend_from_slice(&number.to_le_bytes());
-                }
+        // The rows of a copy, because `rows_in_file` hands them out to be changed.
+        for number in self.clone().rows_in_file().into_iter().flatten() {
+            if self.file_form == FileForm::Big {
+                out.extend_from_slice(&number.to_le_bytes());
+            } else if fits_in_one_byte(*number) {
+                out.push(*number as u8);
+            } else {
+                out.push(IN_THE_LIST as u8);
+                list.extend_from_slice(&number.to_le_bytes());
             }
         }
         out.extend_from_slice(&self.output_bias.to_le_bytes());
