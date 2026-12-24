@@ -4,6 +4,8 @@
 //! it is the score Tal's own search gave. With `--label-engine stockfish`
 //! that program scores each saved position again, and its score is stored
 //! instead. The games stay the same: the label engine never chooses a move.
+//! Training a network on another engine's scores is called "supervised
+//! learning": the answers come from a teacher.
 //!
 //! It runs as a separate program, started by this one (a "child process").
 //! We talk to it the way a chess app does, in a text language called UCI

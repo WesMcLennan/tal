@@ -270,9 +270,13 @@ WHAT IT WRITES
 EXIT CODES
   0 all went well, 1 something went wrong, 2 the command was not understood.
 
-EXAMPLE
+EXAMPLES
   tal-gen selfplay --out data/selfplay-1.bin --games 10000 --seed 1 \\
       --blocklist data/blocklist.bin --threads 5
+
+  tal-gen selfplay --out data/labelled-2.bin --games 1000 --seed 2 \\
+      --blocklist data/blocklist.bin --threads 5 \\
+      --label-engine stockfish --label-depth 8
 "
     )
 }
@@ -416,5 +420,19 @@ mod tests {
         }
         // Lines must fit a normal terminal window.
         assert!(help.lines().all(|line| line.chars().count() <= 80));
+    }
+
+    #[test]
+    fn the_examples_in_the_help_text_are_understood() {
+        let help = help();
+        let (_, examples) = help.split_once("EXAMPLES\n").unwrap();
+        // A backslash at the end of a line means that the command goes on.
+        let examples = examples.replace("\\\n", " ");
+        let commands: Vec<&str> = examples.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(commands.len(), 2);
+        for command in commands {
+            let arguments = command.trim().strip_prefix("tal-gen ").unwrap();
+            assert!(settings(arguments).blocklist.is_some(), "{command}");
+        }
     }
 }

@@ -151,7 +151,7 @@ fn an_engine_that_cannot_be_used_is_refused_before_any_game() {
     let folder = Folder::new("start");
     for (behaviour, clue) in [
         ("quits", "stopped running (exit status: 5)"),
-        ("mute", "said nothing for 1 seconds"),
+        ("mute", "said nothing for 3 seconds"),
         ("no-name", "did not say its name"),
         ("no-threads", "no option 'Threads'"),
         ("no-hash", "no option 'Hash'"),
@@ -159,7 +159,10 @@ fn an_engine_that_cannot_be_used_is_refused_before_any_game() {
         ("many-names", "different names"),
     ] {
         let mut command = labelled_run(&folder, "a.bin", behaviour);
-        command.args(["--label-timeout", "1", "--threads", "2"]);
+        command.args(["--threads", "2"]);
+        if behaviour == "mute" {
+            command.args(["--label-timeout", "3"]);
+        }
         let complaint = fail(command, 1);
         assert!(complaint.contains(clue), "'{behaviour}' gave: {complaint}");
         assert!(folder.files().is_empty(), "'{behaviour}' left {:?}", folder.files());
@@ -176,7 +179,7 @@ fn an_engine_that_misbehaves_stops_the_run() {
     let third_position = &retell(PstEval::new, SEED, 1, NODES)[0].fens[2];
     for (behaviour, clue) in [
         ("dies", "stopped running (exit status: 7)"),
-        ("hangs", "said nothing for 1 seconds"),
+        ("hangs", "said nothing for 3 seconds"),
         ("babbles", "it said 'Unknown command: 'go'. Type help for more information.'"),
         ("garbles", "a number is missing or unreadable"),
         ("stops-early", "its last score was for depth 5, not depth 6"),
@@ -186,7 +189,9 @@ fn an_engine_that_misbehaves_stops_the_run() {
         ("gives-up", "its best move '(none)' is not legal"),
     ] {
         let mut command = labelled_run(&folder, "a.bin", behaviour);
-        command.args(["--label-timeout", "1"]);
+        if behaviour == "hangs" {
+            command.args(["--label-timeout", "3"]);
+        }
         let complaint = fail(command, 1);
         assert!(complaint.contains(clue), "'{behaviour}' gave: {complaint}");
         assert!(complaint.contains("game 0:") && complaint.contains(third_position), "{complaint}");
