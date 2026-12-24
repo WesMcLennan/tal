@@ -110,6 +110,11 @@ while read -r line; do
 done
 "#;
 
+/// Where a file of the real project is. The tests only read there.
+pub fn in_real_project(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(name)
+}
+
 /// A tiny copy of the project.
 pub struct Project {
     _folder: TemporaryFolder,
@@ -123,19 +128,20 @@ impl Project {
         let root = folder.path().join("a project");
         let project = Project { _folder: folder, root };
 
-        let real_scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
         for name in [
             "build-release.sh",
             "env.sh",
             "play.sh",
+            "run-evening-queue.sh",
             "run-ladder.sh",
             "run-match.sh",
             "run-net-experiment.sh",
             "run-overnight.sh",
+            "run-v02-net.sh",
             "run-v02-steps.sh",
             "summarize-match.py",
         ] {
-            project.write_program(&format!("scripts/{name}"), &fs::read(real_scripts.join(name)).unwrap());
+            project.copy_real(&format!("scripts/{name}"));
         }
         project.write("nets/constant.talnet", &constant_network().to_bytes());
         project.write("nets/material.talnet", &material_network().to_bytes());
@@ -162,6 +168,14 @@ impl Project {
     pub fn write_program(&self, name: &str, bytes: &[u8]) {
         self.write(name, bytes);
         fs::set_permissions(self.root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Takes a file over from the real project, to the same place in this one. It
+    /// keeps its permissions: a script that nobody may start is no use here either.
+    pub fn copy_real(&self, name: &str) {
+        let (real, copy) = (in_real_project(name), self.root.join(name));
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(&real, copy).unwrap_or_else(|problem| panic!("{}: {problem}", real.display()));
     }
 
     pub fn read(&self, name: &str) -> String {
