@@ -13,7 +13,7 @@ use tal_data::blocklist::{position_key, BlockList};
 use tal_data::manifest::Manifest;
 use tal_data::mirror::mirror;
 use tal_data::point_of_view::ScoresFrom;
-use tal_data::pool::{self, Settings};
+use tal_data::pool::{self, Settings, PILE_SIZE};
 use tal_data::record::{Record, RESULT_UNKNOWN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
 use tal_data::rng::Rng;
 use tal_data::sha256::sha256;
@@ -60,12 +60,22 @@ fn three_batches(folder: &Folder, count: usize) -> Vec<Vec<Record>> {
     batches
 }
 
+const ALL: [&str; 3] = ["a.bin", "b.bin", "c.bin"];
+
 /// Runs the command on these files of the folder, with its "list.bin".
 fn pool(folder: &Folder, out: &str, more: &[&str], batches: &[&str]) -> Answer {
     let mut args = ["pool", "--out", &folder.arg(out), "--blocklist", &folder.arg("list.bin")].map(String::from).to_vec();
     args.extend(more.iter().map(|word| word.to_string()));
     args.extend(batches.iter().map(|name| folder.arg(name)));
     tal_data(&args, b"")
+}
+
+/// Does the same with all three batches and seed 3, but without the command
+/// line. So the piles can have any size.
+fn pool_with_piles_of(pile_size: u64, folder: &Folder, out: &str) {
+    let (out, blocklist) = (folder.path(out), folder.path("list.bin"));
+    let settings = Settings { out, seed: 3, blocklist, validation_files: 0, pile_size };
+    pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
 }
 
 /// What must become of some batches.
@@ -116,16 +126,9 @@ fn every_position_is_in_the_pool_exactly_once() {
         assert!(*blocked > 50 && *far_apart > 50 && repeats - far_apart > 200, "{:?}", expected.dropped);
     }
 
-    pool(&folder, "pool.bin", &["--seed", "3"], &["a.bin", "b.bin", "c.bin"]).ok();
+    pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
     // The same with many piles, which need less memory.
-    let settings = Settings {
-        out: folder.path("piles.bin"),
-        seed: 3,
-        blocklist: folder.path("list.bin"),
-        validation_files: 0,
-        pile_size: 500,
-    };
-    pool::run(&["a.bin", "b.bin", "c.bin"].map(|name| folder.path(name)), &settings).unwrap();
+    pool_with_piles_of(500, &folder, "piles.bin");
 
     for out in ["pool.bin", "piles.bin"] {
         assert!(sorted(records(&folder.read(out))) == sorted(expected.training.clone()), "{out}");
@@ -140,8 +143,20 @@ fn every_position_is_in_the_pool_exactly_once() {
         }
         assert_eq!(manifest.number("records"), Ok(expected.training.len() as u64));
     }
-    // The number of piles is part of the recipe.
-    assert!(folder.read("pool.bin") != folder.read("piles.bin"));
+}
+
+#[test]
+fn the_size_of_the_piles_is_fixed() {
+    // It decides the order of the pool, just as the seed does. With another
+    // size, old pools could no longer be made again from their seeds.
+    assert_eq!(PILE_SIZE, 2_000_000);
+    let folder = Folder::new("batches-piles");
+    three_batches(&folder, 1_000);
+    pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
+    pool_with_piles_of(PILE_SIZE, &folder, "same.bin");
+    pool_with_piles_of(500, &folder, "other.bin");
+    assert!(folder.read("pool.bin") == folder.read("same.bin"));
+    assert!(folder.read("pool.bin") != folder.read("other.bin"));
 }
 
 /// A record of this position with this score.
@@ -194,14 +209,14 @@ fn the_pool_depends_on_the_batches_and_the_seed_alone() {
     three_batches(&folder, 2_000);
     // The same files once more, in another folder.
     fs::create_dir(folder.path("copies")).unwrap();
-    for name in ["a.bin", "b.bin", "c.bin"] {
+    for name in ALL {
         for name in [name.to_string(), format!("{name}.manifest.txt")] {
             fs::copy(folder.path(&name), folder.path(&format!("copies/{name}"))).unwrap();
         }
     }
-    pool(&folder, "1/pool.bin", &["--seed", "3"], &["a.bin", "b.bin", "c.bin"]).ok();
+    pool(&folder, "1/pool.bin", &["--seed", "3"], &ALL).ok();
     pool(&folder, "2/pool.bin", &["--seed", "3"], &["copies/c.bin", "a.bin", "copies/b.bin"]).ok();
-    pool(&folder, "3/pool.bin", &["--seed", "4"], &["a.bin", "b.bin", "c.bin"]).ok();
+    pool(&folder, "3/pool.bin", &["--seed", "4"], &ALL).ok();
     assert!(folder.read("1/pool.bin") == folder.read("2/pool.bin"));
     assert_eq!(folder.read_text("1/pool.bin.manifest.txt"), folder.read_text("2/pool.bin.manifest.txt"));
     // Another seed: the same records in another order.
@@ -225,14 +240,7 @@ fn a_pool_from_batches_is_really_in_random_order() {
     }
     // In one pile, in a few, and in as many as there can be.
     for (pile_size, out) in [(1_000_000, "one.bin"), (4_000, "five.bin"), (1, "many.bin")] {
-        let settings = Settings {
-            out: folder.path(out),
-            seed: 3,
-            blocklist: folder.path("list.bin"),
-            validation_files: 0,
-            pile_size,
-        };
-        pool::run(&["a.bin", "b.bin", "c.bin"].map(|name| folder.path(name)), &settings).unwrap();
+        pool_with_piles_of(pile_size, &folder, out);
         let order: Vec<usize> = records(&folder.read(out))
             .iter()
             .filter_map(|record| match places[record].as_slice() {
@@ -333,7 +341,7 @@ fn a_small_pool_from_batches_comes_out_as_worked_out_elsewhere() {
         validation_files: 1,
         pile_size: 150,
     };
-    let report = pool::run(&["a.bin", "b.bin", "c.bin"].map(|name| folder.path(name)), &settings).unwrap();
+    let report = pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
     let pool = folder.read("pool.bin");
     let scores: Vec<i16> = pool.chunks(32).take(10).map(|r| i16::from_le_bytes([r[24], r[25]])).collect();
     assert_eq!(scores, [641, -413, 404, -198, -684, -805, -647, 650, 283, 157], "{report}");
@@ -444,7 +452,7 @@ fn no_blocked_position_gets_into_a_pool() {
     three_batches(&folder, 2_000);
     let stats = |name: &str| tal_data(&["stats", &folder.arg(name), "--blocklist", &folder.arg("list.bin")], b"");
     stats("a.bin").failed(1, "hold a position that is on the block-list");
-    pool(&folder, "pool.bin", &["--seed", "3"], &["a.bin", "b.bin", "c.bin"]).ok();
+    pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
     let report = stats("pool.bin").ok().out;
     assert!(report.contains("\nOn the block-list: 0\n"), "{report}");
 }
@@ -461,8 +469,6 @@ fn refused(name: &str, spoil: impl Fn(&Folder), batches: &[&str], clue: &str) {
         assert!(!folder.path(file).exists(), "{file} was left behind");
     }
 }
-
-const ALL: [&str; 3] = ["a.bin", "b.bin", "c.bin"];
 
 /// Changes the data of batch b. Its manifest stays as it is.
 fn data(change: impl Fn(&mut Vec<u8>)) -> impl Fn(&Folder) {
