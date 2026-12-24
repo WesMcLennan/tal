@@ -1,0 +1,1 @@
+KEPT: the test said PASS and was clean (attempt 1 of 1 listed in nets/README.md; at a 5% error rate about one useless network in twenty passes). Losses on time by the other side, which counted as wins: 0.

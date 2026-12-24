@@ -1,0 +1,27 @@
+{
+  "match": "net-a1-sprt",
+  "engine1": "Tal-net-a1",
+  "engine2": "Tal-handtyped",
+  "games_expected": 4000,
+  "games_played": 208,
+  "games_unfinished": 0,
+  "wins": 182,
+  "draws": 15,
+  "losses": 11,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 1,
+  "score": 0.9110576923076923,
+  "elo": 404.17499436043107,
+  "elo_low": 341.1507435274681,
+  "elo_high": 494.5948244709255,
+  "sprt": {
+    "verdict": "PASS",
+    "llr": 2.95,
+    "lower": -2.94,
+    "upper": 2.94,
+    "elo0": 0.0,
+    "elo1": 10.0
+  },
+  "matches_referee_count": true
+}

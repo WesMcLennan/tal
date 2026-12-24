@@ -382,3 +382,42 @@ strength measurement.**
 - Played 24 December 2026, 15:00 to 15:05, with no helpers and no other
   match. The main chat looked in from about 15:00 to 15:02 to write up v0.2
   step 2.
+
+Attempt 1, the sequential test: **PASS. The network is kept.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Sequential test |
+|---|---|---|---|---|---|---|---|
+| `net-a1-sprt` | Tal-net-a1 | Tal-handtyped | 10+0.1 | 208 | 182 / 15 / 11 | 91.1% | PASS: evidence score (LLR) 2.95, a pass needs 2.94 |
+
+- The question was whether the network is better than the hand-typed
+  evaluation at all: the test weighs "no gain" against "a gain of 10 Elo".
+  It stopped after 208 of at most 4,000 games with a PASS. A useless network
+  would still pass a test like this about 5 times in 100.
+- By the plan, a PASS in a clean test means the network is **kept**: it
+  replaces the hand-typed evaluation as the version to beat. Kept is not
+  yet shown. Only the 400-game confirmation match, which is played next,
+  allows the sentence "training made Tal stronger", and the outside check
+  against Stockfish comes after that.
+- **The size of the gain is not claimed from this test**, by the same rule
+  as for the search steps. What can be said without an Elo figure, from the
+  referee's count of pairs: each of 104 openings was played once with each
+  colour, and the network side lost none of these pairs. It won both games
+  78 times, won one and drew one 15 times, and won one and lost one 11
+  times.
+- No crashes, illegal moves or losses on time by either side. Our count of
+  the saved games agrees with the referee's own count, and the referee's
+  closing lines give the same verdict (LLR 2.95, "H1 was accepted"). One
+  game was still being played with its pair unfinished when the test
+  stopped. It is in `games.pgn` and does not count: 209 saved, 208 counted.
+- The network side searched 5.72 million positions a second, the hand-typed
+  side 6.68 million. Speed check in blocks of 20 games
+  (`scripts/report-match.py`): no block of either side was more than 10% away
+  from its median.
+- Played 24 December 2026, 15:05 to 15:47, in one sitting, with no helpers
+  and no other match. The main chat looked in from about 15:05 to 15:07 to
+  write up the trial, and once more at 15:39.
+- Honest limits. Both sides are the same program, and two versions of one
+  engine share blind spots, so a match against itself can make a gain look
+  bigger than it is against others. The outside check is against
+  Stockfish 19, which was also the network's teacher, so it is not a wholly
+  independent judge. And this is one network from one training run.
