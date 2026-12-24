@@ -312,3 +312,35 @@ steps.**
   write up step 0. Speed check in blocks of 20 games
   (`scripts/report-match.py`): no block of either side was more than 10% away
   from its median.
+
+Step 2, late-move reductions with principal variation search
+(`UseLateMoveReductions`): **PASS. Switched on for the later steps.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Sequential test |
+|---|---|---|---|---|---|---|---|
+| `v0.2-step2-lmr` | Tal-dev-with-lmr | Tal-dev-without-lmr | 8+0.08 | 120 | 67 / 33 / 20 | 69.6% | PASS: evidence score (LLR) 2.96, a pass needs 2.94 |
+
+- What was tested: late-move reductions. The engine looks at moves in order
+  of how promising they seem. Moves far down the list are searched less deep
+  at first, and properly only if that quick look says they might be good.
+  Principal variation search goes with it: after the first move, the others
+  are only asked "is this better than what I already have?", which is
+  cheaper than working out their exact value. The two were declared one step
+  in advance. This is a **code change**, not training.
+- One program played itself, with null move on for both sides (it passed
+  step 1) and this switch as the only difference.
+- The test stopped after 120 of at most 4,000 games. As in step 1: the games
+  fit "a gain of 20 Elo" much better than "no gain at all", a change that
+  brings no gain would still pass about 5 times in 100, and **the size of
+  the gain is not claimed** from a test that stops when convinced.
+- No crashes, illegal moves or losses on time. Our count of the saved games
+  agrees with the referee's own count, and the referee's closing lines give
+  the same verdict (LLR 2.96, "H1 was accepted"). The 120 games are 60 whole
+  pairs.
+- Played 24 December 2026, 14:39 to 15:00, in one sitting, with no helpers
+  and no other match. The main chat looked in from about 14:39 to 14:41 to
+  write up step 1. Speed check in blocks of 20 games
+  (`scripts/report-match.py`): no block of either side was more than 10% away
+  from its median.
+- Steps 3 to 5 are played later in the same chain of matches, after the
+  first test of a neural network.

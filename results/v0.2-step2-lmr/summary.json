@@ -1,0 +1,27 @@
+{
+  "match": "v0.2-step2-lmr",
+  "engine1": "Tal-dev-with-lmr",
+  "engine2": "Tal-dev-without-lmr",
+  "games_expected": 4000,
+  "games_played": 120,
+  "games_unfinished": 0,
+  "wins": 67,
+  "draws": 33,
+  "losses": 20,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 0,
+  "score": 0.6958333333333333,
+  "elo": 143.75744441085095,
+  "elo_low": 91.11313503655694,
+  "elo_high": 203.56204486640164,
+  "sprt": {
+    "verdict": "PASS",
+    "llr": 2.96,
+    "lower": -2.94,
+    "upper": 2.94,
+    "elo0": 0.0,
+    "elo1": 20.0
+  },
+  "matches_referee_count": true
+}

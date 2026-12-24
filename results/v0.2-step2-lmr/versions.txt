@@ -1,0 +1,16 @@
+match:        v0.2-step2-lmr
+started:      2026-12-24 14:39:10 UTC
+settings:     matches/v0.2-step2-lmr.conf at git commit 57755b27138ee1e4657f4f2cc758728d42f3f4c4
+engine 1:     Tal-dev-with-lmr
+  program:    builds/tal-v0.2-dev
+  reports as: id name Tal 0.2.0-dev
+  sha256:     a1c732509f5b8f8a1a713a38d2bb15fd648ccf43ba599c1f9dd614519aadce3b
+  built from: git commit 53b5772d16f5451f0664233dfec5006afbde30da
+engine 2:     Tal-dev-without-lmr
+  program:    builds/tal-v0.2-dev
+  reports as: id name Tal 0.2.0-dev
+  sha256:     a1c732509f5b8f8a1a713a38d2bb15fd648ccf43ba599c1f9dd614519aadce3b
+  built from: git commit 53b5772d16f5451f0664233dfec5006afbde30da
+referee:      fastchess alpha 1.8.3 20261107-d7b47e8
+openings:     openings/8moves_v3.pgn sha256 5835239f88cc2c7511b177c32392a69f3ede21819cf0616f80a7f907cd21d17e
+computer:     Apple A18 Pro, macOS 27.2.1
