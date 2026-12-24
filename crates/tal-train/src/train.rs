@@ -56,13 +56,17 @@ const SHOW_PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
 /// Starts a new run.
 pub fn start(options: &Options, given: &Given) -> Result<(), String> {
-    let settings = given.for_new_run()?;
-    check_stop_after(options, &settings, 0)?;
     refuse_a_used_folder(&options.run)?;
     let program = Program::running()?;
     let mut data = DataFile::open(&options.data)?;
-    let split = Split::new(data.examples(), settings.train, settings.validation)?;
     let manifests = Manifests::find(&options.data, std::env::var("HOME").ok().as_deref())?;
+    let set_aside = manifests.validation_set(data.examples())?;
+    let settings = given.or_validation(set_aside).for_new_run()?;
+    check_stop_after(options, &settings, 0)?;
+    let split = Split::new(data.examples(), settings.train, settings.validation)?;
+    if let Some(set) = set_aside {
+        split.respects(set).map_err(|e| format!("this does not fit the manifest of {}: {e}", data.name()))?;
+    }
     say!("Checking the data file ({} examples) ...", grouped(data.examples()));
     let (origin_is_known, origin) = manifests.compare(&mut data)?;
     let blocklist = read_blocklist(options)?;
@@ -126,7 +130,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     if state.artificial_examples() > 0 {
         log.warning(ARTIFICIAL_WARNING)?;
     }
-    for note in notes_about_the_data(&state, &split) {
+    for note in notes_about_the_data(&state, &split, set_aside) {
         log.line(&format!("# {note}"))?;
     }
     log_overlap(&mut log, &overlap)?;
@@ -400,8 +404,9 @@ fn read_blocklist(options: &Options) -> Result<Option<Blocked>, String> {
     Ok(Some(Blocked { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), list }))
 }
 
-/// What a reader of the log should know about the data.
-fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
+/// What a reader of the log should know about the data. `set_aside` is the size
+/// of the validation set that the data file's manifest names.
+fn notes_about_the_data(state: &Checkpoint, split: &Split, set_aside: Option<u64>) -> Vec<String> {
     let settings = &state.settings;
     let mut notes = Vec::new();
     let used = state.train.examples;
@@ -421,7 +426,13 @@ fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
             grouped(unused)
         ));
     }
-    notes.push(format!("Validation on {} examples from the end of the data file.", grouped(state.validation.examples)));
+    let meant = match set_aside {
+        Some(set) if set == state.validation.examples => " They are the validation set that its manifest names.",
+        Some(_) => " They are a part of the validation set that its manifest names.",
+        None => "",
+    };
+    let count = grouped(state.validation.examples);
+    notes.push(format!("Validation on {count} examples from the end of the data file.{meant}"));
     notes.push(format!(
         "Examples that do not say how the game ended: {} of {} for training, {} of {} for validation. \
          They use the score alone, whatever lambda is.",

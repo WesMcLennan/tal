@@ -309,6 +309,18 @@ shuffled pool using little memory (the laptop has 8 GB).
 - **Validation set:** the last 1,000,000 records. Never trained on. Used only
   to watch for memorising.
 
+Self-play batches (5.7) are joined by `tal-data pool` instead. There the
+validation set is whole batches (`--validation-files N`), never single
+positions: positions of one game are nearly copies of each other, so the loss
+on single ones also falls when the network only memorises. The batches that
+were kept apart are the last records of the pool.
+
+Both commands write a manifest next to the pool, `<pool>.manifest.txt`. The
+trainer refuses a pool that does not fit it (`status`, `bytes`, `sha256`). It
+also reads the line `validation set, records at the end: N` there: N is the
+default for its setting `--val`, and a number that would mix the validation set
+with the training examples is refused.
+
 ### 5.7 Second source: Tal's own games (`tal-gen`)
 
 Needed later for the play-train-test loop, and as the fallback for round 1 if

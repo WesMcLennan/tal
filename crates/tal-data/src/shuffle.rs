@@ -19,7 +19,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use crate::buckets::{bucket_path, rng_for, Contents, Fingerprint, BUCKETS, MANIFEST_NAME};
-use crate::manifest::{bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID};
+use crate::manifest::{
+    bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID, VALIDATION_LINE,
+};
 use crate::overlap::seen_before;
 use crate::pretty::{percent, with_commas};
 use crate::record::RECORD_BYTES;
@@ -63,7 +65,7 @@ pub fn run(folder: &Path, seed: u64, out: &Path, validation_set: u64) -> Result<
         manifest.add("records", contents.total());
         manifest.add("bytes", contents.total() * RECORD_BYTES as u64);
         manifest.add("sha256", &sha256);
-        manifest.add("validation set, records at the end", validation_set);
+        manifest.add(VALIDATION_LINE, validation_set);
         manifest.add(
             "positions in it that also occur before it",
             overlap.map_or("not counted, there is nothing before it".to_string(), |count| count.to_string()),

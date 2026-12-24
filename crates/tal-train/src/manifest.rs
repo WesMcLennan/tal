@@ -14,12 +14,18 @@
 //! the data was made from. If there is a file of that name in the folder, it
 //! is copied too. It cannot be compared with anything, and the record says
 //! that it is about the folder.
+//!
+//! One more thing is taken from a manifest: how many examples at the end of the
+//! file are its **validation set**. In a pool of self-play games these come from
+//! whole games that are nowhere else in the file. Any other number would mix
+//! the two parts, and then the validation loss looks better than it is.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use tal_core::nnue::RunningChecksum;
+use tal_data::manifest::VALIDATION_LINE;
 use tal_data::sha256::Sha256;
 
 use crate::data::DataFile;
@@ -71,6 +77,18 @@ impl Manifests {
             Some(what) => (true, format!("{name} gives the same {what} as the data file has")),
             None => (false, format!("{name} gives no checksum, so it may belong to another file")),
         })
+    }
+
+    /// How many examples at the end of the data file are meant for validation,
+    /// if its manifest says so. `examples` is how many there are in the file. If
+    /// that is not more than the validation set, the file is only a small sample
+    /// that cannot be divided in this way, and the answer is `None`.
+    pub fn validation_set(&self, examples: u64) -> Result<Option<u64>, String> {
+        let Some(manifest) = &self.own else { return Ok(None) };
+        // The last such line is about the finished file, as in `compare`.
+        let Some((name, value)) = manifest.lines(&[VALIDATION_LINE]).next_back() else { return Ok(None) };
+        let set = value.parse().map_err(|_| format!("{}: '{name}: {value}' is not a number", manifest.name))?;
+        Ok(Some(set).filter(|set| (1..examples).contains(set)))
     }
 }
 
@@ -215,6 +233,31 @@ mod tests {
         // Nothing to compare, or only the size: that proves nothing.
         assert_eq!(compare("made by hand on a rainy day\n"), Ok(None));
         assert_eq!(compare("bytes: 96\n"), Ok(None));
+    }
+
+    #[test]
+    fn the_size_of_the_validation_set_is_read() {
+        // The file has 100 examples.
+        let read = |text: &str| Manifests { own: Some(manifest(text)), folder: None }.validation_set(100);
+        let line = |value: &str| format!("[pool]\nvalidation set, records at the end: {value}\nbytes: 3200\n");
+        assert_eq!(read(&line("30")), Ok(Some(30)));
+        assert_eq!(read(&line("1")), Ok(Some(1)));
+        assert_eq!(read(&line("99")), Ok(Some(99)));
+        // A sample too small for the validation set that the rules ask for.
+        assert_eq!(read(&line("100")), Ok(None));
+        assert_eq!(read(&line("1000000")), Ok(None));
+        // No games were kept apart, or nobody says anything about it.
+        assert_eq!(read(&line("0")), Ok(None));
+        assert_eq!(read("[pool]\nvalidation set: none, the last records come from the same games\n"), Ok(None));
+        assert_eq!(read("seed = 1\n"), Ok(None));
+        assert_eq!(Manifests { own: None, folder: Some(manifest(&line("30"))) }.validation_set(100), Ok(None));
+        // If the manifest quotes that of an earlier step, the end counts.
+        assert_eq!(read(&format!("{}\n{}", line("30"), line("40"))), Ok(Some(40)));
+
+        for wrong in ["", "many", "-5", "30.0"] {
+            let error = read(&line(wrong)).unwrap_err();
+            assert!(error.contains("data.bin.manifest.txt") && error.contains("not a number"), "{wrong}: {error}");
+        }
     }
 
     #[test]

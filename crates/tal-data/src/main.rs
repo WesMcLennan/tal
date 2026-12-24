@@ -159,9 +159,10 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
   The trainer judges the network by the last records of the pool, which it does
   not train on. They mean little if they come from the same games as the rest.
   With --validation-files, whole batches are kept apart and put at the end. The
-  report says which number tal-train then needs as --val. Pools that keep the
-  same batches apart, with the same block-list and seed, end with exactly the
-  same records. So networks trained on them can be compared by their loss there.
+  manifest says how many records that are, and tal-train goes by it. Pools that
+  keep the same batches apart, with the same block-list and seed, end with
+  exactly the same records. So networks trained on them can be compared by their
+  loss there.
 
   FILE.manifest.txt says how the pool was made. 30 million records take about
   250 MB of memory. The batches that are kept apart need their size on top.

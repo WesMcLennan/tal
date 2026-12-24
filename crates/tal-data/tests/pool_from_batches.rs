@@ -276,7 +276,7 @@ fn whole_batches_can_be_kept_apart() {
     assert!(seen(training).is_disjoint(&seen(validation)));
 
     let count = validation.len();
-    assert!(report.contains(&format!("Give tal-train this option: --val {count}\n")), "{report}");
+    assert!(report.contains(&format!("(it would be --val {count})\n")), "{report}");
     assert!(report.contains("Kept apart for it: c.bin\n"), "{report}");
     let expected = format!(
         "\nvalidation set, inputs kept apart for it: c.bin\nvalidation set, records at the end: {count}\n\

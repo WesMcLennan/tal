@@ -38,6 +38,11 @@ pub const VALID: &str = "VALID";
 pub const INVALID: &str = "INVALID";
 pub const INCOMPLETE: &str = "INCOMPLETE";
 
+/// The name of the line in a pool's manifest that says how many records are its
+/// validation set. They are the last ones. `tal-train` looks for this line, so
+/// that nobody has to copy the number by hand.
+pub const VALIDATION_LINE: &str = "validation set, records at the end";
+
 /// The program that is running, to say in a manifest what made the data.
 ///
 /// The version number is not enough for that. It only changes with a release,

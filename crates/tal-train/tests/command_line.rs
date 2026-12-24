@@ -7,6 +7,7 @@
 //!
 //! All data here is artificial (see `artificial.rs`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{pipe, Seek, SeekFrom, Write};
 use std::process::{Command, Stdio};
@@ -19,18 +20,28 @@ use tal_core::nnue::{checksum, Network};
 use tal_core::position::Position;
 use tal_data::blocklist::{record_key, BlockList};
 use tal_data::input::InputFile;
+use tal_data::mirror::seen_by_the_network;
 use tal_data::point_of_view::ScoresFrom;
-use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
+use tal_data::record::{
+    Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_STOCKFISH_LABELLED,
+};
 use tal_data::rng::Rng;
 use tal_data::sha256::sha256;
-use tal_data::{filter, shuffle};
+use tal_data::{filter, pool, shuffle};
 use tal_train::checkpoint::{self, Checkpoint};
 use tal_train::data::DataFile;
+use tal_train::log::grouped;
 use tal_train::recipe;
 use tal_train::validation::{average_loss, decimal_answer};
 
+/// Batches like those of `tal-gen`. The tests of `tal-data pool` use more of
+/// this file than the ones here.
+#[path = "../../tal-data/tests/common/batches.rs"]
+#[allow(dead_code)]
+mod batches;
 #[path = "../src/testing.rs"]
 mod testing;
+use batches::write_batch;
 use testing::TempFolder;
 
 /// These tests start programs that use up to three threads each. Taking turns
@@ -1242,11 +1253,12 @@ fn a_pool_made_by_tal_data_can_be_trained_on() {
     let kept = read_records(&folder, "pool.bin").len();
     assert!(kept > 9_000, "{kept}");
 
-    let settings = "--seed 1 --blocklist list.bin --val 500 --batch 500 --passes 1 --threads 2";
+    let settings = "--seed 1 --blocklist list.bin --batch 500 --passes 1 --threads 2";
     succeeds(&folder, &format!("train --data pool.bin --run run {settings}"));
     let config = fs::read_to_string(folder.path("run/config.txt")).unwrap();
     for line in [
         "manifest = pool.bin.manifest.txt gives the same SHA-256 checksum as the data file has",
+        "validation_examples = 500",
         &format!("training_source_1 = {} (Lichess evaluations)", kept - 500),
         "| [filter-lichess]",
         "| input name: lichess.jsonl.zst",
@@ -1255,6 +1267,72 @@ fn a_pool_made_by_tal_data_can_be_trained_on() {
     ] {
         assert!(config.lines().any(|found| found == line), "no line '{line}' in:\n{config}");
     }
+}
+
+/// The same for self-play. Such a pool ends with the positions of whole batches
+/// that were kept apart, so their games are nowhere else in it. Its manifest
+/// says how many positions that are, and the trainer goes by it.
+#[test]
+fn a_pool_of_self_play_is_divided_where_its_manifest_says() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("batches");
+    harmless_blocklist(&folder, "list.bin");
+    let names = ["a.bin", "b.bin", "c.bin"];
+    for ((name, games), seed) in names.iter().zip(whole_games(60).chunks(20)).zip(1001..) {
+        let labelled = |record| Record { result: RESULT_WIN, source: SOURCE_STOCKFISH_LABELLED, ..record };
+        let records: Vec<Record> = games.concat().into_iter().map(labelled).collect();
+        write_batch(&folder.path(name), seed, &records);
+    }
+    let settings = pool::Settings {
+        out: folder.path("pool.bin"),
+        seed: 1,
+        blocklist: folder.path("list.bin"),
+        validation_files: 1,
+        pile_size: pool::PILE_SIZE,
+    };
+    pool::run(&names.map(|name| folder.path(name)), &settings).unwrap();
+    // The last batch was kept apart, all of it, except that a position comes
+    // only once.
+    let apart = read_records(&folder, "c.bin").iter().map(seen_by_the_network).collect::<HashSet<u64>>().len();
+    let others = read_records(&folder, "pool.bin").len() - apart;
+    assert!(apart > 900 && others > 1800, "{apart} and {others}");
+
+    // Nobody has to give the number.
+    let settings = "--data pool.bin --seed 1 --blocklist list.bin --batch 100 --passes 1 --threads 2";
+    let read = |name: &str| fs::read_to_string(folder.path(name)).unwrap();
+    succeeds(&folder, &format!("train --run run {settings}"));
+    let config = read("run/config.txt");
+    for line in [
+        "manifest = pool.bin.manifest.txt gives the same SHA-256 checksum as the data file has",
+        &format!("training_examples = {others}"),
+        &format!("training_source_3 = {others} (Stockfish-labelled)"),
+        "training_result_unknown = 0",
+        &format!("validation_examples = {apart}"),
+        &format!("validation_positions_also_trained_on = 0 of {apart}"),
+        "| [pool]",
+        "| validation set, inputs kept apart for it: c.bin",
+    ] {
+        assert!(config.lines().any(|found| found == line), "no line '{line}' in:\n{config}");
+    }
+    let log = read("run/log.txt");
+    let whole = format!("# Validation on {} examples from the end of the data file. ", grouped(apart as u64));
+    assert!(log.contains(&(whole + "They are the validation set that its manifest names.\n")), "{log}");
+    assert!(!log.contains("come from the same games"), "{log}");
+    let out = succeeds(&folder, "baseline --data pool.bin --threads 2");
+    assert!(out.contains(&format!("on the last {} examples of pool.bin", grouped(apart as u64))), "{out}");
+
+    // A number that is wrong by one already mixes the two parts.
+    for (wrong, problem) in [(apart + 1, "would be used for validation"), (apart - 1, "would be trained on")] {
+        let error = fails(&folder, 1, &format!("train --run wrong {settings} --val {wrong}"));
+        assert!(error.contains("does not fit the manifest of pool.bin: 1 of the examples"), "{error}");
+        assert!(error.contains(problem) && error.contains(&format!("or use --val {apart}\n")), "{error}");
+        assert!(!folder.path("wrong").exists(), "a refused run left a folder behind");
+    }
+    // The right number may be given, and so may less of both parts.
+    succeeds(&folder, &format!("train --run right {settings} --val {apart}"));
+    assert_same_checkpoints(&folder, "run", "right", 1);
+    succeeds(&folder, &format!("train --run less {settings} --train 500 --val 100"));
+    assert!(read("less/log.txt").contains("They are a part of the validation set that its manifest names.\n"));
 }
 
 #[test]

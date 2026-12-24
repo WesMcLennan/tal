@@ -55,7 +55,9 @@ use std::path::{Path, PathBuf};
 use crate::batch::Batch;
 use crate::blocklist::BlockList;
 use crate::buckets::{rng_for, Fingerprint};
-use crate::manifest::{bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID};
+use crate::manifest::{
+    bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID, VALIDATION_LINE,
+};
 use crate::mirror::seen_by_the_network;
 use crate::openings::load_list;
 use crate::pretty::{percent, with_commas};
@@ -359,10 +361,11 @@ impl Contents {
 
 /// The pool's manifest.
 ///
-/// tal-train reads three of its lines: `status` has to be VALID, and `bytes`
-/// and `sha256` have to fit the pool. The names tal-gen has for the last two,
+/// tal-train reads four of its lines. `status` has to be VALID, and `bytes` and
+/// `sha256` have to fit the pool. The names tal-gen has for these two,
 /// `data_bytes` and `data_checksum_fnv1a`, mean the same to it. So no line
-/// about something else, such as a batch, may have one of these five names.
+/// about something else, such as a batch, may have one of these five names. The
+/// fourth line gives the size of the validation set (`VALIDATION_LINE`).
 ///
 /// tal-train copies the whole manifest into the record of a training run,
 /// which will be public. So no folder names may be in it.
@@ -413,7 +416,7 @@ fn describe(
         0 => manifest.add("validation set", "none, the last records come from the same games as the others"),
         files => {
             manifest.add("validation set, inputs kept apart for it", names(&inputs[..files]));
-            manifest.add("validation set, records at the end", pool.validation);
+            manifest.add(VALIDATION_LINE, pool.validation);
             manifest.add("validation set, sha256 of these records", &contents.validation_sha256);
         }
     }
@@ -468,7 +471,8 @@ fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
             .to_string(),
         files => format!(
             "the last {} records, {} of the pool. None of their positions\n\
-             is in the rest of the pool. Give tal-train this option: --val {}\n\
+             is in the rest of the pool. tal-train knows this from the manifest, so it needs\n\
+             no --val (it would be --val {})\n\
              Kept apart for it: {}",
             with_commas(pool.validation),
             percent(pool.validation, pool.contents.records),

@@ -46,6 +46,12 @@ pub struct Given {
 }
 
 impl Given {
+    /// If the size of the validation set was not mentioned, takes the one that
+    /// the data file's manifest names (`Manifests::validation_set`), if it does.
+    pub fn or_validation(self, set: Option<u64>) -> Given {
+        Given { validation: self.validation.or(set), ..self }
+    }
+
     /// Fills in the defaults for a new run. There is no default seed: it has
     /// to be chosen, so that nobody forgets that it is part of the recipe.
     pub fn for_new_run(&self) -> Result<Settings, String> {
@@ -166,6 +172,21 @@ mod tests {
         assert_eq!((settings.first_rate, settings.last_rate), (0.5, 0.25));
         assert_eq!((settings.decay, settings.lambda), (0.0, 0.75));
         assert!(given.must_agree_with(&settings).is_ok());
+    }
+
+    #[test]
+    fn the_validation_set_of_the_data_file_is_the_default() {
+        let validation = |given: Given, set| given.or_validation(set).for_new_run().unwrap().validation;
+        assert_eq!(validation(with_seed(), Some(300)), 300);
+        assert_eq!(validation(with_seed(), None), 1_000_000);
+        // Whoever asks for another number gets it. Whether it makes sense is
+        // up to `Split::respects`.
+        let given = Given { validation: Some(20), ..with_seed() };
+        assert_eq!(validation(given, Some(300)), 20);
+        assert_eq!(validation(given, None), 20);
+        // Nothing else is touched.
+        assert_eq!(given.or_validation(Some(300)), given);
+        assert_eq!(with_seed().or_validation(Some(300)), Given { validation: Some(300), ..with_seed() });
     }
 
     #[test]

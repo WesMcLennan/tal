@@ -326,6 +326,25 @@ impl Split {
         let first_validation = examples - validation;
         Ok(Split { train: 0..train.min(first_validation), validation: first_validation..examples })
     }
+
+    /// Refuses to mix two parts that the maker of the data file kept apart:
+    /// the last `set` examples are for validation, everything before them is
+    /// for training. Using only some of either part is fine.
+    pub fn respects(&self, set: u64) -> Result<(), String> {
+        let border = self.validation.end - set;
+        let problem = if self.train.end > border {
+            format!("{} of the examples it keeps for validation would be trained on", self.train.end - border)
+        } else if self.validation.start < border {
+            let mixed = border - self.validation.start;
+            format!("{mixed} of the examples it means for training would be used for validation")
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "{problem}. The two parts must not be mixed, because positions from the same games can be on both sides, \
+             and then the validation loss looks better than it is. Leave out --val, or use --val {set}"
+        ))
+    }
 }
 
 /// How the examples of one pass are cut into batches.
@@ -506,6 +525,27 @@ mod tests {
                     assert_eq!(s.validation.end - s.validation.start, validation);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_was_kept_apart_is_not_mixed() {
+        // The last 30 of 100 examples are meant for validation.
+        let check = |train, validation| Split::new(100, train, validation).unwrap().respects(30);
+        // All of both parts, and less of the one, the other or both.
+        for (train, validation) in [(70, 30), (50_000_000, 30), (10, 30), (70, 1), (69, 10), (1, 1)] {
+            assert_eq!(check(train, validation), Ok(()), "{train} and {validation}");
+        }
+        for (train, validation, problem) in [
+            // One more than there are, on either side.
+            (71, 29, "1 of the examples it keeps for validation would be trained on"),
+            (69, 31, "1 of the examples it means for training would be used for validation"),
+            // Fewer for validation, and all others for training.
+            (50_000_000, 10, "20 of the examples it keeps for validation would be trained on"),
+            (50_000_000, 90, "60 of the examples it means for training would be used for validation"),
+        ] {
+            let error = check(train, validation).unwrap_err();
+            assert!(error.starts_with(problem) && error.ends_with("or use --val 30"), "{error}");
         }
     }
 

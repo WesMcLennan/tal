@@ -46,10 +46,15 @@ tal-train train --data <file> --run <folder> --seed <number>
                            (default 50000000; if the file has fewer, all but
                            the validation examples)
       --val <count>        examples to set aside for validation, from the end
-                           of the file (default 1000000). They should come from
-                           games that are nowhere else in the file, because
-                           positions from one game are nearly copies of each
-                           other. The log gives a warning if many do not
+                           of the file. A pool made by tal-data names its
+                           validation set in its manifest. That number is the
+                           default then, and one that would mix the set with
+                           the training examples is refused. For other files
+                           the default is 1000000. The examples should come
+                           from games that are nowhere else in the file,
+                           because positions from one game are nearly copies
+                           of each other. The log gives a warning if many do
+                           not
       --passes <count>     how often to go through the examples (default 20)
       --batch <count>      examples per change of the weights (default 16384).
                            If that does not divide evenly, all batches are made
@@ -98,7 +103,7 @@ tal-train baseline --data <file>
     network with, and that of always answering \"equal\". As with train, the
     file must fit its manifest if it has one.
       --val <count>        validation examples, from the end of the file
-                           (default 1000000)
+                           (default: as for train)
       --lambda <number>    as for train (default 1). Must be the one of the
                            run that is compared with
       --threads <count>    default: one for every processor core
@@ -302,12 +307,14 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
         seed: Some(0),
         ..Given::default()
     };
-    let settings = given.for_new_run().map_err(Trouble::Usage)?;
+    given.for_new_run().map_err(Trouble::Usage)?;
     let threads = threads(&flags).map_err(Trouble::Usage)?;
     let baseline = || -> Result<(), String> {
         let mut data = DataFile::open(&path)?;
+        let manifests = Manifests::find(&path, None)?;
+        let settings = given.or_validation(manifests.validation_set(data.examples())?).for_new_run()?;
         let split = Split::new(data.examples(), settings.train, settings.validation)?;
-        let (_, origin) = Manifests::find(&path, None)?.compare(&mut data)?;
+        let (_, origin) = manifests.compare(&mut data)?;
         let part = data.check_part(split.validation.clone(), None, |_| Ok(()))?;
         let baselines = Baselines::measure(&mut data, split.validation, settings.lambda, threads)?;
         say!(
