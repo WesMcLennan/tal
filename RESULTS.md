@@ -64,7 +64,7 @@ the row before. These are **code changes**, not training.
 |---|---|---|---|---|---|---|---|
 | `v0.1.0-features-1-quiescence` | Tal-quiescence | Tal-bare | 5+0.05 | 60 | 42 / 5 / 13 | 74.2% | +183 (95% interval +98 to +296) |
 | `v0.1.0-features-2-hashtable` | Tal-quiescence-hashtable | Tal-quiescence | 5+0.05 | 60 | 28 / 6 / 26 | 51.7% | +12 (95% interval -73 to +97) |
-| `v0.1.0-features-3-ordering` | Tal-full | Tal-quiescence-hashtable | 5+0.05 | 60 | 58 / 2 / 0 | 98.3% | +708 (95% interval +555 to no upper limit measurable) |
+| `v0.1.0-features-3-ordering` | Tal-full | Tal-quiescence-hashtable | 5+0.05 | 60 | 58 / 2 / 0 | 98.3% | +708 (95% interval +555 to beyond measuring) |
 
 What this does and does not show:
 
@@ -82,6 +82,15 @@ What this does and does not show:
   minute on the same laptop. Matches are meant to have the processor to
   themselves. The match is reported as played, with this note, and was not
   rerun.
+- **The first match did not run at a steady speed** (note added on 24
+  December 2026). In its last 20 games (01:36 to 01:38) Tal-quiescence
+  searched 3.74 million positions a second and Tal-bare 9.03 million. That is
+  24% and 16% below the median (the middle value) of their three blocks of 20
+  games. The cause was not recorded. For Tal-bare the laptop is the likelier
+  one, because its speed hardly depends on the position. Tal-quiescence is
+  much slower while many pieces are on the board, so for it the positions can
+  be part of the cause. Tal-quiescence scored 72.5% in those 20 games and
+  75.0% in the 40 before them. The match is reported as played.
 - Sixty games is a small sample. The intervals are wide on purpose.
 
 ### Tal v0.1.0 against Stockfish 19: 20-game trial
@@ -118,6 +127,14 @@ Level 1320:
   checkmates.
 - Stockfish lost two games on time (5 and 13 milliseconds over). Both count
   as Tal wins in the table.
+- **This match did not run at a steady speed either** (note added on 24
+  December 2026; further down it was called "undisturbed", which the speeds
+  do not support). In the first 20 games Tal searched 16% and Stockfish 15%
+  fewer positions a second than in the median block of 20 games. In the last
+  20 games it was 8% and 13%. The laptop is the likelier cause, because Tal
+  v0.1.0 is about equally fast whatever is on the board, but none was
+  recorded. Tal won all 40 of those games. In the 160 games between them it
+  scored 98.8%, and in all 200 it scored 99.0%.
 - At 99% the gap is too large for this match to measure well: the interval
   has a lower end but no upper end, and a more cautious method (a Wilson
   interval) puts the lower end near +570, not +645. All it shows is that Tal 0.1.0 is far
@@ -154,9 +171,11 @@ on the same laptop. They took processor time from both engines.
   match's result below.
 - The 20-game trial and the second and third feature checks were also played
   while helper chats were working on the laptop (see the note above about
-  the hash-table match). Tal's speed in the trial was about 15% lower than in
-  the undisturbed 1320 match. Those results stand as recorded, with this
-  caution attached.
+  the hash-table match). Tal's speed in the trial was 12.7% lower than in
+  the 200-game match at 1320 (4.96 against 5.68 million positions a second).
+  Those results stand as recorded, with this caution attached. (Corrected on
+  24 December 2026: this said "about 15%" and called the 1320 match
+  undisturbed.)
 
 Level 1600, replay: **this is the result that counts for the ladder.**
 
@@ -175,9 +194,10 @@ Level 1600, replay: **this is the result that counts for the ladder.**
   blocks of 20, ranged from 4.4 to 6.3 million positions a second
   (average 5.1; the disturbed half of the first run was at 3.3). The
   slowest blocks were while the main chat was busiest, the fastest came
-  right after the app restart. A speed difference of this size is worth
-  roughly 10 Elo, far less than the error margin above. The remaining ladder
-  matches are played with nothing else going on.
+  right after the app restart. What this did to the score was not measured.
+  (Corrected on 24 December 2026: a figure in Elo stood here. It was a
+  guess.) The remaining ladder matches are played overnight with nothing else
+  going on.
 - The two runs agree: 87.0% here, 87.5% in the quiet first 80 games of
   the first run, 85.2% for the first run as a whole.
 
@@ -268,9 +288,25 @@ What the ladder says, and what it does not:
   not point at the same place on it. Stockfish's dial was tuned at a slower
   time control, and none of this is a human rating.
 - Where Tal would score 50% was not measured. The ladder's top rung was 2000.
-- The four levels were not played under identical conditions: see each
-  level's notes. A comparison of the search speeds across the levels is
-  still owed.
+- **The four levels were not played under the same conditions.** The saved
+  games show it. Speed is millions of positions searched per second, over all
+  200 games of a match (`scripts/match-parts.py`):
+
+  | Level | Played | Tal's speed | Against the match at 2000 | Stockfish's speed |
+  |---|---|---|---|---|
+  | 1320 | 24 Dec 01:56 to 02:29 | 5.68 | 15.0% slower | 0.279 |
+  | 1600, the replay | 24 Dec 03:21 to 04:01 | 5.06 | 24.3% slower | 0.287 |
+  | 1800 | 10 games on 24 Dec 03:09 to 04:03, 190 on 24 Dec 11:31 to 12:11 | 6.64 | 0.7% slower | 0.437 |
+  | 2000 | 24 Dec 12:11 to 12:57 | 6.68 | | 0.455 |
+
+  Tal v0.1.0 is the same program in all four matches, and it is about equally
+  fast whatever is on the board. So its column is the best sign we have of how
+  free the laptop was: less in the first two matches than later. If that reading is
+  right, both engines in effect had less thinking time in those two
+  matches. Stockfish's column says little about the laptop, because Stockfish
+  is several times as fast when few pieces are left. What the difference did
+  to the scores was not measured. It is one more reason not to read the four
+  gaps as points on one ruler.
 
 ### Tal v0.2 development: five search techniques, one at a time
 
