@@ -2346,10 +2346,14 @@ fn a_later_attempt_plays_against_the_newest_network_that_was_kept() {
     expect_no_attempt(&project, &["3", "check"], 1, waits);
 }
 
-/// The six parts of the evening queue, in the order of the plan.
-const EVENING: [&str; 6] = [
+// ---- The whole evening: `run-evening-queue.sh`.
+
+/// The eight parts of the evening queue, in the order of the plan.
+const EVENING: [&str; 8] = [
     "the join",
     "the candidate's ladder",
+    "the pair at 2200",
+    "network attempt 2",
     "step 3, reverse futility pruning",
     "step 5, static exchange evaluation",
     "the slow ladder match of v0.1.0",
@@ -2357,19 +2361,20 @@ const EVENING: [&str; 6] = [
 ];
 
 /// Makes up an evening on which nothing goes wrong. Returns its matches, in the
-/// order of the plan.
-fn make_up_the_evening(project: &Project) -> [String; 6] {
+/// order of the plan. There is no new network, so attempt 2 plays none.
+fn make_up_the_evening(project: &Project) -> Vec<String> {
     for id in [JOIN, STEPS[0].id, STEPS[1].id, STEPS[2].id] {
         make_up_test(project, id, End::Pass);
     }
     make_up_level(project, 2200, 100, 0);
+    make_up_score(project, PAIR, 90, 0);
     make_up(project, SLOW_MATCH, "WDL", 60, 0, None);
-    [JOIN, &candidate_match(2200), STEPS[0].id, STEPS[1].id, SLOW_MATCH, STEPS[2].id].map(String::from)
+    [JOIN, &candidate_match(2200), PAIR, STEPS[0].id, STEPS[1].id, SLOW_MATCH, STEPS[2].id].map(String::from).to_vec()
 }
 
 /// What the queue should say about itself in the log if the tries of its parts
 /// end with these exit codes.
-fn evening_log(tries: [&[i32]; 6]) -> Vec<String> {
+fn evening_log(tries: [&[i32]; 8]) -> Vec<String> {
     let mut log = vec!["started".to_string()];
     let (mut finished, mut stopped) = (0, Vec::new());
     for (part, codes) in EVENING.into_iter().zip(tries) {
@@ -2411,9 +2416,14 @@ fn asked_to_stop(finished: u32) -> String {
 }
 
 #[test]
-fn the_evening_queue_plays_its_six_parts_in_the_order_of_the_plan() {
+fn the_evening_queue_plays_its_eight_parts_in_the_order_of_the_plan() {
     let project = ready_for_the_evening();
-    let evening = make_up_the_evening(&project);
+    let mut evening = make_up_the_evening(&project);
+    // Tonight there is a new network. Its matches come after the pair at 2200.
+    add_the_new_network(&project);
+    make_up_attempt_2(&project, 2200);
+    let attempt_2 = ["net-a2-trial", "net-a2-sprt", "net-a2-confirm", &outside_match(2200)].map(String::from);
+    evening.splice(3..3, attempt_2);
 
     // The way it is started for the night: it has to see to it itself that the
     // Mac stays awake. (This `caffeinate` only writes down what it is told.)
@@ -2424,8 +2434,11 @@ fn the_evening_queue_plays_its_six_parts_in_the_order_of_the_plan() {
     let this_script = project.root.join("scripts/run-evening-queue.sh");
     assert_eq!(project.read("tools/awake.txt"), format!("-i\n{}\n", this_script.display()));
 
-    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 8]), "{}", run.out);
     assert_eq!(matches_played(&project), evening);
+    for id in &evening {
+        expect_saved_before_the_match(&project, id);
+    }
     // The slow match is the one that was planned for v0.1.0, unchanged.
     let slow = fs::read_to_string(in_real_project("matches/slow-sf2000.conf")).unwrap();
     assert_eq!(project.read(&format!("results/{SLOW_MATCH}/match.conf")), slow);
@@ -2437,7 +2450,7 @@ fn the_evening_queue_plays_its_six_parts_in_the_order_of_the_plan() {
     // Started again, it plays nothing, and every part still ends well.
     let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
     assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
-    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 8]), "{}", run.out);
     assert_eq!(matches_played(&project), evening);
 }
 
@@ -2445,7 +2458,7 @@ fn the_evening_queue_plays_its_six_parts_in_the_order_of_the_plan() {
 fn a_part_that_stops_does_not_stop_the_rest_of_the_evening() {
     let project = ready_for_the_evening();
     make_up(&project, SLOW_MATCH, "WDL", 60, 0, None);
-    let evening = |tries: [&[i32]; 6], reasons: &[&str]| {
+    let evening = |tries: [&[i32]; 8], reasons: &[&str]| {
         let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
         assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
         assert_eq!(queue_lines(&run.out), evening_log(tries), "{}", run.out);
@@ -2454,27 +2467,55 @@ fn a_part_that_stops_does_not_stop_the_rest_of_the_evening() {
         }
     };
 
-    // The referee breaks off the join, three times. The ladder and the steps
-    // depend on its result, so they are not played. They say why, and are not
-    // asked again. The slow match does not depend on it, so it is played.
+    // The referee breaks off the join, three times. The ladder, the pair and the
+    // steps depend on its result, so they are not played. They say why, and are
+    // not asked again. The slow match does not depend on it, so it is played. And
+    // there is no new network, which is no fault.
     let reasons = [
         "could not play matches/v0.2-net-join.conf to the end (exit code 9)",
         "The join has no result yet, so the candidate is not known.",
+        "Attempt 2 has no network",
         "The join has no result yet. Play it first: scripts/run-v02-net.sh join",
     ];
-    evening([&[4, 4, 4], &[1], &[1], &[1], &[0], &[1]], &reasons);
+    evening([&[4, 4, 4], &[1], &[1], &[0], &[1], &[1], &[0], &[1]], &reasons);
     assert_eq!(matches_played(&project), [JOIN, JOIN, JOIN, SLOW_MATCH]);
     // It looks twice more, a minute apart, whether the laptop is still quiet,
     // each time before it plays. And it leaves the join alone for a minute, and
     // then for ten.
-    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(2 + 1 + 2) + "600\n" + &"60\n".repeat(6 * 2));
+    assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(2 + 1 + 2) + "600\n" + &"60\n".repeat(8 * 2));
 
     // The next evening the join goes on where it was. Its pass is held, so the
-    // ladder is played but the steps are not.
+    // ladder is played but the steps are not. The pair at 2200 is then the same
+    // match as the ladder's, so there is nothing left to play for it.
     make_up_test(&project, JOIN, End::Crash);
     make_up_level(&project, 2200, 100, 0);
-    evening([&[0], &[0], &[1], &[1], &[0], &[1]], &["The join did not pass (it says: HELD (crash or illegal move))."]);
+    let reasons = ["The pair at 2200 is not played", "The join did not pass (it says: HELD (crash or illegal move))."];
+    evening([&[0], &[0], &[0], &[0], &[1], &[1], &[0], &[1]], &reasons);
     assert_eq!(matches_played(&project), [JOIN, JOIN, JOIN, SLOW_MATCH, JOIN, &candidate_match(2200)]);
+}
+
+/// A new network needs the result of the join, and only its last match needs the
+/// ladder. The steps need neither the ladder nor the new network.
+#[test]
+fn a_ladder_that_is_disturbed_twice_does_not_stop_the_rest_of_the_evening() {
+    let project = ready_for_the_evening();
+    make_up_the_evening(&project);
+    add_the_new_network(&project);
+    make_up_attempt_2(&project, 2200);
+    let (id, replay) = (&candidate_match(2200), &format!("{}-replay", candidate_match(2200)));
+    lose_by(&project, id, 2, "time forfeit", 5);
+    make_up_score(&project, replay, 100, 0);
+    lose_by(&project, replay, 2, "abandoned", 1);
+
+    // Besides, the referee ends in the middle of the new network's test. That may
+    // pass, so the queue asks again, and the test goes on where it was.
+    let fault = "case \"$state\" in */net-a2-sprt/*) [ -e tools/once ] || { touch tools/once; exit 1; } ;; esac";
+    let run = project.run("run-evening-queue.sh", &[], &format!("{fault}\n{AS_MADE_UP}"));
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0], &[1], &[1], &[4, 1], &[0], &[0], &[0], &[0]]), "{}", run.out);
+    let new_network = ["net-a2-trial", "net-a2-sprt", "net-a2-sprt", "net-a2-confirm"];
+    let expected = [&[JOIN, id, replay], &new_network[..], &[STEPS[0].id, STEPS[1].id, SLOW_MATCH, STEPS[2].id]].concat();
+    assert_eq!(matches_played(&project), expected);
 }
 
 #[test]
@@ -2490,7 +2531,7 @@ fn a_fault_that_passes_does_not_cost_the_evening() {
     let over = "[ \"$1\" = 5 ] || [ \"$(grep -cx 5 tools/naps.txt)\" -lt 4 ] || rm -f .git/index.lock";
     let run = project.run_with(&[("MEANWHILE", over)], "run-evening-queue.sh", &[], &format!("{faults}{AS_MADE_UP}"));
     assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
-    assert_eq!(queue_lines(&run.out), evening_log([&[4, 0], &[3, 0], &[0], &[0], &[0], &[0]]), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[4, 0], &[3, 0], &[0], &[0], &[0], &[0], &[0], &[0]]), "{}", run.out);
     for reason in ["could not play matches/v0.2-net-join.conf to the end", "could not commit matches/v0.2c-ladder-sf2200-fast.conf"] {
         assert!(run.out.contains(reason), "{reason}: {}", run.out);
     }
@@ -2523,7 +2564,7 @@ fn the_evening_ends_when_somebody_asks_for_it() {
 
     // And then the rest.
     let run = project.run("run-evening-queue.sh", &[], AS_MADE_UP);
-    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 6]), "{}", run.out);
+    assert_eq!(queue_lines(&run.out), evening_log([&[0]; 8]), "{}", run.out);
     assert_eq!(matches_played(&project)[1..], evening);
 }
 
@@ -2567,6 +2608,8 @@ fn the_evening_begins_only_when_no_training_data_is_being_made() {
     let log = without_times(&run.out);
     let beginning = [
         "run-v02-net.sh finished: check",
+        "Attempt 2 has no network (there is no nets/tal-r2-a2.talnet): it was not trained, or it does not play by the loss rule. \
+         Nothing to play.",
         "evening queue: the training-data chain is running: asking it to stop after its current batch",
         "the chain ends",
         "evening queue: the training-data chain has stopped. Before it can be started again: rm data/selfplay/STOP",
@@ -2665,6 +2708,13 @@ fn the_evening_does_not_start_if_something_is_not_in_order() {
         ("echo '# another version' >>tools/bin/stockfish", above, "tools/bin/stockfish is not the one that"),
         ("rm openings/8moves_v3.pgn", above, "Not found: openings/8moves_v3.pgn"),
         ("rm tools/fastchess", above, "/tools/fastchess, the referee."),
+        // A new network that is not in git yet, or not in the list of networks.
+        ("cp nets/material.talnet nets/tal-r2-a2.talnet", above, "nets/tal-r2-a2.talnet must be in git, unchanged"),
+        (
+            "cp nets/material.talnet nets/tal-r2-a2.talnet; echo '| 1 | the kept one |' >nets/README.md; git add nets; git commit -qm new",
+            above,
+            "the table in nets/README.md must have a row for attempt 2",
+        ),
         ("echo '# changed' >>matches/slow-sf2000.conf", slow_settings, ""),
         ("git rm -q --cached matches/slow-sf2000.conf; git commit -qm removed", slow_settings, ""),
         ("rm builds/tal-v0.1.0", "the program of the slow match is missing: builds/tal-v0.1.0", ""),

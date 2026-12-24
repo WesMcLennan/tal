@@ -473,7 +473,8 @@ were deleted and their loss, 0.00805, says nothing about the real one.)
 candidate's ladder, the pair at 2200, the matches of attempt 2 if its
 network is ready, step 3, step 5, the slow match that the v0.1.0 plan still
 owes, step 4. This replaces the order given at the end of the plan above.
-The order is not a match setting.
+The order is not a match setting. `scripts/run-evening-queue.sh` plays in this
+order.
 
 ## Matches with a neural network
 
