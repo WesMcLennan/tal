@@ -290,8 +290,10 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
     succeeds(&folder, &format!("train --run whole {settings}"));
 
     // Start the same run again, wait until it has finished a few passes, and
-    // kill it at once, wherever it is. It gets no chance to tidy up, just as
-    // with a flat battery.
+    // kill it at once, wherever it is. It gets no chance to tidy up, as in a
+    // crash. (A flat battery is worse, because it also takes what the system
+    // has not put on the disk yet. No test can show that. The program waits
+    // for the disk at the moments that matter.)
     let mut program = command(&folder, &format!("train --run killed {settings}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -519,6 +521,92 @@ fn the_run_folder_says_exactly_what_was_done() {
     let end = load(&folder, "records", 2);
     assert_eq!(format!("{:.8}", end.validation_loss), table[2][2]);
     assert_eq!((end.steps_done, end.train.unknown_results), (14, 1900));
+}
+
+#[test]
+fn a_run_does_not_go_on_if_its_records_are_damaged() {
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("records-damaged");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run whole {QUICK}"));
+    succeeds(&folder, &format!("train --run run {QUICK} --stop-after 3"));
+    let resume = "train --run run --data data.bin --threads 1 --resume";
+    let (config_path, log_path) = (folder.path("run/config.txt"), folder.path("run/log.txt"));
+    let config = fs::read_to_string(&config_path).unwrap();
+    let log = fs::read_to_string(&log_path).unwrap();
+
+    // config.txt emptied (what a flat battery can leave behind), cut off half
+    // way, or saying something that is not true of this run.
+    let cut = &config[..config.find("validation_checksum").unwrap()];
+    for (damaged, message) in [
+        ("", "seed = 7"),
+        (cut, "validation_checksum = "),
+        (&config.replace("\nseed = 7\n", "\nseed = 8\n"), "'seed = 7'"),
+        (&config.replace("\npasses = 4\n", "\npasses = 5\n"), "'passes = 4'"),
+        (&config.replace("\nbeta1 = 0.9\n", "\nbeta1 = 0.8\n"), "'beta1 = 0.9'"),
+    ] {
+        fs::write(&config_path, damaged).unwrap();
+        let error = fails(&folder, 1, resume);
+        assert!(error.contains("config.txt no longer") && error.contains(message), "{message}: {error}");
+    }
+    // A remark added by hand takes nothing away.
+    fs::write(&config_path, format!("# my first run\n{config}")).unwrap();
+
+    // log.txt without the lines of finished passes, in several ways.
+    let without = |start: &str| -> String {
+        log.lines().filter(|line| !line.starts_with(start)).map(|line| format!("{line}\n")).collect()
+    };
+    let last = log.lines().find(|line| line.starts_with("   3 ")).unwrap();
+    for (damaged, pass) in [
+        (String::new(), 0),
+        (without("   0 "), 0),
+        (without("   1 "), 1),
+        (without("   3 "), 3),
+        // The last line cut off in the middle, and one with another loss.
+        (log[..log.find(last).unwrap() + 40].to_string(), 3),
+        (log.replace(last, &last.replace("  0.0", "  0.1")), 3),
+    ] {
+        fs::write(&log_path, &damaged).unwrap();
+        let error = fails(&folder, 1, resume);
+        assert!(error.contains("log.txt") && error.contains(&format!("pass {pass}")), "pass {pass}: {error}");
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), damaged, "a refused run changed the log");
+    }
+    assert!(!folder.path("run").join(checkpoint::file_name(4)).exists());
+
+    // The way out that the message names works, and leads to the same end.
+    fs::write(&log_path, without("   2 ")).unwrap();
+    let error = fails(&folder, 1, resume);
+    assert!(error.contains("no line for pass 2") && error.contains("delete checkpoint-002.bin"), "{error}");
+    for pass in [2, 3] {
+        fs::remove_file(folder.path("run").join(checkpoint::file_name(pass))).unwrap();
+    }
+    succeeds(&folder, resume);
+    assert_same_checkpoints(&folder, "whole", "run", 4);
+}
+
+#[test]
+fn a_pass_is_in_the_log_before_its_checkpoint_exists() {
+    // The other way round, a crash at the wrong moment would leave a pass
+    // that no line in the log tells about. Here a folder stands in the way of
+    // the checkpoint, so saving it must fail, and the line has to be there.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("log-first");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run whole {QUICK}"));
+    succeeds(&folder, &format!("train --run run {QUICK} --stop-after 1"));
+    let in_the_way = folder.path("run").join(checkpoint::UNFINISHED);
+    fs::create_dir(&in_the_way).unwrap();
+    let resume = "train --run run --data data.bin --threads 1 --resume";
+    assert!(fails(&folder, 1, resume).contains("checkpoint-002.bin"));
+    assert!(!folder.path("run").join(checkpoint::file_name(2)).exists());
+    let passes = |run: &str| -> Vec<String> { table(&folder, run).iter().map(|line| line[0].clone()).collect() };
+    assert_eq!(passes("run"), ["0", "1", "2"]);
+
+    // Doing that pass again is no problem, and the log shows that it was.
+    fs::remove_dir(&in_the_way).unwrap();
+    succeeds(&folder, resume);
+    assert_same_checkpoints(&folder, "whole", "run", 4);
+    assert_eq!(passes("run"), ["0", "1", "2", "2", "3", "4"]);
 }
 
 /// Examples that depend on nothing but the shared record format and random

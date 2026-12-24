@@ -22,9 +22,9 @@ use tal_data::rng::Rng;
 
 use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
-use crate::config::{config_text, read_manifest, Start};
+use crate::config::{check_config, config_text, read_manifest, Start};
 use crate::data::{Batches, DataFile, PartSummary, Split};
-use crate::log::{grouped, table_line, Log, Training, TABLE_HEADER};
+use crate::log::{check_log, grouped, table_line, Log, Training, TABLE_HEADER};
 use crate::optimizer::{learning_rate, AdamW};
 use crate::recipe::{self, Program};
 use crate::settings::{Given, Settings};
@@ -92,7 +92,9 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     let cannot_write = |e| format!("cannot write {}: {e}", config_path.display());
     let mut config_file = File::create_new(&config_path).map_err(cannot_write)?;
     reserve(&config_file, &options.run)?;
-    config_file.write_all(config.as_bytes()).map_err(cannot_write)?;
+    // `sync_all` waits until the text is really on the disk. Otherwise a flat
+    // battery could leave an empty file behind.
+    config_file.write_all(config.as_bytes()).and_then(|_| config_file.sync_all()).map_err(cannot_write)?;
 
     let mut log = Log::create(&options.run)?;
     log.line("# Training log of tal-train: one line for each pass over the training examples.")?;
@@ -118,6 +120,7 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     }
     log.line(TABLE_HEADER)?;
     log.line(&table_line(0, None, state.validation_loss))?;
+    log.settle()?;
     state.save(&options.run)?;
     run_passes(options, &mut data, &split, state, &mut log)
 }
@@ -146,6 +149,8 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
     if state.recipe != recipe::fingerprint() {
         return Err(other_recipe(&config));
     }
+    check_config(&config, &state)?;
+    check_log(&options.run, &state)?;
     if state.is_finished() {
         println!("Nothing to do: all {} passes of this run are done.", state.settings.passes);
         return Ok(());
@@ -266,11 +271,10 @@ fn run_passes(
         state.optimizer = trainer.optimizer.clone();
         state.rng = rng.state();
         state.validation_loss = validation_loss(data, split, &state, options.threads)?;
-        // The line goes into the log before the checkpoint is saved. If the
-        // run dies in between, the pass is done again and logged again, with
-        // a note about it. The other way round, a line could go missing.
+        // First the log, then the checkpoint (`log` explains why).
         let training = Training { loss: loss / examples as f64, examples, seconds, last_rate: rate };
         log.line(&table_line(pass, Some(&training), state.validation_loss))?;
+        log.settle()?;
         let saved = state.save(&options.run)?;
 
         if state.is_finished() {

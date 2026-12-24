@@ -108,6 +108,27 @@ pub fn deciding_part(state: &Checkpoint) -> String {
     text
 }
 
+/// Makes sure that the record of a run still tells the truth before the run
+/// goes on. `config` is what `config.txt` holds now. Every line that decides
+/// the network must still be in it. More lines, such as a remark, do no harm.
+///
+/// The run itself does not need this file: everything is in the checkpoint
+/// too. But the file is what gets published, and nobody could tell later that
+/// it describes something else.
+pub fn check_config(config: &str, state: &Checkpoint) -> Result<(), String> {
+    // Titles and empty lines say nothing about the run.
+    let needed = deciding_part(state);
+    let mut needed = needed.lines().filter(|line| line.contains(" = "));
+    match needed.find(|line| !config.lines().any(|old| old == *line)) {
+        None => Ok(()),
+        Some(missing) => Err(format!(
+            "config.txt no longer says what this run is: it should have the line '{missing}'. It is the public \
+             record of the run, so the run does not go on without it. Put the file back as it was, or start a new \
+             run in another folder"
+        )),
+    }
+}
+
 /// The part about how the run was started.
 fn starting_part(start: &Start) -> String {
     let mut text = String::new();
