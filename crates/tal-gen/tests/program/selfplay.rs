@@ -1,6 +1,8 @@
 //! Tests of the games and the files, without a label engine.
 
 use std::fs;
+use std::io;
+use std::process::{Command, Output, Stdio};
 
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::game::GameStatus;
@@ -256,5 +258,60 @@ fn unknown_flags_are_refused_and_help_is_given() {
     let complaint = fail(folder.tal_gen(&format!("selfplay --out a.bin {settings}")), 2);
     assert!(complaint.contains("unknown setting '--node'") && complaint.contains("--help"), "{complaint}");
     assert!(succeed(folder.tal_gen("--help")).contains("SETTINGS THAT MUST BE GIVEN"));
+    assert!(folder.files().is_empty());
+}
+
+// ---- When nobody is there to read its messages ----
+
+/// Runs a command whose standard output, or standard error, goes nowhere: it
+/// is a pipe (a connection between two programs) and the reader at its other
+/// end has gone. That happens when the program that shows or saves the
+/// messages is closed before the run is over.
+fn with_nobody_reading(mut command: Command, standard_output: bool) -> Output {
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    if standard_output {
+        command.stdout(writer).stderr(Stdio::piped());
+    } else {
+        command.stderr(writer).stdout(Stdio::piped());
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn a_run_does_not_end_because_nobody_reads_its_messages() {
+    let folder = Folder::new("nobody-reads");
+    let run = |out: &str| folder.tal_gen(&format!("selfplay --out {out} --games 2 --seed 6 --nodes 200 --no-blocklist"));
+    let summary = succeed(run("read.bin"));
+
+    // The first message, the warning about the missing block-list, comes
+    // before the first game.
+    let done = with_nobody_reading(run("no-errors.bin"), false);
+    assert_eq!(done.status.code(), Some(0), "{}", done.status);
+    let speed = |text: &str| text.find("speed: ").unwrap();
+    let printed = String::from_utf8(done.stdout).unwrap().replace("no-errors.bin", "read.bin");
+    assert_eq!(printed[..speed(&printed)], summary[..speed(&summary)]);
+
+    // The summary comes when everything is finished and saved. If the program
+    // then said that it had failed, a good file would be thrown away.
+    let done = with_nobody_reading(run("no-summary.bin"), true);
+    assert_eq!(done.status.code(), Some(0), "{}", String::from_utf8_lossy(&done.stderr));
+
+    for name in ["no-errors.bin", "no-summary.bin"] {
+        assert_eq!(folder.records(name), folder.records("read.bin"));
+        assert_eq!(folder.manifest(name)["games_played"], "2");
+    }
+}
+
+#[test]
+fn a_failure_is_a_failure_even_if_nobody_reads_why() {
+    let folder = Folder::new("nobody-reads-why");
+    let done = with_nobody_reading(folder.tal_gen("selfplay --out a.bin --bogus"), false);
+    assert_eq!(done.status.code(), Some(2), "{}", done.status);
+    let run = "selfplay --out a.bin --games 1 --seed 1 --blocklist no-such-list.bin";
+    let done = with_nobody_reading(folder.tal_gen(run), false);
+    assert_eq!(done.status.code(), Some(1), "{}", done.status);
+    let done = with_nobody_reading(folder.tal_gen("--help"), true);
+    assert_eq!(done.status.code(), Some(0), "{}", done.status);
     assert!(folder.files().is_empty());
 }

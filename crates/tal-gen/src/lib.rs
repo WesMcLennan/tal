@@ -21,8 +21,10 @@
 //! * `totals`     - adding up what happened, and checking that it adds up
 //! * `output`     - writing the data file safely
 //! * `manifest`   - the text file that says how the data was made
+//! * `console`    - messages to the person who started the program
 
 pub mod args;
+pub mod console;
 pub mod evaluation;
 pub mod game;
 pub mod label;

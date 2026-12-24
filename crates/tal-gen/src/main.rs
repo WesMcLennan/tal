@@ -5,20 +5,20 @@
 use std::process::exit;
 
 use tal_gen::args::{self, Request};
-use tal_gen::run;
+use tal_gen::{console, run};
 
 fn main() {
     match read_command_line() {
-        Ok(Request::Help) => print!("{}", args::help()),
+        Ok(Request::Help) => console::print(&args::help()),
         Ok(Request::Selfplay(settings)) => match run::selfplay(&settings) {
-            Ok(summary) => print!("{summary}"),
+            Ok(summary) => console::print(&summary),
             Err(problem) => {
-                eprintln!("tal-gen: ERROR: {problem}");
+                console::remark(&format!("tal-gen: ERROR: {problem}"));
                 exit(1);
             }
         },
         Err(problem) => {
-            eprintln!("tal-gen: {problem}.\nRun 'tal-gen --help' to see every setting.");
+            console::remark(&format!("tal-gen: {problem}.\nRun 'tal-gen --help' to see every setting."));
             exit(2);
         }
     }

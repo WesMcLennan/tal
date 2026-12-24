@@ -21,6 +21,7 @@ use tal_data::blocklist::BlockList;
 use tal_data::record::{SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
 
 use crate::args::Settings;
+use crate::console;
 use crate::evaluation::EvalChoice;
 use crate::game::{play_out, to_record, EndReason};
 use crate::label::LabelEngine;
@@ -83,8 +84,8 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
 /// Reads the block-list. `None` means the user said `--no-blocklist`.
 fn load_blocklist(file: Option<&Path>) -> Result<BlockList, String> {
     let Some(file) = file else {
-        eprintln!(
-            "tal-gen: WARNING: --no-blocklist was given, so positions from the test openings are not left out"
+        console::remark(
+            "tal-gen: WARNING: --no-blocklist was given, so positions from the test openings are not left out",
         );
         return Ok(BlockList::empty());
     };
@@ -241,12 +242,12 @@ fn collect(
         }
         if last_progress.elapsed() >= PROGRESS_EVERY {
             last_progress = Instant::now();
-            eprintln!(
+            console::remark(&format!(
                 "tal-gen: {} of {games} games, {} positions saved, {:.0} seconds",
                 totals.games,
                 totals.saved,
                 started.elapsed().as_secs_f64()
-            );
+            ));
         }
     }
 
