@@ -1,22 +1,28 @@
 # Phase 2, round 1: technical design
 
-**Status: approved to build on 23 December 2026 ("Start Phase 2"). Nothing
-described here has played a recorded game yet.**
+**Status: approved to build on 23 December 2026 ("Start Phase 2"). The code
+is written. Nothing described here has played a recorded game yet.**
+(changed 24 December 2026: the code exists now)
 
 Deliberate limits of round 1, so nobody mistakes them for oversights: the
 network is small (128 totals) and looks only at where the pieces are; it
-trains on the teacher's score alone (the game result is recorded but its
-weight is 0 for the Lichess source, which has no results); and the search is
-the unchanged v0.1.0 search. Bigger networks, result mixing and the
-play-train-test loop come after round 1 has an answer.
+trains on the teacher's score alone (the game result is recorded, but its
+weight is 0); and the search is the unchanged v0.1.0 search. Bigger networks,
+result mixing and the play-train-test loop come after round 1 has an answer.
+(changed 24 December 2026: this gave "has no results" as the reason for the
+weight of 0. That is true of the Lichess file only. Tal's own games, which
+round 1 uses now, have results. Their weight is 0 all the same)
 
 This is the working contract for everyone (people and AI agents) writing
 Phase 2 code. It fixes things
 exactly enough that separately written parts fit together. The beginner
-explanation will go in `LEARNING.md` once the code exists.
+explanation is in `LEARNING.md`, sections 11 to 14 (changed 24 December 2026:
+it is written now).
 
 If code and this file disagree, that is a bug in one of them. Fix it and say
-which in the commit message.
+which in the commit message. Places marked "changed 24 December 2026" were
+brought into line with what was built and reviewed that night. No rule of the
+experiment (section 8) was changed.
 
 ## 1. What round 1 is
 
@@ -24,9 +30,10 @@ One question: **does one round of training make Tal measurably stronger?**
 
 - A small neural network replaces the hand-typed evaluation. The search does
   not change.
-- The network is trained on positions that already carry a score from
-  Stockfish. This is **supervised learning** (copying a teacher's answers).
-  It is not reinforcement learning, and nobody may call it that.
+- The network is trained on positions scored by Stockfish. This is **supervised
+  learning** (copying a teacher's answers). It is not reinforcement learning,
+  and nobody may call it that. (changed 24 December 2026: "positions that
+  already carry a score" was true of the Lichess file only)
 - The answer comes from games against the old evaluation, under rules written
   down before the first game (`matches/README.md`). Training error decides
   nothing.
@@ -55,14 +62,19 @@ Rules that apply to every part:
 | Path | What | In git? |
 |---|---|---|
 | `crates/tal-core/src/nnue.rs` | The network: file format, loading, scoring. Pure. | yes |
+| `crates/tal-core/src/net_eval.rs` | `NetEval`: the network made fast enough to play with (4.2). Pure. | yes |
 | `crates/tal-core/src/eval.rs` | `AnyEval`: chooses hand-typed or network at run time | yes |
 | `crates/tal/src/main.rs` | UCI option `EvalFile`, reading the file from disk | yes |
-| `crates/tal-data/` | Library + program `tal-data`: training records, reading the Lichess file, block-list, shuffling | yes |
+| `crates/tal-data/` | Library + program `tal-data`: training records, reading the Lichess file, block-list, shuffling, joining Tal's own games into one pool | yes |
 | `crates/tal-train/` | Program `tal-train`: the trainer, export, checks | yes |
 | `crates/tal-gen/` | Program `tal-gen`: Tal plays itself to make training positions, optionally scored by Stockfish | yes |
+| `crates/build-commit.rs` | Build script shared by the three tools: finds the git commit they are built from, for their manifests | yes |
 | `data/` | Downloads and training records (many GB) | no |
 | `training/<run>/` | One folder per training run: `config.txt`, `log.txt` kept; checkpoints not | partly |
 | `nets/` | Finished networks (`.talnet`, about 197 KB each) and `nets/README.md` | yes |
+
+(changed 24 December 2026: the rows for `net_eval.rs` and `build-commit.rs`
+are new, because the files are; `tal-data` also joins Tal's own games, 5.6)
 
 ## 3. The network
 
@@ -175,27 +187,37 @@ pub enum AnyEval { Pst(PstEval), Net(Box<NetEval>) }   // implements Evaluator
 The program uses `Searcher<AnyEval>`. Default is `Pst`, so nothing changes
 unless a network is asked for. With every switch at its default, `bench` must
 still visit exactly 236,965,677 positions (the v0.1.0 fingerprint).
+`scripts/check.sh` and `scripts/run-net-experiment.sh` both check this
+(changed 24 December 2026: the checks are built in now).
 
 ### 4.2 `NetEval`: fast scoring without touching the search
 
-`NetEval` owns a `Network` and remembers the last position it scored: its
-piece bitboards and both accumulators (White's view and Black's view).
+`NetEval` owns a `Network` and remembers the last position it scored: its 8
+bitboards (one for each colour, one for each kind of piece) and both
+accumulators (White's view and Black's view).
 
 On `evaluate(pos)`:
 
-1. Compare the 12 piece bitboards with the remembered ones. Each differing
-   bit is one input that switched on or off.
-2. If nothing is remembered, or more inputs changed than a full recount would
-   cost, recount from scratch. Otherwise subtract the rows that switched off
-   and add the rows that switched on, in both views.
+1. Compare the 8 bitboards with the remembered ones. A square has changed if
+   any of the 8 differs there. The piece that stood on it is an input that
+   switched off, the piece that stands on it now is one that switched on.
+2. If nothing is remembered, or more inputs changed than there are pieces on
+   the board, recount from scratch. Otherwise subtract the rows that switched
+   off and add the rows that switched on, in both views.
 3. Pick "us" and "them" by the side to move and compute the output (3.4).
+
+(changed 24 December 2026: this said 12 piece bitboards, but Tal stores a
+position as 8. The inputs found are the same. "Than a full recount would cost"
+is now said exactly: a recount costs one row for each piece on the board)
 
 This works for any two positions, however far apart, so the search needs no
 changes and the `Evaluator` trait stays as it is.
 
 **Required test:** on long random walks through legal moves, with random
 jumps to unrelated positions, `NetEval` and `Network::evaluate` return the
-same number every time.
+same number every time. `scripts/check.sh` runs it a second time with the
+release build, the one that plays the matches (changed 24 December 2026: the
+two builds are compiled with different settings).
 
 ### 4.3 UCI
 
@@ -208,14 +230,39 @@ same number every time.
   quietly run with the wrong evaluation; a dead engine is loud, a wrong one is
   not.
 - After a successful load: `info string evaluation: network <path>, checksum <hex>`.
-- `bench` works with a network loaded and prints which evaluation it used.
+  A second line, `info string WARNING: this network is slow, because …`,
+  follows if an output weight is above 128: the scores are right, but the quick
+  way of adding them up could overflow, so the slow one is used. The trainer's
+  limit (3.6) rules this out for our own networks (changed 24 December 2026:
+  the warning is new, so that nobody tests a slow network without knowing it).
+- Changing the evaluation also empties the hash table, so that no score of the
+  old evaluation is used by the new one (changed 24 December 2026: new).
+- `bench` works with a network loaded and prints which evaluation it used. The
+  short form is `tal bench <depth> --net <file>`. With a network that is random
+  or hardly trained, use a small depth: the search can grow so large that the
+  default depth never ends (changed 24 December 2026: the short form and the
+  warning are new).
 
 ### 4.4 Match scripts
 
 `scripts/run-match.sh` must, for any engine whose options contain
-`option.EvalFile=<path>`: refuse to start if the file is missing, write the
-path and its sha256 to `versions.txt`, and on resume refuse if the hash
-changed. Paths are relative to the project folder.
+`option.EvalFile=<path>`: refuse to start if the file is missing or is not
+committed to git exactly as it is, or if the engine does not confirm that it
+uses the network; make the match's own copy, `results/<id>/network-1.talnet`
+(engine 1) or `network-2.talnet` (engine 2), and play with the copies, because
+fastchess has the engines read their networks again before every game; write
+path and sha256 to `versions.txt`; and on resume refuse if a hash changed. If
+one of the match's own copies has changed or is gone, the match is spoiled: the
+reason goes into `results/<id>/SPOILED` and the match can never have a result.
+Copies and `SPOILED` are kept in git with the results. Paths are relative to
+the project folder and cannot contain a space.
+
+It also refuses engine options that the engine does not have or whose values it
+does not allow. fastchess would leave those out and play on without them.
+
+(changed 24 December 2026: a review showed that a match could still have been
+played with the wrong evaluation, for example if the file in `nets/` changed
+half way through)
 
 ## 5. Training data
 
@@ -230,18 +277,29 @@ changed. Paths are relative to the project folder.
 | 27 | 1 | `flags`: bit 0 = Black to move. Other bits 0 |
 | 28 | 2 | `fullmove`: `u16`, move number if known, else 0 |
 | 30 | 1 | `depth`: how deep the teacher searched (255 = 255 or more, 0 = unknown) |
-| 31 | 1 | `source`: 1 Lichess evaluations, 2 Tal self-play, 3 Stockfish-labelled |
+| 31 | 1 | `source`: 0 artificial test data (made by `tal-train make-test-data`, never for a network that plays), 1 Lichess evaluations, 2 Tal self-play, 3 Stockfish-labelled |
+
+(changed 24 December 2026: source 0 now has a meaning, and the name
+`SOURCE_TEST_DATA` in `record.rs`. The trainer is tested on made-up positions,
+and nobody may mistake them for real training data)
 
 Castling rights and en passant are not network inputs, so they are not stored.
 
-### 5.2 Round 1 source: the Lichess evaluations file
+### 5.2 First source: the Lichess evaluations file (not downloaded)
 
 `lichess_db_eval.jsonl.zst` from `database.lichess.org` (CC0: free for any
 use). One line per position, with scores from Stockfish at several depths.
 The file is read as a stream (`zstd -dc file | tal-data …`) and never fully
-unpacked. Its date, size and sha256 are recorded in `data/MANIFEST.txt`.
+unpacked. Whoever downloads it writes its name, date, size and sha256 into
+`data/MANIFEST.txt`. `filter-lichess` refuses to start without the same facts
+and the expected number of lines, and copies them into the manifest of
+everything made from the file (changed 24 December 2026: only the unpacked text
+reaches the program, so it has to be told which file that is).
 
-**Needs the owner's yes before downloading (about 22.6 GB).**
+**Not downloaded so far (about 22.6 GB).** So round 1 uses the second source, Tal's own games (5.7), which was
+planned as the fallback. The commands for the Lichess file are written and
+tested, but have never read the real file. (changed 24 December 2026: the
+heading said "Round 1 source")
 
 ### 5.3 Which positions are kept
 
@@ -255,7 +313,10 @@ For each line: take the evaluation with the greatest depth (ties: more
 5. the first move of the teacher's line captures something or promotes
    (those positions are the quiescence search's job). Castling is written
    king-takes-own-rook in this file: a move onto a piece of the mover's own
-   colour is castling, not a capture. En passant is a capture;
+   colour is castling, not a capture. En passant is a capture. A first move
+   that is missing or not legal in the position is dropped under this rule too,
+   and counted under its own reason (changed 24 December 2026: the rule did not
+   say what happens then);
 6. the search depth is below the cut-off, chosen once from the survey
    (5.4) before any training, and written in the manifest;
 7. the position is on the block-list (5.5).
@@ -265,15 +326,27 @@ Every drop is counted by reason and the counts go in the manifest.
 ### 5.4 Survey first, and which way round the scores are
 
 `tal-data survey-lichess` reads the stream and prints: number of lines, depth
-distribution, counts for each rule above, and a **point-of-view check**.
+distribution, counts for each rule above, and a **point-of-view check**. Rule 6
+is shown as a table by depth, because the survey has no cut-off yet. Rule 7 is
+counted only if the block-list is given (changed 24 December 2026: this is how
+the command does it).
 
-The check: among positions where one side has at least 5 pawns' worth more
-material, compare the sign of the score with who is ahead, separately for
-White to move and Black to move. If scores are from White's point of view the
-sign follows White's material in both groups; if from the mover's, it flips
-with the side to move. The tool prints the four percentages and refuses to
+The check: among positions that pass rules 1 to 5 and where one side has at
+least 5 pawns' worth more material, compare the sign of the score with who is
+ahead, separately for White to move and Black to move. If scores are from
+White's point of view the sign follows White's material in both groups; if from
+the mover's, it flips with the side to move. The tool prints the four
+percentages (White or Black to move, White or Black ahead) and refuses to
 continue unless one reading is clearly right (at least 90% against at most
-10%). Records always store the mover's point of view.
+10%). Scores of exactly 0 have no sign and are left out. Each of the four
+groups needs at least 100 positions, otherwise the answer is: not clear.
+`filter-lichess` repeats the check every million lines and stops if the data
+clearly contradicts the setting. Records always store the mover's point of
+view.
+
+(changed 24 December 2026: only quiet positions count now. In the scores of our
+own saved games, all positions together gave up to 8.4% wrong signs in a group,
+quiet ones 3.9%)
 
 ### 5.5 Block-list from the test openings
 
@@ -282,7 +355,10 @@ test opening file and writes one key for every position reached, including
 the start of each opening. It needs a reader for standard move notation
 ("SAN", like `Nf3`), which lives in `tal-data`. Checks: every move must match
 exactly one legal move, and every opening position recorded in
-`results/*/games.pgn` (the `FEN` tags) must be on the list.
+`results/*/games.pgn` must be on the list, whether it is given by a `FEN` tag
+or, as in all games so far, by moves marked `{book}`. A game with neither is an
+error (changed 24 December 2026: our saved games turned out to have no `FEN`
+tags, so a check of the tags alone would have checked nothing).
 
 **What counts as the same position:** the same pieces on the same squares
 with the same side to move. Castling rights, en passant and move counters are
@@ -294,37 +370,100 @@ file format (the text `TALBLOCK`, a count, the sorted keys, then a checksum;
 all little-endian); everything that needs the block-list calls it. It is
 already written.
 
+**Mirror images are blocked too.** The key of each position's mirror image
+(colours swapped, board flipped top to bottom, other side to move) goes on the
+list as well, because the network gets the same inputs for both (3.2). That
+makes 328,096 keys for the 164,195 different positions of `8moves_v3.pgn`. So a
+position is blocked if it or its mirror image occurs in the test openings.
+`tal_data::mirror` owns the function that makes a mirror image. All tools read
+the list with `tal_data::openings::load_list`, which refuses empty lists and
+lists without mirror images. (changed 24 December 2026: new. A review found
+that the first list had no mirror images. Of the 1.86 million self-play
+positions made with that list, 5 are mirror images of test positions.
+`tal-data pool` drops them)
+
 Honest limit, to be stated in `nets/README.md`: these are normal openings, so
 training data will still contain positions that arise *after* them.
 
 ### 5.6 Shuffling and splitting
 
-The filter writes each kept record to one of 64 bucket files chosen at random
-(seeded). `tal-data shuffle` then loads one bucket at a time, shuffles it in
-memory and appends it to `data/lichess-pool.bin`. The result is a uniformly
-shuffled pool using little memory (the laptop has 8 GB).
+The trainer reads one shuffled file, the **pool**. Its last records are the
+validation set, everything before them can be trained on:
 
 - **Training set:** the first `N` records of the pool (round 1: 50,000,000,
   or the whole pool minus the validation set if it is smaller).
-- **Validation set:** the last 1,000,000 records. Never trained on. Used only
-  to watch for memorising.
+- **Validation set:** never trained on. For a Lichess pool it is the last
+  1,000,000 records. For Tal's own games it is whole batches, see below.
 
-Self-play batches (5.7) are joined by `tal-data pool` instead. There the
-validation set is whole batches (`--validation-files N`), never single
-positions: positions of one game are nearly copies of each other, so the loss
-on single ones also falls when the network only memorises. The batches that
-were kept apart are the last records of the pool.
+The loss on the validation set shows whether the network merely memorises. It
+is also what settings and candidate networks are chosen by (6.3, and the plan
+in `matches/README.md`). It never shows that a network plays well. Only matches
+do. (changed 24 December 2026: this said "used only to watch for memorising",
+which contradicted 6.3 and the plan)
 
-Both commands write a manifest next to the pool, `<pool>.manifest.txt`. The
-trainer refuses a pool that does not fit it (`status`, `bytes`, `sha256`). It
-also reads the line `validation set, records at the end: N` there: N is the
-default for its setting `--val`, and a number that would mix the validation set
-with the training examples is refused.
+**The Lichess file.** The filter writes each kept record to one of 64 bucket
+files chosen at random (seeded). `tal-data shuffle` then loads one bucket at a
+time, shuffles it in memory and appends it to `data/lichess-pool.bin`. The
+result is a uniformly shuffled pool using little memory (the laptop has 8 GB).
+
+**Tal's own games.** `tal-data pool` makes the pool from batches, the files
+that `tal-gen` writes (5.7):
+
+1. Every batch must fit its own manifest. Unfinished files, damaged ones and
+   the same data given twice are refused.
+2. Positions on the block-list are dropped, because a batch may be older than
+   the list. Of positions that repeat, all but the first are dropped. A
+   position and its mirror image count as the same. Both kinds of drop are
+   counted for each batch. The batches kept apart for validation (see below)
+   are read first, so it is always the training part that loses a repeat. The
+   others follow in the order of their names.
+3. The rest is shuffled from a seed. The same batches, block-list and seed give
+   the same pool, byte for byte.
+
+(changed 24 December 2026: the command is new. The Lichess commands could not
+join batches of games)
+
+The validation set here is whole batches (whole files, each with its own seed)
+that are never part of the training data. `--validation-files N` keeps apart
+the last N by name. They are chosen before training and named in the pool's
+manifest. The option must be given: without it the last records come from the
+same games as the rest, and the pool's report and manifest say so.
+
+Single positions must never be held back from a shuffled pool: positions of one
+game are nearly copies of each other, so the loss on them also falls when the
+network merely memorises. In a trial the same network had a loss of 0.0063 on
+other positions from its training games and 0.0098 on games it had never seen.
+(changed 24 December 2026: this was found twice, while the trainer and while
+`tal-gen` were checked)
+
+Two networks may be compared by validation loss only if their pools end with
+the same validation set. The manifest gives its sha256 for that. Pools made
+with the same batches kept apart, the same block-list and the same seed end
+with the same bytes, whatever else is in them.
+
+**The manifest.** Both commands write one next to the pool,
+`<pool>.manifest.txt`. For a Lichess pool it holds the filter's part first and
+then the shuffle's, each with a line `status: VALID`. It says how many
+validation positions also occur earlier in the pool (the same board with other
+castling or en passant rights, or mirrored). They are counted, not removed. In
+a pool of Tal's own games there are none, since repeats are dropped. The
+trainer refuses a pool that does not fit its manifest (`status`, `bytes`,
+`sha256`). It also reads the line `validation set, records at the end: N`
+there: N is the default for its setting `--val`, and a number that would mix
+the validation set with the training examples is refused.
+(changed 24 December 2026: the name and the lines were not fixed before. The
+size of the validation set had to be copied by hand, and a wrong number went
+unnoticed)
 
 ### 5.7 Second source: Tal's own games (`tal-gen`)
 
-Needed later for the play-train-test loop, and as the fallback for round 1 if
-the Lichess file is not available.
+Needed later for the play-train-test loop. It was also the fallback for round 1
+if the Lichess file was not available, and that is what happened: round 1 is
+trained on Tal's own games, scored by Stockfish 19. What has been made, and
+with which settings, is listed in `data/MANIFEST.txt`. That folder is not in
+git, but the trainer copies the list into the `config.txt` of every run, which
+is. So the list is public in the end, and nothing private may be in it.
+(changed 24 December 2026: see 5.2)
 
 `tal-gen selfplay` plays Tal against itself and writes records:
 
@@ -337,17 +476,38 @@ the Lichess file is not available.
 - **End:** checkmate, stalemate, the 50-move rule, threefold repetition,
   insufficient material, or 400 half-moves (scored as a draw).
 - **Which positions are saved:** side to move not in check, the move chosen
-  is not a capture or promotion, the search score is not a mate score and is
-  within ±2,000, and the position is not on the block-list (5.5).
+  is not a capture or promotion, the search finished at least depth 1 (before
+  that its score means nothing), the score is not a mate score and is within
+  ±2,000, and neither the position nor its mirror image is on the block-list
+  (5.5). Every other position is counted once, under the first of these rules
+  that it breaks (changed 24 December 2026: the rule about depth 1 and the
+  mirror images are new).
 - **What is saved:** the score from the side to move's point of view, the
   search depth reached, and, once the game is over, the result for the side
   to move. `source` is 2.
 - **With `--label-engine <program>`** (for example `stockfish`): each saved
   position is also sent to that program as a full FEN, including castling
   rights, and searched to `--label-depth`. Its score replaces Tal's and
-  `source` becomes 3. The program is run as a separate process and spoken to
-  in UCI. Nothing of it is copied.
-- **Evaluation:** hand-typed by default, or `--net <file.talnet>`.
+  `source` becomes 3. Positions it scores as mate or beyond 2,000 centipawns,
+  or in which its best move is a capture or a promotion (5.3 rule 5), are
+  dropped and counted. The program is run as a separate process and spoken to
+  in UCI. It gets one thread and 16 MB of memory and is told to forget
+  everything before each game, so that its scores can be repeated. Nothing of
+  it is copied. (changed 24 December 2026: rule 5 was missing here. The
+  batches with seeds 1001 to 1011 were made without it, so about 6% of their
+  positions are such captures or promotions. Their scores are noisier, not
+  wrong)
+- **Known limit:** the FEN carries the real count of moves without a capture or
+  pawn move (for the 50-move rule). Stockfish lowers its scores as that count
+  rises, but the network cannot see it. Of 4,339 positions looked at, 7.9% had
+  a count of 20 or more, and their scores were 9% to 31% smaller (medians).
+  Left as it is for round 1 (changed 24 December 2026: measured during the
+  review).
+- **Evaluation:** hand-typed by default, or `--net <file.talnet>`, which uses
+  the engine's own `NetEval`. The manifest next to every data file names all
+  settings, the git commit and the checksum of the program that made it
+  (changed 24 December 2026: many builds share one version number, so that
+  number alone does not say which program it was).
 - Several games run at once on separate threads. Results are written in game
   order, so the output does not depend on thread timing.
 - Never uses `openings/8moves_v3.pgn`, and never plays against the test
@@ -377,34 +537,66 @@ dW1[f][i] += d_acc_us[i] for each input f on in "us"; likewise for "them"
 ### 6.3 Optimiser and defaults
 
 AdamW: `beta1 = 0.9`, `beta2 = 0.999`, `eps = 1e-8`, weight decay `0.01`
-(applied as `w -= lr * decay * w`), batch 16,384, learning rate from `0.001`
-falling along a cosine curve to `0.00001`, 20 passes over the data. After each
-step `W1`, `b1`, `W2` are clipped to `[-1.98, 1.98]`. Starting values: small
-random numbers from the seed. These defaults may be changed by looking at
-**validation loss only**, never at game results, and the values used are
-saved with every run.
+(applied as `w -= lr * decay * w`), batches of at most 16,384 examples, all as
+equal as possible, learning rate from `0.001` falling along a cosine curve to
+`0.00001`, 20 passes over the data. After each step `W1`, `b1`, `W2` are
+clipped to `[-1.98, 1.98]`. Starting values, random from the seed: `W1` between
+-0.035 and 0.035, `b1` between 0 and 0.1, `W2` between -0.5 and 0.5; `b2`
+starts at 0. (changed 24 December 2026: the starting ranges were left open, and
+a last batch of a few examples would have counted as much as a full one)
+
+These defaults may be changed by looking at **validation loss only**, never at
+game results, and the values used are saved with every run. Validation loss
+means the loss on games the network has seen nothing of (5.6). Lambda (6.1)
+cannot be chosen this way, because it changes what counts as the right answer.
+For runs with lambda below 1 the log has a second column, `score_only_loss`,
+which can be compared. (changed 24 December 2026: said exactly, because
+settings chosen by the wrong number would make the network worse without
+anybody noticing)
 
 ### 6.4 Must-haves
 
-- **Deterministic:** same data, settings, seed and thread count give the same
-  file, byte for byte. Threads each sum their share of a batch; the shares
-  are added in a fixed order.
+- **Deterministic:** same data, settings and seed give the same file, byte for
+  byte, with any number of threads. A batch is cut into small pieces of fixed
+  size, and their sums are added in a fixed order. (changed 24 December 2026:
+  this promised it only for the same number of threads)
 - **Resumable:** a checkpoint after every pass (weights, optimiser state,
   position in the schedule). Interrupt and restart must give the same final
   bytes as an uninterrupted run.
 - **Logs:** `training/<run>/log.txt` gets one line per pass: training loss,
   validation loss, examples per second, time. At the end it names the pass
-  with the lowest validation loss. `config.txt` holds every setting, the data
-  manifest and the seed.
-- **Baseline:** `tal-train` can print the validation loss of the hand-typed
-  evaluation on the same examples, so "the network predicts the teacher
-  better than the old evaluation" is a number, not a hope.
+  with the lowest validation loss. It says how many validation positions are
+  not really new to the network. `config.txt` holds every setting, the data
+  manifest and the seed. It also holds the fixed numbers of the recipe, the git
+  commit and the checksum of the program, and a copy of the `MANIFEST.txt` in
+  the data's folder. A new run must name `--blocklist` (it does not start if a
+  test position is in the data) or say `--no-blocklist`.
+  (changed 24 December 2026: the record of a run has to say everything that is
+  needed to repeat it, and nobody should train on test positions by accident)
+- **Baseline:** `tal-train baseline` prints the validation loss of the
+  hand-typed evaluation on the same examples, and that of always answering
+  "equal", so "the network predicts the teacher better than the old
+  evaluation" is a number, not a hope (changed 24 December 2026: the second
+  number is new, a loss that anything useful has to beat).
 - **Export:** `tal-train export` writes the `.talnet` through
-  `Network::to_bytes`, then reloads it with `from_bytes`.
-- **Check:** `tal-train check-net` scores validation positions with the
-  decimal arithmetic (3.3) and the engine's whole-number arithmetic (3.4) and
-  prints the largest and average difference. More than a few centipawns means
-  a bug.
+  `Network::to_bytes`, then reloads it with `from_bytes`. It prints the file's
+  checksum (as the engine shows it) and its sha256 (for `nets/README.md`). If
+  the network was trained on artificial data, the file's name must begin with
+  `ARTIFICIAL-`, or it is not written. (changed 24 December 2026: the numbers
+  for the record and the guard against test networks are new)
+- **Check:** `tal-train check-net` compares every number in the file with its
+  trained weight. Then it scores the validation positions in three ways: (a)
+  decimals with the trained weights, (b) decimals with the rounded weights, (c)
+  the engine's whole numbers (3.4). (b) and (c) may differ by at most 1.1
+  centipawns, because the engine drops fractions in two divisions. More is a
+  bug. (a) against (c) is the price of rounding. It is reported in centipawns
+  (for good small networks 4 to 9 on average, 24 to 60 at most) and judged by
+  the loss. The check also fails if training removed less than 5% of the loss
+  of always answering equal, if rounding gives back more than 2% of that gain,
+  or if more than 1% of the scores are at the limit of 20,000.
+  (changed 24 December 2026: "more than a few centipawns means a bug" mixed up
+  two things. Rounding alone costs more than that in a good network, and a real
+  bug can hide in less)
 
 ## 7. Tests that must exist before any network plays a game
 
@@ -429,6 +621,10 @@ saved with every run.
 12. Notation reader: known games replay to known positions; ambiguous or
     illegal moves are errors.
 13. With no network loaded, `bench` gives exactly the v0.1.0 position count.
+
+(changed 24 December 2026: all thirteen exist now, and `scripts/check.sh` runs
+them. Test 11 knows only the example on the Lichess page and lines written by
+hand, because the real file has not been downloaded)
 
 ## 8. The experiment
 
@@ -456,3 +652,10 @@ scoring), `tal_data::record` (5.1), `tal_data::rng` and
 
 A package does not edit another package's files. Needed changes to shared
 pieces are reported, not made.
+
+(changed 24 December 2026: all four packages are written, reviewed and joined
+on `main`, together with `tal-data pool` (5.6), which came later. More pieces
+are shared now, because the packages had solved the same small problems for
+themselves: mirror images, SHA-256 and console messages in `tal-data`, the
+checksum for data that arrives in pieces in `nnue.rs`, and
+`crates/build-commit.rs`)

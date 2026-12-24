@@ -3,6 +3,8 @@
 One file per match. Each is saved to git **before** the match is played, and
 `scripts/run-match.sh` refuses to run a settings file that is not committed.
 That is what stops settings being adjusted after seeing how a match went.
+The same goes for every neural network that plays: its file must be committed
+first, byte for byte.
 
 ## Rules that apply to every match
 
@@ -180,12 +182,69 @@ chance: it changes no verdict.
   teacher's judgement well enough to play better", which is **supervised
   learning**. It is not yet Tal improving from its own games.
 
+### Notes added on 24 December 2026
+
+Added before any network had been trained for a match. They explain the plan
+above and change none of its rules.
+
+- **Where the training data comes from.** The plan speaks of data that had not
+  been downloaded yet, a large file of scored positions from the chess site
+  Lichess. It was not downloaded. Round 1 uses the source that
+  `docs/phase2-design.md` had named as the fallback: positions from Tal's own
+  games, scored by Stockfish 19. It is still supervised learning. The network
+  copies Stockfish's scores, and who won the games is not used.
+- **"Positions it never trained on"** means whole batches of games that are not
+  part of the training data. Two positions of one game are nearly copies of each
+  other, so holding back single positions would make the validation loss look
+  better than it is.
+- **The `bench` total** is checked by `scripts/run-net-experiment.sh` itself. If
+  it is not v0.1.0's, no match starts.
+
+## Matches with a neural network
+
+An engine plays with a neural network if its options contain
+`option.EvalFile=<path>`:
+
+```
+ENGINE1_OPTIONS="option.Hash=32 option.EvalFile=nets/<name>.talnet"
+```
+
+The network must be committed to git first, exactly as it is. Before the first
+game the script starts the engine and asks which evaluation it uses. If the
+answer is not this network, there is no match.
+
+fastchess, the referee, has the engines read their networks again before every
+game. So each match plays with its own copies, `results/<id>/network-1.talnet`
+(engine 1) and `network-2.talnet` (engine 2). Their sha256 (a fingerprint of the
+file: any change to the file changes it) goes into `versions.txt`.
+
+If one of these copies has changed or is gone, nobody can tell any more which
+games were played with what. The match is then **spoiled**: the reason is
+written to `results/<id>/SPOILED`, and it can never have a result. To play it
+again, commit settings with another `MATCH_ID`. The copies and `SPOILED` are
+kept in git with the games.
+
+If only the file in `nets/` has changed, nothing is spoiled. The script will not
+carry on with the match until that file is put back.
+
+## When a match is refused
+
+`scripts/run-match.sh` refuses settings it does not know or that are there
+twice, engine options the engine does not have, and values it does not allow.
+fastchess would leave such an option out and play on. A typing mistake must not
+quietly change a match.
+
+It says why on the screen. The scripts that play several matches in a row
+(`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
+`run-net-experiment.sh`) write into their log why a match could not be played,
+and stop with exit code 4.
+
 ## What each setting means
 
 | Setting | Meaning |
 |---|---|
 | `MATCH_ID` | Name of the folder under `results/` |
-| `ENGINE1_*`, `ENGINE2_*` | Name, program and UCI options for each engine. Results are reported from engine 1's side. |
+| `ENGINE1_*`, `ENGINE2_*` | Name, program and UCI options for each engine. `option.EvalFile=<path>` makes it play with a neural network; the path is relative to the project folder and cannot contain a space. Results are reported from engine 1's side. |
 | `TC` | Time control: seconds at the start + seconds added after each move |
 | `ROUNDS` | Number of openings. Each is played twice, so games = 2 x rounds |
 | `CONCURRENCY` | Games running at the same time |
