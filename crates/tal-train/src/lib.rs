@@ -18,10 +18,15 @@
 //! * `parallel` - using several threads without changing the answer
 //! * `network`  - the network in decimals: its answer, its error, its slopes
 //! * `optimizer` - turning slopes into changes to the weights
+//! * `data`     - the data file: splitting, checking, reading in random order
 
 #![forbid(unsafe_code)]
 
+pub mod data;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
+
+#[cfg(test)]
+mod testing;
