@@ -87,10 +87,13 @@ What this does and does not show:
   searched 3.74 million positions a second and Tal-bare 9.03 million. That is
   24% and 16% below the median (the middle value) of their three blocks of 20
   games. The cause was not recorded. For Tal-bare the laptop is the likelier
-  one, because its speed hardly depends on the position. Tal-quiescence is
-  much slower while many pieces are on the board, so for it the positions can
-  be part of the cause. Tal-quiescence scored 72.5% in those 20 games and
-  75.0% in the 40 before them. The match is reported as played.
+  one, because its speed hardly depends on the position: 10.29 to 10.36
+  million over the whole match, whether many or few pieces were on the board.
+  Tal-quiescence is much slower while many pieces are on the board (3.35
+  million with 25 or more, 9.04 million with 8 or fewer), so for it the
+  positions can be part of the cause. (Speeds by the number of pieces:
+  `scripts/compare-matches.py`.) Tal-quiescence scored 72.5% in those 20 games
+  and 75.0% in the 40 before them. The match is reported as played.
 - Sixty games is a small sample. The intervals are wide on purpose.
 
 ### Tal v0.1.0 against Stockfish 19: 20-game trial
@@ -132,9 +135,10 @@ Level 1320:
   do not support). In the first 20 games Tal searched 16% and Stockfish 15%
   fewer positions a second than in the median block of 20 games. In the last
   20 games it was 8% and 13%. The laptop is the likelier cause, because Tal
-  v0.1.0 is about equally fast whatever is on the board, but none was
-  recorded. Tal won all 40 of those games. In the 160 games between them it
-  scored 98.8%, and in all 200 it scored 99.0%.
+  v0.1.0 is about equally fast whatever is on the board (the last table of
+  this section shows it), but none was recorded. Tal won all 40 of those
+  games. In the 160 games between them it scored 98.8%, and in all 200 it
+  scored 99.0%.
 - At 99% the gap is too large for this match to measure well: the interval
   has a lower end but no upper end, and a more cautious method (a Wilson
   interval) puts the lower end near +570, not +645. All it shows is that Tal 0.1.0 is far
@@ -165,10 +169,11 @@ on the same laptop. They took processor time from both engines.
   happened, and level 1600 is replayed with identical settings
   (`matches/ladder-sf1600-fast-replay.conf`) on an otherwise idle laptop. The
   replay is the result that counts, whichever way it comes out.
-- The first games of the 1800 match (4 that count, and a fifth that was cut
-  off and played again later) were also played while helpers were running,
-  before the ladder was paused at 03:10. The full account is given with that
-  match's result below.
+- The first games of the 1800 match (4 that count, and a fifth that does not,
+  because the pause cut its pair in two) were also played while helpers were
+  running, before the ladder was paused at 03:10. The full account is given
+  with that match's result below. (Corrected on 24 December 2026: this said
+  that the fifth game itself was cut off.)
 - The 20-game trial and the second and third feature checks were also played
   while helper chats were working on the laptop (see the note above about
   the hash-table match). Tal's speed in the trial was 12.7% lower than in
@@ -218,9 +223,12 @@ evening before, 4 of them on a busy laptop.**
   at 03:10 to replay level 1600, and from 04:03 to 11:31 so that helper
   programs could build Phase 2 (helpers and matches must not share the
   laptop). Each time the referee carried on from its saved state, with the
-  same seed and the same openings. One game that the first pause cut off was
-  played again, as the referee's rule is. Its first version is still in
-  `games.pgn` and does not count.
+  same seed and the same openings. The first pause cut a pair in two: one of
+  its games was finished (Tal won it), the other was not. The referee's rule
+  is to play such a pair again as a whole, and Tal won both games. The first
+  version of the finished game is still in `games.pgn` and does not count.
+  (Corrected on 24 December 2026: this said that the pause had cut off that
+  game. It had been played to checkmate.)
 
   | Games | Played | W / D / L | Score | Tal's speed | Stockfish's speed |
   |---|---|---|---|---|---|
@@ -290,7 +298,8 @@ What the ladder says, and what it does not:
 - Where Tal would score 50% was not measured. The ladder's top rung was 2000.
 - **The four levels were not played under the same conditions.** The saved
   games show it. Speed is millions of positions searched per second, over all
-  200 games of a match (`scripts/match-parts.py`):
+  200 games of a match (`scripts/compare-matches.py`, which works out the
+  percentages from the speeds before they are rounded):
 
   | Level | Played | Tal's speed | Against the match at 2000 | Stockfish's speed |
   |---|---|---|---|---|
@@ -307,6 +316,21 @@ What the ladder says, and what it does not:
   is several times as fast when few pieces are left. What the difference did
   to the scores was not measured. It is one more reason not to read the four
   gaps as points on one ruler.
+
+  This is what "about equally fast" and "several times as fast" rest on: the
+  same speeds by the number of pieces on the board, kings and pawns included
+  (same script; table added on 24 December 2026).
+
+  | Level | Engine | 25 or more | 17 to 24 | 9 to 16 | 8 or fewer | Fastest against slowest |
+  |---|---|---|---|---|---|---|
+  | 1320 | Tal | 5.63 | 5.65 | 6.20 | 5.77 | 1.10 times |
+  | 1320 | Stockfish | 0.266 | 0.287 | 0.492 | 0.724 | 2.72 times |
+  | 1600, the replay | Tal | 5.19 | 4.87 | 5.15 | 4.86 | 1.07 times |
+  | 1600, the replay | Stockfish | 0.254 | 0.278 | 0.465 | 0.871 | 3.43 times |
+  | 1800 | Tal | 6.83 | 6.43 | 6.57 | 6.69 | 1.06 times |
+  | 1800 | Stockfish | 0.343 | 0.384 | 0.601 | 1.94 | 5.67 times |
+  | 2000 | Tal | 6.86 | 6.60 | 6.40 | 6.87 | 1.07 times |
+  | 2000 | Stockfish | 0.343 | 0.382 | 0.647 | 1.58 | 4.59 times |
 
 ### Tal v0.2 development: five search techniques, one at a time
 
@@ -359,7 +383,8 @@ steps.**
 - **The size of the gain is not claimed.** A test that stops as soon as it is
   convinced tends to stop on a lucky run, so by the rule fixed in advance its
   Elo figure is not quoted here. The size is measured when v0.2.0 replays
-  the ladder.
+  the ladder. (That plan was changed later the same day: see the note at the
+  end of step 2.)
 - No crashes, illegal moves or losses on time. Our count of the saved games
   agrees with the referee's own count.
 - This was the first sequential test to end with the real referee, so its
@@ -404,7 +429,14 @@ Step 2, late-move reductions with principal variation search
   (`scripts/report-match.py`): no block of either side was more than 10% away
   from its median.
 - Steps 3 to 5 are played later in the same chain of matches, after the
-  first test of a neural network.
+  first test of a neural network. (Note added on 24 December 2026: the plan
+  was changed after that test and before any game of these steps. First comes
+  a test of null-move pruning and late-move reductions together, with the
+  network on both sides. Then Tal plays Stockfish 19 from level 2200 upwards,
+  with the network and, if they passed, with these two techniques. Steps 3, 5
+  and 4 follow in this order, also with the network on both sides. The reasons
+  and the rules are in `matches/README.md`, "The plan for the search steps on
+  top of the network".)
 
 ### Phase 2, round 1: the first neural network (training)
 
@@ -531,10 +563,12 @@ Attempt 1, the outside check: **the gain holds against Stockfish.**
   control 10+0.1. Tal v0.1.0 with the hand-typed evaluation scored 69.5%
   against the same setting (+143, 95% interval +94 to +198; see the ladder
   above). The gain comes from **training**, not from a code change.
-- The two gaps differ by roughly 250 Elo. That is the difference of two
-  measured gaps, and its own error margin was not worked out. It is smaller
-  than the +387 measured against Tal's own old evaluation, as expected: a gap
-  measured against oneself flatters.
+- The step from the first of these gaps to the second is +248 Elo (95%
+  interval +162 to +358). `scripts/compare-matches.py` works it out from the
+  two matches and combines their error margins. The step is smaller than the
+  +387 measured against Tal's own old evaluation, as expected: a gap measured
+  against oneself flatters. (Corrected on 24 December 2026: this said "roughly
+  250" and that the error margin had not been worked out.)
 - Honest limits. The 2000 is the number on Stockfish's dial: not a human
   rating and not a rating for Tal. Stockfish 19 was also the network's
   teacher, so it is not a wholly independent judge. The two Tals are
