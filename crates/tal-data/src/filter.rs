@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 
 use crate::blocklist::BlockList;
 use crate::buckets::{BucketWriter, MANIFEST_NAME};
+use crate::input::InputFile;
 use crate::lichess::{Reason, SCORE_CUTOFF};
-use crate::manifest::{bare_name, Manifest, INCOMPLETE, INVALID, VALID};
+use crate::manifest::{bare_name, Manifest, Program, INCOMPLETE, INVALID, VALID};
 use crate::point_of_view::ScoresFrom;
 use crate::pretty::with_commas;
 use crate::record::{Record, RESULT_UNKNOWN, SOURCE_LICHESS_EVALS};
@@ -37,10 +38,8 @@ pub struct Settings {
     pub seed: u64,
     /// The folder for the buckets. It must be empty or not exist yet.
     pub out: PathBuf,
-    /// What the input was, for the manifest. We only see a stream, so this
-    /// has to be told.
-    pub input_name: Option<String>,
-    pub input_sha256: Option<String>,
+    /// Which file the input comes from.
+    pub input: InputFile,
 }
 
 /// Rules 6 and 7, and the conversion into a training example. Answers with
@@ -73,6 +72,7 @@ pub fn finish(
 
 /// Reads the stream, writes the buckets, and judges the run as a whole.
 pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
+    let program = Program::running()?;
     let list = BlockList::load(&settings.blocklist)?;
     if list.is_empty() {
         return Err(format!(
@@ -83,7 +83,7 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     prepare_folder(&settings.out)?;
     let manifest_path = settings.out.join(MANIFEST_NAME);
     // If the run is interrupted, this is what remains.
-    start_manifest(settings, &list, INCOMPLETE).save(&manifest_path)?;
+    start_manifest(settings, &list, INCOMPLETE, &program).save(&manifest_path)?;
 
     let mut buckets = BucketWriter::create(&settings.out, settings.seed)?;
     let reading = read_stream(input, None, |candidate| {
@@ -95,6 +95,15 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     let contents = buckets.finish()?;
 
     let mut problems = reading.problems();
+    // If reading was broken off, the reason is among the problems already.
+    if reading.lines != settings.input.lines && !reading.gave_up() {
+        problems.push(format!(
+            "{} lines were read, but the file must have {}. Either the input was cut short, or this is not the \
+             file it is said to be",
+            with_commas(reading.lines),
+            with_commas(settings.input.lines)
+        ));
+    }
     let finding = reading.check.finding();
     match &finding {
         Err(why) => problems.push(format!("the point of view of the scores is not clear: {why}")),
@@ -112,7 +121,8 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
         problems.push("the buckets do not hold as many records as were kept, which is a bug".to_string());
     }
 
-    let mut manifest = start_manifest(settings, &list, if problems.is_empty() { VALID } else { INVALID });
+    let status = if problems.is_empty() { VALID } else { INVALID };
+    let mut manifest = start_manifest(settings, &list, status, &program);
     for (i, problem) in problems.iter().enumerate() {
         manifest.add(&format!("problem {}", i + 1), problem);
     }
@@ -144,11 +154,9 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
 }
 
 /// The first part of the manifest: the settings.
-fn start_manifest(settings: &Settings, list: &BlockList, status: &str) -> Manifest {
-    let told = |value: &Option<String>| value.clone().unwrap_or_else(|| "not given".to_string());
-    let mut manifest = Manifest::new("filter-lichess", status);
-    manifest.add("input name", told(&settings.input_name));
-    manifest.add("input sha256", told(&settings.input_sha256));
+fn start_manifest(settings: &Settings, list: &BlockList, status: &str, program: &Program) -> Manifest {
+    let mut manifest = Manifest::new("filter-lichess", status, program);
+    settings.input.describe(&mut manifest);
     manifest.add("block-list file", bare_name(&settings.blocklist));
     manifest.add("block-list keys", list.len());
     manifest.add("block-list sha256", sha256(&list.to_bytes()));

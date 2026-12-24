@@ -173,7 +173,7 @@ impl BucketWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::VALID;
+    use crate::manifest::{Program, VALID};
 
     #[test]
     fn a_seed_gives_different_numbers_for_different_purposes() {
@@ -212,7 +212,7 @@ mod tests {
             *count = 1_000 + bucket as u64;
         }
         assert_eq!(contents.total(), 64 * 1_000 + 63 * 32);
-        let mut manifest = Manifest::new("filter-lichess", VALID);
+        let mut manifest = Manifest::new("filter-lichess", VALID, &Program::running().unwrap());
         contents.describe(&mut manifest);
         assert_eq!(Contents::from_manifest(&manifest), Ok(contents));
         // A manifest that lacks a line is refused.

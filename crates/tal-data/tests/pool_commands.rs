@@ -3,7 +3,7 @@
 
 mod common;
 use common::samples::{blocklist, Samples};
-use common::{tal_data, Answer, Folder};
+use common::{filter_args, tal_data, Answer, Folder};
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,9 +20,8 @@ fn fill_buckets(folder: &Folder, lines: usize) -> Vec<[u8; 32]> {
     let samples: Vec<_> = (0..lines).map(|_| samples.next_sample()).collect();
     let input: String = samples.iter().map(|sample| sample.line.clone() + "\n").collect();
     blocklist().save(&folder.path("list.bin")).unwrap();
-    let (list, out) = (folder.arg("list.bin"), folder.arg("buckets"));
-    let settings = ["--blocklist", &list, "--min-depth", "24", "--point-of-view", "white", "--seed", "7", "--out", &out];
-    tal_data(&[&["filter-lichess"], settings.as_slice()].concat(), input.as_bytes()).ok();
+    let args = filter_args(&folder.arg("list.bin"), &folder.arg("buckets"), "white", "7", lines);
+    tal_data(&args, input.as_bytes()).ok();
     samples.iter().filter_map(|sample| sample.answer.ok()).map(|record| record.to_bytes()).collect()
 }
 

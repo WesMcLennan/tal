@@ -18,6 +18,7 @@
 //! * `point_of_view` - finding out whose point of view the scores are from
 //! * `stream`    - reading the whole Lichess file, line by line
 //! * `survey`    - describing the Lichess file before using it
+//! * `input`     - what must be known about the file being read
 //! * `filter`    - turning the Lichess file into training examples
 //! * `buckets`   - the 64 files between filtering and shuffling
 //! * `shuffle`   - from the buckets to one file in random order
@@ -35,6 +36,7 @@ pub mod args;
 pub mod blocklist;
 pub mod buckets;
 pub mod filter;
+pub mod input;
 pub mod json;
 pub mod lichess;
 pub mod manifest;

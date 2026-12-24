@@ -3,7 +3,7 @@
 
 mod common;
 use common::samples::{blocklist, Sample, Samples};
-use common::{tal_data, Answer, Folder};
+use common::{count_lines, filter_args, tal_data, Answer, Folder, INPUT_SHA256};
 
 use tal_data::buckets::bucket_path;
 use tal_data::lichess::Reason;
@@ -37,27 +37,22 @@ fn expected_records(samples: &[Sample]) -> Vec<[u8; 32]> {
 
 /// Runs the filter with the block-list the samples expect.
 fn filter(folder: &Folder, out: &str, scores_from: &str, seed: &str, input: &[u8]) -> Answer {
+    filter_expecting(count_lines(input).max(1), folder, out, scores_from, seed, input)
+}
+
+/// The same, told that the file has this many lines.
+fn filter_expecting(
+    lines: usize,
+    folder: &Folder,
+    out: &str,
+    scores_from: &str,
+    seed: &str,
+    input: &[u8],
+) -> Answer {
     if !folder.path("list.bin").exists() {
         blocklist().save(&folder.path("list.bin")).unwrap();
     }
-    tal_data(
-        &[
-            "filter-lichess",
-            "--blocklist",
-            &folder.arg("list.bin"),
-            "--min-depth",
-            "24",
-            "--point-of-view",
-            scores_from,
-            "--seed",
-            seed,
-            "--out",
-            &folder.arg(out),
-            "--input-name",
-            "samples.jsonl",
-        ],
-        input,
-    )
+    tal_data(&filter_args(&folder.arg("list.bin"), &folder.arg(out), scores_from, seed, lines), input)
 }
 
 /// All 64 bucket files.
@@ -116,10 +111,17 @@ fn the_manifest_says_how_the_data_was_made() {
     filter(&folder, "buckets", "white", "7", &input).ok();
     let text = folder.read_text("buckets/manifest.txt");
     let list_sha = tal_data::sha256::sha256(&folder.read("list.bin"));
+    let program_sha = tal_data::sha256::sha256(&std::fs::read(env!("CARGO_BIN_EXE_tal-data")).unwrap());
     for line in [
         "[filter-lichess]",
-        "input name: samples.jsonl",
-        "input sha256: not given",
+        "input name: samples.jsonl.zst",
+        "input date: 2026-12-02",
+        "input bytes: 123456",
+        &format!("input sha256: {INPUT_SHA256}"),
+        "input lines, expected: 5000",
+        "lines read: 5000",
+        &format!("program file: tal-data{}", std::env::consts::EXE_SUFFIX),
+        &format!("program sha256: {program_sha}"),
         "block-list file: list.bin",
         "block-list keys: 21",
         &format!("block-list sha256: {list_sha}"),
@@ -198,39 +200,62 @@ fn unreadable_input_makes_the_data_invalid() {
 }
 
 #[test]
+fn missing_lines_make_the_data_invalid() {
+    // A damaged download can end exactly between two lines. Then every line
+    // that did arrive is in order, and only their number gives it away.
+    let folder = Folder::new("filter-lines");
+    let all = text(&samples(8_000, ScoresFrom::White));
+    let part: Vec<u8> = all.split_inclusive(|byte| *byte == b'\n').take(7_000).flatten().copied().collect();
+    let clue = "7,000 lines were read, but the file must have 8,000";
+    filter_expecting(8_000, &folder, "cut", "white", "7", &part).failed(1, clue);
+    let cut = manifest(&folder, "cut");
+    assert_eq!(cut.get("status"), Ok("INVALID"));
+    assert!(cut.get("problem 1").unwrap().contains(clue));
+    assert_eq!((cut.number("lines read"), cut.number("input lines, expected")), (Ok(7_000), Ok(8_000)));
+    // One line more than there should be is no better than one less.
+    filter_expecting(7_999, &folder, "longer", "white", "7", &all).failed(1, "8,000 lines were read");
+    filter_expecting(8_000, &folder, "whole", "white", "7", &all).ok();
+}
+
+#[test]
 fn the_filter_needs_every_setting() {
     let folder = Folder::new("filter-usage");
     blocklist().save(&folder.path("list.bin")).unwrap();
-    let (list, out) = (folder.arg("list.bin"), folder.arg("buckets"));
-    let all = [
-        ("--blocklist", list.as_str()),
-        ("--min-depth", "24"),
-        ("--point-of-view", "white"),
-        ("--seed", "7"),
-        ("--out", out.as_str()),
-    ];
-    let run = |settings: &[(&str, &str)]| {
-        let words: Vec<&str> = settings.iter().flat_map(|(name, value)| [*name, *value]).collect();
-        tal_data(&[&["filter-lichess"], words.as_slice()].concat(), b"")
-    };
-    for missing in 0..all.len() {
-        let mut settings = all.to_vec();
-        let (name, _) = settings.remove(missing);
-        run(&settings).failed(2, &format!("the option {name} is required"));
-    }
-    for (place, wrong, clue) in [
-        (1, "256", "--min-depth needs a whole number"),
-        (1, "-1", "--min-depth needs a whole number"),
-        (2, "black", "the point of view must be 'white' or 'mover'"),
-        (3, "x", "--seed needs a whole number"),
+    let all = filter_args(&folder.arg("list.bin"), &folder.arg("buckets"), "white", "7", 100);
+    let options: Vec<&str> = all[1..].iter().step_by(2).map(String::as_str).collect();
+    for option in [
+        "--blocklist",
+        "--min-depth",
+        "--point-of-view",
+        "--seed",
+        "--out",
+        "--input-name",
+        "--input-date",
+        "--input-bytes",
+        "--input-sha256",
+        "--expect-lines",
     ] {
-        let mut settings = all.to_vec();
-        settings[place].1 = wrong;
-        run(&settings).failed(2, clue);
+        let place = 1 + 2 * options.iter().position(|o| *o == option).unwrap();
+        let without = [&all[..place], &all[place + 2..]].concat();
+        tal_data(&without, b"").failed(2, &format!("the option {option} is required"));
     }
-    run(&[all.as_slice(), &[("--input-sha256", "abc")]].concat()).failed(2, "64 hexadecimal digits");
-    run(&[all.as_slice(), &[("--input-name", "/home/ann/evals.zst")]].concat()).failed(2, "without folders");
-    run(&[all.as_slice(), &[("--depth", "24")]].concat()).failed(2, "unknown option --depth");
+    for (option, wrong, clue) in [
+        ("--min-depth", "256", "--min-depth needs a whole number"),
+        ("--min-depth", "-1", "--min-depth needs a whole number"),
+        ("--point-of-view", "black", "the point of view must be 'white' or 'mover'"),
+        ("--seed", "x", "--seed needs a whole number"),
+        ("--input-name", "/home/ann/evals.zst", "without folders"),
+        ("--input-date", "yesterday", "must be a date like 2026-12-02"),
+        ("--input-bytes", "22.6GB", "--input-bytes needs a whole number"),
+        ("--input-sha256", "abc", "64 hexadecimal digits"),
+        ("--expect-lines", "all", "--expect-lines needs a whole number"),
+    ] {
+        let mut args = all.clone();
+        args[2 + 2 * options.iter().position(|o| *o == option).unwrap()] = wrong.to_string();
+        tal_data(&args, b"").failed(2, clue);
+    }
+    let unknown = [all.as_slice(), &["--depth".to_string(), "24".to_string()]].concat();
+    tal_data(&unknown, b"").failed(2, "unknown option --depth");
     assert!(!folder.path("buckets").exists(), "a wrong command line must not leave anything behind");
 }
 
@@ -259,8 +284,7 @@ fn an_interrupted_run_leaves_a_manifest_that_says_so() {
     let folder = Folder::new("filter-interrupted");
     blocklist().save(&folder.path("list.bin")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tal-data"))
-        .args(["filter-lichess", "--min-depth", "24", "--point-of-view", "white", "--seed", "7"])
-        .args(["--blocklist", &folder.arg("list.bin"), "--out", &folder.arg("buckets")])
+        .args(filter_args(&folder.arg("list.bin"), &folder.arg("buckets"), "white", "7", 200))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

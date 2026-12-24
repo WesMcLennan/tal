@@ -11,6 +11,7 @@ use std::process::exit;
 use tal_data::args::{number, Args};
 use tal_data::blocklist::BlockList;
 use tal_data::filter::{self, Settings};
+use tal_data::input::InputFile;
 use tal_data::point_of_view::ScoresFrom;
 use tal_data::stream::Report;
 use tal_data::{openings, shuffle, stats, survey};
@@ -74,7 +75,8 @@ tal-data survey-lichess [--stop-after N] [--blocklist FILE]
 const FILTER_HELP: &str = "\
 tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
                         --seed N --out FOLDER
-                        [--input-name TEXT] [--input-sha256 HEX]
+                        --input-name TEXT --input-date DAY --input-bytes N
+                        --input-sha256 HEX --expect-lines N
 
   Reads the Lichess evaluations file, unpacked, from standard input:
 
@@ -87,18 +89,25 @@ tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
 
   While reading, the point of view of the scores is checked against the data.
   If it contradicts the setting or is not clear, if more than 1% of the lines
-  cannot be read, or if the input ends in the middle of a line, the command
-  fails at the end and the manifest says INVALID. Compare the number of lines
-  read with that of survey-lichess: it must be the same.
+  cannot be read, if the input ends in the middle of a line, or if the number
+  of lines is not the expected one, the command fails at the end and the
+  manifest says INVALID.
+
+  Only the unpacked text arrives here, not the file itself. So you have to say
+  which file it is. All of it goes into the manifest.
 
   --blocklist FILE       the list made by 'tal-data blocklist'
   --min-depth N          drop positions searched less than N deep (0 to 255)
   --point-of-view WHOSE  'white' or 'mover', as found by survey-lichess
   --seed N               decides the random choice of bucket
   --out FOLDER           where the buckets go; must be empty or not exist yet
-  --input-name TEXT      name of the file being read, without folders, for
-                         the manifest
-  --input-sha256 HEX     its SHA-256 fingerprint, for the manifest
+  --input-name TEXT      name of the downloaded file, without folders
+  --input-date DAY       when it was last updated, as the download page says,
+                         written like 2026-12-02
+  --input-bytes N        its size in bytes, still packed (ls -l)
+  --input-sha256 HEX     its SHA-256 fingerprint, still packed (shasum -a 256)
+  --expect-lines N       how many lines it must have. There is one for each
+                         position, and the download page gives their number
 ";
 
 const SHUFFLE_HELP: &str = "\
@@ -159,7 +168,10 @@ const COMMANDS: [Command; 6] = [
             "--seed",
             "--out",
             "--input-name",
+            "--input-date",
+            "--input-bytes",
             "--input-sha256",
+            "--expect-lines",
         ],
         help: FILTER_HELP,
         run: filter_lichess,
@@ -210,18 +222,8 @@ fn filter_lichess(args: &Args) -> Result<(), Failure> {
         scores_from: ScoresFrom::from_word(args.required("--point-of-view").map_err(usage)?).map_err(usage)?,
         seed: number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?,
         out: args.required("--out").map_err(usage)?.into(),
-        input_name: args.optional("--input-name").map(String::from),
-        input_sha256: args.optional("--input-sha256").map(String::from),
+        input: InputFile::from_args(args).map_err(usage)?,
     };
-    if let Some(text) = &settings.input_sha256 {
-        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(usage(format!("--input-sha256 needs 64 hexadecimal digits, not '{text}'")));
-        }
-    }
-    // Manifests get published, and folder names can hold a person's name.
-    if settings.input_name.as_ref().is_some_and(|name| name.contains(['/', '\\'])) {
-        return Err(usage("--input-name must be the name of the file only, without folders".to_string()));
-    }
     conclude(filter::run(piped_input()?, &settings).map_err(Failure::Job)?)
 }
 

@@ -6,6 +6,7 @@
 
 pub mod samples;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -82,8 +83,32 @@ impl Answer {
     }
 }
 
+/// The command line of `filter-lichess` for sample lines, with the depth
+/// cut-off 24. What it says about the file they come from is made up, except
+/// for the number of lines.
+pub fn filter_args(list: &str, out: &str, scores_from: &str, seed: &str, lines: usize) -> Vec<String> {
+    [
+        ["filter-lichess"].as_slice(),
+        &["--blocklist", list, "--out", out],
+        &["--min-depth", "24", "--point-of-view", scores_from, "--seed", seed],
+        &["--input-name", "samples.jsonl.zst", "--input-date", "2026-12-02", "--input-bytes", "123456"],
+        &["--input-sha256", INPUT_SHA256, "--expect-lines", &lines.to_string()],
+    ]
+    .concat()
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub const INPUT_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+/// How many lines there are, counting a last one without a line break.
+pub fn count_lines(input: &[u8]) -> usize {
+    input.split_inclusive(|byte| *byte == b'\n').count()
+}
+
 /// Runs `tal-data` with these arguments, with `input` piped in.
-pub fn tal_data(args: &[&str], input: &[u8]) -> Answer {
+pub fn tal_data<S: AsRef<OsStr>>(args: &[S], input: &[u8]) -> Answer {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tal-data"))
         .args(args)
         .stdin(Stdio::piped())

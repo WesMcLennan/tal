@@ -27,7 +27,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::blocklist::{record_key, BlockList};
-use crate::manifest::{bare_name, beside, prepare_output, Manifest, VALID};
+use crate::manifest::{bare_name, beside, prepare_output, Manifest, Program, VALID};
 use crate::mirror::mirror;
 use crate::pgn::PgnReader;
 use crate::pretty::with_commas;
@@ -139,6 +139,7 @@ fn saved_game_files(results: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The `blocklist` command. Answers with the text to show.
 pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, String> {
+    let program = Program::running()?;
     prepare_output(out)?;
     let bytes =
         fs::read(opening_file).map_err(|e| format!("cannot read the opening file {}: {e}", opening_file.display()))?;
@@ -150,7 +151,7 @@ pub fn run(opening_file: &Path, results: &Path, out: &Path) -> Result<String, St
         return Err(format!("{} does not read back as it was written", out.display()));
     }
 
-    let mut manifest = Manifest::new("blocklist", VALID);
+    let mut manifest = Manifest::new("blocklist", VALID, &program);
     manifest.add("opening file", bare_name(opening_file));
     manifest.add("opening file bytes", bytes.len());
     manifest.add("opening file sha256", sha256(&bytes));

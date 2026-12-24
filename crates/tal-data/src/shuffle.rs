@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use crate::buckets::{bucket_path, rng_for, Contents, Fingerprint, BUCKETS, MANIFEST_NAME};
-use crate::manifest::{bare_name, beside, prepare_output, with_ending, Manifest, VALID};
+use crate::manifest::{bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID};
 use crate::pretty::with_commas;
 use crate::record::RECORD_BYTES;
 use crate::sha256::Sha256;
@@ -23,6 +23,7 @@ use crate::sha256::Sha256;
 /// Shuffles the buckets in `folder` into the new file `out`. Answers with a
 /// short report.
 pub fn run(folder: &Path, seed: u64, out: &Path) -> Result<String, String> {
+    let program = Program::running()?;
     let filtered = Manifest::load(&folder.join(MANIFEST_NAME))?;
     let status = filtered.get("status")?;
     if status != VALID {
@@ -44,7 +45,7 @@ pub fn run(folder: &Path, seed: u64, out: &Path) -> Result<String, String> {
         )
     })?;
     let written = write_pool(folder, &contents, seed, &mut file).and_then(|sha256| {
-        let mut manifest = Manifest::new("shuffle", VALID);
+        let mut manifest = Manifest::new("shuffle", VALID, &program);
         manifest.add("seed", seed);
         manifest.add("pool file", bare_name(out));
         manifest.add("records", contents.total());

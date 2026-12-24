@@ -12,7 +12,7 @@
 
 mod common;
 use common::samples::{blocklist, Samples};
-use common::Folder;
+use common::{filter_args, Folder};
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -52,22 +52,7 @@ fn measure() {
             let out = folder.arg(&format!("{kind}-{round}"));
             let list = folder.arg("list.bin");
             let survey = ["survey-lichess", "--blocklist", &list].map(String::from).to_vec();
-            let filter = [
-                "filter-lichess",
-                "--blocklist",
-                &list,
-                "--min-depth",
-                "24",
-                "--point-of-view",
-                "white",
-                "--seed",
-                "1",
-                "--out",
-                &out,
-            ]
-            .map(String::from)
-            .to_vec();
-            for args in [survey, filter] {
+            for args in [survey, filter_args(&list, &out, "white", "1", lines)] {
                 let started = Instant::now();
                 let status = Command::new(env!("CARGO_BIN_EXE_tal-data"))
                     .args(&args)

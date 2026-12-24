@@ -2,7 +2,7 @@
 //! refuses, and that a refusal never leaves a list behind.
 
 mod common;
-use common::{tal_data, Folder};
+use common::{filter_args, tal_data, Folder};
 
 use tal_core::position::Position;
 use tal_data::blocklist::BlockList;
@@ -58,8 +58,10 @@ fn a_good_run_writes_the_list_and_its_manifest() {
     assert!(list.contains_position(&last).unwrap());
 
     let manifest = folder.read_text("out/list.bin.manifest.txt");
+    let program_sha = tal_data::sha256::sha256(&std::fs::read(env!("CARGO_BIN_EXE_tal-data")).unwrap());
     for line in [
         "status: VALID",
+        &format!("program sha256: {program_sha}"),
         "opening file: openings.pgn",
         "games: 2",
         "positions reached: 10",
@@ -102,11 +104,10 @@ fn the_mirror_image_of_a_test_position_is_kept_out_too() {
         line("rnbqkbnr/pp2pppp/8/2pp4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq -", "b1c3"),
     ]
     .concat();
-    let (list, out) = (folder.arg("out/list.bin"), folder.arg("buckets"));
-    let settings = ["--blocklist", &list, "--min-depth", "24", "--point-of-view", "white", "--seed", "7", "--out", &out];
+    let args = filter_args(&folder.arg("out/list.bin"), &folder.arg("buckets"), "white", "7", 3);
     // Three positions cannot show whose point of view the scores are from,
     // so the run as a whole fails. What it kept is what matters here.
-    tal_data(&[&["filter-lichess"], settings.as_slice()].concat(), input.as_bytes()).failed(1, "too few positions");
+    tal_data(&args, input.as_bytes()).failed(1, "too few positions");
     let kept: Vec<String> = (0..64)
         .flat_map(|i| std::fs::read(bucket_path(&folder.path("buckets"), i)).unwrap())
         .collect::<Vec<u8>>()
@@ -167,7 +168,7 @@ fn a_wrong_command_line_is_refused_with_its_own_exit_code() {
     tal_data(&["blocklist"], b"").failed(2, "missing: the opening file");
     tal_data(&["blocklist", &file, &file], b"").failed(2, "one thing too many");
     tal_data(&["blocklst", &file], b"").failed(2, "no command 'blocklst'");
-    tal_data(&[], b"").failed(2, "no command given");
+    tal_data(&[""; 0], b"").failed(2, "no command given");
     // A file that does not exist is a failed job, not a wrong command line.
     tal_data(&["blocklist", &file, "--out", &folder.arg("x.bin")], b"").failed(1, "cannot read the opening file");
 }

@@ -102,6 +102,11 @@ impl Reading {
         self.dropped[reason as usize]
     }
 
+    /// Was reading broken off before the end, because going on was pointless?
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
+
     fn more_than_one_percent(&self, reason: Reason) -> bool {
         self.dropped(reason) * 100 > self.lines
     }

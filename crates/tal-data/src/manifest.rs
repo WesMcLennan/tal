@@ -23,7 +23,7 @@
 //! When one command works on the output of another, it copies that manifest
 //! and adds its own part below. The final file then carries its whole history.
 //!
-//! Two things are left out on purpose. Times and dates, because the same
+//! Two things are left out on purpose. The time of the run, because the same
 //! input and seed must give the same bytes. And folder names, because these
 //! notes end up in a public repository and folder names can hold a person's
 //! name. Files are identified by name, size and fingerprint instead.
@@ -32,9 +32,37 @@ use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::sha256::sha256;
+
 pub const VALID: &str = "VALID";
 pub const INVALID: &str = "INVALID";
 pub const INCOMPLETE: &str = "INCOMPLETE";
+
+/// The program that is running, to say in a manifest what made the data.
+///
+/// The version number is not enough for that. It only changes with a release,
+/// and many builds with different source code carry the same one. So the
+/// manifest also gives the fingerprint of the program file, which is another
+/// one for every build, and the name of the file. Keep a copy of the program
+/// under a name that says from which commit it was built, for example
+/// `tal-data-1a2b3c4`, and the manifest leads straight to the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    file: String,
+    sha256: String,
+}
+
+impl Program {
+    /// Looks at the file this program was started from. To be called when a
+    /// command starts: by the time a long one ends, a newer build may have
+    /// taken the place of the file.
+    pub fn running() -> Result<Program, String> {
+        let trouble = |e: std::io::Error| format!("cannot read the file of this program itself: {e}");
+        let path = std::env::current_exe().map_err(trouble)?;
+        let bytes = fs::read(&path).map_err(trouble)?;
+        Ok(Program { file: bare_name(&path), sha256: sha256(&bytes) })
+    }
+}
 
 /// One command's part of a manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,10 +72,12 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    pub fn new(command: &str, status: &str) -> Manifest {
+    pub fn new(command: &str, status: &str, program: &Program) -> Manifest {
         let mut manifest = Manifest { command: command.to_string(), entries: Vec::new() };
         manifest.add("status", status);
         manifest.add("program", concat!("tal-data ", env!("CARGO_PKG_VERSION")));
+        manifest.add("program file", &program.file);
+        manifest.add("program sha256", &program.sha256);
         manifest
     }
 
@@ -157,7 +187,8 @@ mod tests {
 
     #[test]
     fn a_manifest_reads_back_the_same() {
-        let mut manifest = Manifest::new("filter-lichess", VALID);
+        let program = Program::running().unwrap();
+        let mut manifest = Manifest::new("filter-lichess", VALID, &program);
         manifest.add("seed", 7u64);
         manifest.add("input name", "a: strange, name");
         manifest.add("two lines", "one\ntwo");
@@ -170,6 +201,17 @@ mod tests {
         assert_eq!(back.get("two lines"), Ok("one two"));
         assert!(back.get("depth").unwrap_err().contains("'depth'"));
         assert!(back.number("status").is_err());
+    }
+
+    #[test]
+    fn a_manifest_says_which_build_of_the_program_made_the_data() {
+        let program = Program::running().unwrap();
+        let manifest = Manifest::new("shuffle", VALID, &program);
+        // Here the running program is the one that holds these tests.
+        let path = std::env::current_exe().unwrap();
+        assert_eq!(manifest.get("program file").unwrap(), path.file_name().unwrap().to_str().unwrap());
+        assert_eq!(manifest.get("program sha256").unwrap(), sha256(&fs::read(&path).unwrap()));
+        assert!(manifest.get("program").unwrap().starts_with("tal-data 0."));
     }
 
     #[test]
