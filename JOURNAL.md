@@ -152,7 +152,183 @@ macOS's file indexer (Spotlight) reading the files we were writing. So "no
 agents" is not the same as "quiet".
 
 **What changed.** Agents and matches take turns now, so a match runs while
-nothing else does. The ladder was paused eleven games into the 1800 match (the referee saves its place and replays the
+nothing else does. The ladder was paused ten games into the 1800 match (the referee saves its place and replays the
 unfinished pair on resume). Every match now gets a speed check from its own
-saved games before its result is written up.
+saved games before its result is written up. (Corrected on 24 December: this
+said eleven games. The saved file held eleven, but one of them belonged to a
+pair that the pause before had cut in two. The referee played the whole pair
+again, and only the replay counts.)
 
+## 2026-12-23 to 24, the night: the tools for the first network
+
+**Four programs at once.** Separate groups of AI agents wrote the
+engine's network code, the data tools, the trainer, and the program in which Tal
+plays itself. They worked side by side from one written contract
+(`docs/phase2-design.md`), and the pieces they share were written first. Other
+agents then looked for faults in each part, and the faults were fixed. Then everything was joined without a conflict. The rules of the
+network experiment had been saved before any network existed. With no
+network loaded, Tal still visits exactly 236,965,677 positions in `bench`, the
+number of version 0.1.0.
+
+**The most important find: a hole in the list of forbidden positions.** Tal is
+tested on a fixed set of openings, so it must never be trained on them. The
+**block-list** held all 164,195 positions that occur in them. That was not
+enough. The network sees every position from the seat of the player to move. So
+a position and its **mirror image** (colours swapped, board flipped, the other
+side to move) are the same to it, and training on the mirror image gives the
+exam question away just as well. Now the list holds both, 328,096 entries. A
+separate Python program that shares no code with ours arrived at the same list.
+By then Tal had made about 1.86 million training positions, and five of them
+were such mirror images. They are thrown out when the data is joined.
+
+**A match could have changed its network half-way.** If the network's file was
+replaced while a match was playing, the rest of the games were played by the
+other network. At best there was one complaint at the end, and after an
+interruption at the wrong moment there was none. Now every match plays with its
+own copy, and the copy is checked before there is a result. Misspelt settings
+were just as quiet: the referee left them out and said so only in its log. The
+match script refuses them now.
+
+**A number that flatters.** The **loss** says how far a network's scores are
+from the teacher's. To see whether a network only memorises, the loss is
+measured on positions it was not trained on. Single positions are the wrong
+choice for that, because two positions of one game are nearly the same. One
+network had a loss of 0.0063 on new positions from its training games, and
+0.0098 on games it had never seen. So whole batches of games are kept back now.
+Even that number flatters. An audit found that a test network had 0.45 of the
+typed-in evaluation's loss there, but 0.62 of it on positions from real matches.
+
+**Less thinking for the teacher, twice the positions.** At first Stockfish
+looked 8 half-moves deep to score a position. With 6, the laptop makes about
+twice as many positions an hour, and a small test saw no harm. By the morning
+there were 7.83 million positions, in 15 batches at depth 8 and 20 at depth 6.
+
+**Small faults that would have cost us later.** The trainer crashed in the
+middle of a run when the window that showed its messages was closed. The plan
+was to keep back the last two batches, but the tool that joins them kept back
+the first ones. Two networks would have been judged on different positions. And
+three groups had each written the same small function for mirror images. There
+is one now.
+
+**The rehearsal.** The network experiment was tried out in a throwaway copy of
+the project, with a network trained for a few seconds. It lost all 20 games of
+its trial. That measures nothing. The question was whether the scripts work, and
+the match carried on correctly after it had been stopped in the middle of a pair
+of games.
+
+**What the audits found after that.** One AI agent went through the match
+scripts, another through the data. The scripts had holes:
+
+- Started again with another network, another build or other settings, an
+  attempt used the old result, even a PASS, for the new network.
+- A finished match could be played again in a fresh copy of the project.
+- The script for the night set two switches that no other script read.
+- The program that makes training data had run next to the trial of the
+  rehearsal, and then for five minutes next to its test, although a match needs
+  the laptop to itself.
+- An old program could be frozen under a new name.
+
+All of this was fixed before the first network played. No rule of the
+experiment was loosened. In the data there was no serious fault. But the tool
+that joins the batches would have accepted scores with the wrong sign. It now
+refuses a batch unless the side that is clearly ahead won at least 70% of the
+decided games. In the real batches it won 92% to 93%.
+
+**The grandmaster exam, three surprises.** `tal-exam` looks for moves where Tal
+does worse than a grandmaster did. So far it was only tried on 40 positions.
+First, our strict reader gave up at game 5,760 of 36,537, because somebody had
+typed `--+` as a result. Now only the damaged game is lost. Second, in the files
+from the chess site Lichess the label `Event` holds the names of the two
+players. The tournament is in `BroadcastName`. Third, Tal had given away a won
+endgame, and the report did not show it, because the position counted as
+"decided". Such cases have a list of their own now.
+
+**Downloaded without asking.** The games for that exam are a file of 23 MB from
+Lichess. The main chat fetched it and did not ask the owner first. It
+should have. The file is used for the exam only, and the owner decides whether
+it stays.
+
+## 2026-12-24, the morning: the first network plays
+
+**A near miss, and the rule held.** The matches ran by themselves,
+one after the other. Tal 0.1.0 (495,088 bytes, no network) scored 75.5% against
+Stockfish 19 set to 1800, then 69.5% against 2000. Those were 200 games each at
+10+0.1, which means 10 seconds + 0.1 per move for each side. To pass a level it
+needs more than 70%. It was one and a half points out of 200 short. The rule was
+fixed before the first game so that a near miss is not argued away, and 2000 is
+where the ladder stopped.
+
+**Two search techniques passed quickly.** Null-move pruning needed 144 games and
+late-move reductions 120, of at most 4,000 each. Both are code changes. Such a
+test stops by itself when the evidence is strong enough. It was the first time
+one ended with the real referee, so that ending was checked by hand: the referee
+and our script agreed.
+
+**The surprise: how much the network brought.** Our own research had guessed +50
+to +170 Elo for a first network, and 3 chances in 4 that it passes its test at
+all. The test could have taken 4,000 games. It was over after 208, in 42
+minutes. A match of 400 games, also at 10+0.1, then gave +387 Elo (95% interval
++342 to +442) against the same program with the typed-in evaluation. Against
+Stockfish 19 set to 2000, at the same time control, Tal scored 90.5% in 200
+games, where version 0.1.0 had scored 69.5%. The program had 569,840 bytes and
+the network 197,420. So the first trained network made Tal stronger, and that
+gain comes from **training**, not from a code change.
+
+Why it is so much more than the guess, nobody has measured. Two things are
+known. A match against oneself flatters. Against Stockfish 19 set to 2000 (200
+games each, at 10+0.1) the Elo difference went from +143 (95% interval +94 to
++198) to +392 (+324 to +490). That is a step of +248 (+162 to +358). And the
+typed-in evaluation was a simple one to beat. It looks at every piece by itself.
+
+**Not explained yet.** About once a game the referee complains that Tal's move
+is not the first move of the last line it printed: 423 times in 400 games of Tal
+against Tal. Our guess is that Tal finds a better move in a last pass that the
+clock cuts short, and plays it without printing it. The games are not affected,
+but the cause has not been confirmed.
+
+**Corrections.** Two scripts now work out the speed of a match from its saved
+games. They showed that some sentences in `RESULTS.md` were wrong, or were
+guesses that looked like measurements. The match at 1320 was called
+"undisturbed", but both engines were slower in its first and last games.
+"Roughly 10 Elo" for a difference in speed was a guess. The 20-game trial was
+12.7% slower than the match after it, not "about 15%". Each is corrected in its
+place. So is a wrong number in this journal, in the entry for the late evening
+of 23 December. No result changed.
+
+The same scripts show that the four levels of the ladder were not played under
+the same conditions. Tal searched 5.68, 5.06, 6.64 and 6.68 million positions a
+second at 1320, 1600, 1800 and 2000. The first two were played in the evening,
+the others at night, apart from ten games.
+
+**Lesson.** "Nothing else was running" is what we believed. The speed in the
+saved games is what we measured. From now on the notes on a match quote the
+measurement.
+
+**A new goal.** Since this morning size counts as well. Every strength figure is
+to stand next to the bytes of the program and of the network that played.
+
+## 2026-12-24, the afternoon: a second look at the documents
+
+An AI agent that had not written these documents checked them against the saved
+games, the code and the programs. It had 13 findings. None was a wrong result.
+But some sentences were wrong, and some figures came from no script of ours. The
+ones to remember:
+
+- **The game that was not cut off.** `RESULTS.md` and this journal said that the
+  first pause of 23 December had cut off a game against Stockfish at 1800. The
+  saved games show that it had ended in checkmate, and that Tal had won it. What
+  the pause cut in two was the pair. The referee played both games of the pair
+  again, and Tal won both.
+- **A figure without an error margin.** Against Stockfish 19 set to 2000 the step
+  from Tal 0.1.0 to Tal with the network was given as "roughly 250" Elo. It is
+  +248 (95% interval +162 to +358). That compares 200 games of the one (495,088
+  bytes) with 200 games of the other (569,840 bytes and a network of 197,420),
+  all at 10+0.1. The new script `scripts/compare-matches.py` puts matches side
+  by side and works this out.
+- **Two programs with one name.** `builds/` holds three frozen programs, and
+  `PLAYING.md` named only two. The third, `tal-v0.2-dev`, calls itself "Tal
+  0.2.0-dev", just like the one that plays with the network. But it knows no
+  networks, and it says nothing when it is given one.
+- **A test that our checks never ran.** `scripts/report-match.py` can test
+  itself, but `scripts/check.sh` did not ask it to. Now it does, and it checks
+  the +248 and its margin against the saved games as well.

@@ -1,8 +1,9 @@
 # Phase 2, round 1: technical design
 
-**Status: approved to build on 23 December 2026 ("Start Phase 2"). The code
-is written. Nothing described here has played a recorded game yet.**
-(changed 24 December 2026: the code exists now)
+**Status: approved to build on 23 December 2026 ("Start Phase 2"). Round 1 is
+built and has its answer: on 24 December 2026 the first trained network
+(attempt 1) passed its test and is kept. The matches are in `RESULTS.md`.**
+(changed 24 December 2026: this said that nothing had played a recorded game)
 
 Deliberate limits of round 1, so nobody mistakes them for oversights: the
 network is small (128 totals) and looks only at where the pieces are; it
