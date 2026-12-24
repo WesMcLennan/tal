@@ -15,3 +15,10 @@
 # The opening set is downloaded by scripts/setup-tools.sh, not stored in git
 /openings/*.pgn
 /openings/*.zip
+
+# Match working files. The record that is kept: games.pgn, versions.txt,
+# match.conf, summary.md and summary.json.
+/results/*/log.txt
+/results/*/fastchess.log
+/results/*/fastchess-state.json
+/results/*/DONE

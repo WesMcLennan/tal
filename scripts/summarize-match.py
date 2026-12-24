@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Reads a finished match and writes its result.
+
+    python3 scripts/summarize-match.py results/<MATCH_ID>
+
+Everything is counted straight from the saved games (games.pgn), independently
+of the referee's own report, so the two can be compared. Writes summary.md
+(for people) and summary.json (for scripts) into the same folder.
+
+The numbers:
+
+* score      = (wins + draws / 2) / games, from engine 1's side
+* Elo gap    = -400 * log10(1 / score - 1)
+* 95% interval: the score's standard error is worked out from the spread of
+  the individual game results (1, 0.5 or 0), the score is moved 1.96 standard
+  errors each way, and both ends are converted to Elo.
+"""
+
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+HEADER = re.compile(r'^\[(\w+) "(.*)"\]\s*$')
+
+
+def read_conf(path):
+    """Reads KEY=value lines from the copied settings file."""
+    settings = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        settings[key.strip()] = value.strip().strip('"')
+    return settings
+
+
+def read_games(path):
+    """Returns one dict of PGN headers per game, plus the game's closing comment."""
+    games = []
+    current = None
+    body = []
+    for line in path.read_text(errors="replace").splitlines():
+        match = HEADER.match(line)
+        if match:
+            if match.group(1) == "Event":
+                if current is not None:
+                    current["_body"] = " ".join(body)
+                    games.append(current)
+                current = {}
+                body = []
+            if current is not None:
+                current[match.group(1)] = match.group(2)
+        elif current is not None and line.strip():
+            body.append(line.strip())
+    if current is not None:
+        current["_body"] = " ".join(body)
+        games.append(current)
+    return games
+
+
+def elo(score):
+    if score <= 0.0:
+        return float("-inf")
+    if score >= 1.0:
+        return float("inf")
+    return -400.0 * math.log10(1.0 / score - 1.0)
+
+
+def fmt_elo(value):
+    if math.isinf(value):
+        return "beyond measuring" if value > 0 else "below measuring"
+    return f"{value:+.0f}"
+
+
+def ending_comment(body):
+    """The last {...} comment in the moves says how the game ended.
+
+    It looks like "+M1/2 0.000s, tl=0.538s, n=113, Black mates": engine
+    details first, then the referee's note. Only the note is wanted.
+    """
+    comments = re.findall(r"\{([^{}]*)\}", body)
+    if not comments:
+        return ""
+    return comments[-1].split(",")[-1].strip()
+
+
+def drop_replayed_games(games):
+    """Handles games that were played twice because the match was interrupted.
+
+    If a match is stopped part-way through an opening pair, the referee throws
+    that pair away and replays it after the restart, but the first attempt is
+    already in the PGN file. The referee counts only the replay, so we do the
+    same: for each (round, who was White) keep the last game. Returns the kept
+    games and how many were set aside.
+    """
+    last = {}
+    for index, game in enumerate(games):
+        last[(game.get("Round"), game.get("White"))] = index
+    keep = sorted(last.values())
+    return [games[i] for i in keep], len(games) - len(keep)
+
+
+def referee_totals(log_text):
+    """Finds the referee's own final count in its printed report, if any."""
+    found = re.findall(r"Games: (\d+), Wins: (\d+), Losses: (\d+), Draws: (\d+)", log_text)
+    if not found:
+        return None
+    games, wins, losses, draws = (int(x) for x in found[-1])
+    return {"games": games, "wins": wins, "losses": losses, "draws": draws}
+
+
+def classify(game):
+    """Sorts a game's ending into a plain category."""
+    text = (game.get("Termination", "") + " " + ending_comment(game["_body"])).lower()
+    if "time" in text:
+        return "loss on time"
+    if "illegal" in text:
+        return "illegal move"
+    if any(word in text for word in ("disconnect", "crash", "stall", "abandon", "terminat")) and "normal" not in text:
+        return "crash or disconnect"
+    if "adjudicat" in text:
+        return "adjudicated by referee"
+    return "normal"
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    folder = Path(sys.argv[1])
+    conf = read_conf(folder / "match.conf")
+    hero = conf["ENGINE1_NAME"]
+    rival = conf["ENGINE2_NAME"]
+    expected_games = int(conf["ROUNDS"]) * 2
+
+    games, replayed = drop_replayed_games(read_games(folder / "games.pgn"))
+    wins = draws = losses = unfinished = 0
+    endings = {}
+    problems = []
+    for number, game in enumerate(games, start=1):
+        result = game.get("Result", "*")
+        hero_is_white = game.get("White") == hero
+        if result == "1/2-1/2":
+            draws += 1
+            loser = None
+        elif result in ("1-0", "0-1"):
+            hero_won = (result == "1-0") == hero_is_white
+            if hero_won:
+                wins += 1
+                loser = rival
+            else:
+                losses += 1
+                loser = hero
+        else:
+            unfinished += 1
+            loser = None
+        kind = classify(game)
+        endings[kind] = endings.get(kind, 0) + 1
+        if kind in ("loss on time", "illegal move", "crash or disconnect"):
+            problems.append(
+                {
+                    "game": number,
+                    "round": game.get("Round", "?"),
+                    "kind": kind,
+                    "engine": loser or "unknown",
+                    "detail": ending_comment(game["_body"]) or game.get("Termination", ""),
+                }
+            )
+
+    played = wins + draws + losses
+    lines = [f"# {conf['MATCH_ID']}", ""]
+    summary = {
+        "match": conf["MATCH_ID"],
+        "engine1": hero,
+        "engine2": rival,
+        "games_expected": expected_games,
+        "games_played": played,
+        "games_unfinished": unfinished,
+        "wins": wins,
+        "draws": draws,
+        "losses": losses,
+        "problems": problems,
+        "games_replayed_after_interruption": replayed,
+    }
+
+    lines += [
+        f"- **{hero}** against **{rival}**",
+        f"- Time control: {conf['TC']} for each side (base seconds + seconds added per move)",
+        f"- Engine 1 options: `{conf.get('ENGINE1_OPTIONS', '')}`",
+        f"- Engine 2 options: `{conf.get('ENGINE2_OPTIONS', '')}`",
+        f"- Openings: {conf['BOOK']}, {conf['ROUNDS']} picked with random seed {conf['SEED']}, each played twice with colours swapped",
+        f"- Games at once: {conf['CONCURRENCY']}",
+        f"- Games played: {played} of {expected_games}" + (f" ({unfinished} unfinished)" if unfinished else ""),
+    ]
+    if replayed:
+        lines.append(
+            f"- The match was interrupted and restarted. {replayed} game(s) had been played from "
+            "an opening pair that was not finished; the referee replayed those pairs and counted "
+            "only the replay. The earlier attempts are still in games.pgn but are not counted here."
+        )
+    lines.append("")
+
+    if played > 0:
+        score = (wins + 0.5 * draws) / played
+        variance = (
+            wins * (1.0 - score) ** 2 + draws * (0.5 - score) ** 2 + losses * (0.0 - score) ** 2
+        ) / played
+        stderr = math.sqrt(variance / played)
+        low = max(0.0, score - 1.96 * stderr)
+        high = min(1.0, score + 1.96 * stderr)
+        summary.update(
+            {
+                "score": score,
+                "elo": None if math.isinf(elo(score)) else elo(score),
+                "elo_low": None if math.isinf(elo(low)) else elo(low),
+                "elo_high": None if math.isinf(elo(high)) else elo(high),
+            }
+        )
+        lines += [
+            f"## Result for {hero}",
+            "",
+            "| Wins | Draws | Losses | Score |",
+            "|---|---|---|---|",
+            f"| {wins} | {draws} | {losses} | {wins + 0.5 * draws:g} / {played} = {100 * score:.1f}% |",
+            "",
+        ]
+        if wins == played or losses == played:
+            lines.append(
+                "Elo difference: cannot be measured from this match, because one side won every game."
+            )
+        else:
+            lines.append(
+                f"Elo difference: **{fmt_elo(elo(score))}** "
+                f"(95% interval {fmt_elo(elo(low))} to {fmt_elo(elo(high))}), from {played} games."
+            )
+        lines.append("")
+
+    lines += ["## How the games ended", "", "| Ending | Games |", "|---|---|"]
+    for kind in sorted(endings, key=lambda k: -endings[k]):
+        lines.append(f"| {kind} | {endings[kind]} |")
+    lines.append("")
+
+    lines += ["## Crashes, illegal moves and losses on time", ""]
+    if problems:
+        lines += ["| Game | Round | What | Who | Referee's note |", "|---|---|---|---|---|"]
+        for p in problems:
+            lines.append(f"| {p['game']} | {p['round']} | {p['kind']} | {p['engine']} | {p['detail']} |")
+        for engine in (hero, rival):
+            count = sum(1 for p in problems if p["engine"] == engine)
+            lines.append("")
+            lines.append(f"{engine}: {count} problem game(s).")
+    else:
+        lines.append("None.")
+    lines.append("")
+
+    # The referee's own final report, copied word for word, and a cross-check:
+    # our count from the saved games must equal the referee's count.
+    log = folder / "log.txt"
+    agrees = None
+    if log.exists():
+        text = log.read_text(errors="replace")
+        start = text.rfind("Results of ")
+        if start != -1:
+            block = text[start:].split("Finished match")[0].rstrip(" -\n")
+            lines += ["## fastchess's own final report (copied as printed)", "", "```", block, "```", ""]
+        totals = referee_totals(text)
+        if totals is not None:
+            agrees = totals == {"games": played, "wins": wins, "losses": losses, "draws": draws}
+            if agrees:
+                lines.append("Cross-check: the count from the saved games matches the referee's count.")
+            else:
+                lines.append(
+                    f"**CROSS-CHECK FAILED**: the saved games give {wins} wins, {draws} draws, "
+                    f"{losses} losses from {played} games, but the referee reported "
+                    f"{totals['wins']} wins, {totals['draws']} draws, {totals['losses']} losses "
+                    f"from {totals['games']} games. Do not trust this result until explained."
+                )
+            lines.append("")
+
+        # Every kind of warning the referee printed, counted, so nothing is hidden.
+        warnings = {}
+        for line in text.splitlines():
+            if line.startswith("Warning;"):
+                kind = re.sub(r" - move \S+ from ", " (from ", line[len("Warning;"):].strip())
+                kind = kind + ")" if "(from " in kind else kind
+                warnings[kind] = warnings.get(kind, 0) + 1
+        lines += ["## Referee warnings", ""]
+        if warnings:
+            lines += ["| Warning | Times |", "|---|---|"]
+            for kind in sorted(warnings, key=lambda k: -warnings[k]):
+                lines.append(f"| {kind} | {warnings[kind]} |")
+            lines += [
+                "",
+                '"Bestmove does not match beginning of last PV" is harmless: the engine played a '
+                "different move from the last line it printed. Weakened Stockfish does this on "
+                "purpose. Tal does it when its time runs out part-way through a deeper search that "
+                "had already found a better move.",
+            ]
+        else:
+            lines.append("None.")
+        lines.append("")
+    summary["matches_referee_count"] = agrees
+
+    (folder / "summary.md").write_text("\n".join(lines))
+    (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()
