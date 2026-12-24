@@ -268,6 +268,44 @@ fn the_same_seed_gives_the_same_bytes_with_any_number_of_threads() {
 }
 
 #[test]
+fn every_pass_of_a_run_has_its_own_order() {
+    // The order of a pass follows from the state of the random numbers before
+    // it, which is in the checkpoint. If two passes began in the same state,
+    // the network would see the examples in the same order twice.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("orders");
+    make_data(&folder, 2800);
+    succeeds(&folder, &format!("train --run run {QUICK}"));
+    let states: Vec<_> = (0..=4).map(|pass| load(&folder, "run", pass).rng).collect();
+    for (pass, state) in states.iter().enumerate() {
+        assert!(!states[..pass].contains(state), "the state after pass {pass} was there before: {states:?}");
+    }
+}
+
+#[test]
+fn the_log_tells_the_time_of_the_training_alone() {
+    // Few examples to train on and many for validation, so that nearly all
+    // the time goes into the validation. The log promises to leave that out.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("times");
+    make_data(&folder, 30_000);
+    let started = Instant::now();
+    let settings = "--seed 1 --train 2000 --val 28000 --batch 500 --passes 20 --threads 2 --no-blocklist";
+    succeeds(&folder, &format!("train --data data.bin --run run {settings}"));
+    let whole = started.elapsed().as_secs_f64();
+    let mut training = 0.0;
+    for line in &table(&folder, "run")[1..] {
+        let (speed, seconds): (f64, f64) = (line[3].parse().unwrap(), line[4].parse().unwrap());
+        // The two columns tell the same story. Seconds are rounded to tenths.
+        let exact = 2000.0 / speed;
+        assert!((seconds - exact).abs() < 0.051, "{line:?}");
+        training += exact;
+    }
+    assert!(training < whole / 2.0, "{training} of {whole} seconds are said to be training");
+    assert!(training > whole / 1000.0, "{training} of {whole} seconds are said to be training");
+}
+
+#[test]
 fn a_run_stopped_on_purpose_ends_like_one_without_a_break() {
     let _turn = one_at_a_time();
     let folder = TempFolder::new("stopped");

@@ -168,7 +168,6 @@ impl Checkpoint {
             lambda: read.f64(),
             seed: read.u64(),
         };
-        settings.check()?;
         let data_bytes = read.u64();
         let mut part = || PartSummary {
             examples: read.u64(),
@@ -198,16 +197,7 @@ impl Checkpoint {
         let (weights, average, average_square) = (numbers(), numbers(), numbers());
         assert!(read.rest.is_empty(), "the checkpoint reader left something unread");
 
-        if passes_done > settings.passes {
-            return Err(format!("the checkpoint claims {passes_done} of {} passes", settings.passes));
-        }
-        if rng == [0; 4] {
-            return Err("the checkpoint has no random-number state".to_string());
-        }
-        if !(weights.all_finite() && average.all_finite() && average_square.all_finite()) {
-            return Err("the checkpoint holds weights that are not normal numbers".to_string());
-        }
-        Ok(Checkpoint {
+        let checkpoint = Checkpoint {
             recipe,
             settings,
             data_bytes,
@@ -219,7 +209,28 @@ impl Checkpoint {
             validation_loss,
             weights,
             optimizer: AdamW { average, average_square, beta1_power, beta2_power },
-        })
+        };
+        checkpoint.check()?;
+        Ok(checkpoint)
+    }
+
+    /// Refuses a state that cannot be right. A checkpoint is looked at before
+    /// it is written and after it has been read, so training that has gone
+    /// wrong stops at once and never becomes a network.
+    fn check(&self) -> Result<(), String> {
+        self.settings.check()?;
+        if self.passes_done > self.settings.passes {
+            return Err(format!("the checkpoint claims {} of {} passes", self.passes_done, self.settings.passes));
+        }
+        if self.rng == [0; 4] {
+            return Err("the checkpoint has no random-number state".to_string());
+        }
+        let notes = &self.optimizer;
+        let weights = [&self.weights, &notes.average, &notes.average_square];
+        if !(self.validation_loss.is_finite() && weights.iter().all(|numbers| numbers.all_finite())) {
+            return Err("some weights or the loss are not normal numbers any more, so the training has gone wrong".to_string());
+        }
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<Checkpoint, String> {
@@ -229,6 +240,7 @@ impl Checkpoint {
 
     /// Writes the checkpoint into the folder of its run.
     pub fn save(&self, run: &Path) -> Result<PathBuf, String> {
+        self.check().map_err(|e| format!("the state after pass {} is not saved: {e}", self.passes_done))?;
         let path = run.join(file_name(self.passes_done));
         write_whole_file(&path, &run.join(UNFINISHED), &self.to_bytes())?;
         Ok(path)
@@ -393,11 +405,38 @@ mod tests {
             change(&mut wrong);
             error(&wrong.to_bytes())
         };
-        assert!(error_after(&|c| c.passes_done = 14).contains("14 of 13 passes"));
-        assert!(error_after(&|c| c.rng = [0; 4]).contains("random-number"));
-        assert!(error_after(&|c| c.weights.w1[5][5] = f32::NAN).contains("normal numbers"));
-        assert!(error_after(&|c| c.optimizer.average.b2 = f32::INFINITY).contains("normal numbers"));
-        assert!(error_after(&|c| c.settings.batch = 0).contains("--batch"));
+        for (change, message) in IMPOSSIBLE {
+            assert!(error_after(change).contains(message), "{message}");
+        }
+    }
+
+    type Change = fn(&mut Checkpoint);
+
+    /// States that cannot be right, and what the refusal says about them.
+    const IMPOSSIBLE: &[(Change, &str)] = &[
+        (|c| c.settings.batch = 0, "--batch"),
+        (|c| c.passes_done = 14, "14 of 13 passes"),
+        (|c| c.rng = [0; 4], "random-number"),
+        (|c| c.validation_loss = f64::NAN, "not normal numbers"),
+        (|c| c.weights.w1[767][127] = f32::NAN, "not normal numbers"),
+        (|c| c.weights.b1[0] = f32::INFINITY, "not normal numbers"),
+        (|c| c.weights.w2[1][127] = f32::NEG_INFINITY, "not normal numbers"),
+        (|c| c.weights.b2 = f32::NAN, "not normal numbers"),
+        (|c| c.optimizer.average.w1[5][5] = f32::NAN, "not normal numbers"),
+        (|c| c.optimizer.average_square.b2 = f32::INFINITY, "not normal numbers"),
+    ];
+
+    #[test]
+    fn a_state_that_cannot_be_right_is_never_saved() {
+        let folder = TempFolder::new("checkpoint-broken");
+        for (change, message) in IMPOSSIBLE {
+            let mut wrong = example();
+            change(&mut wrong);
+            let error = wrong.save(folder.root()).expect_err(message);
+            assert!(error.contains(message), "{error}");
+            assert_eq!(fs::read_dir(folder.root()).unwrap().count(), 0, "a file was left behind");
+        }
+        example().save(folder.root()).unwrap();
     }
 
     #[test]

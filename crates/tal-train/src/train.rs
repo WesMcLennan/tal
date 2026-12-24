@@ -304,11 +304,6 @@ fn run_passes(
             Ok(())
         })?;
         let seconds = started.elapsed().as_secs_f64();
-        if !trainer.weights.all_finite() {
-            return Err(format!(
-                "some weights are no longer normal numbers after pass {pass}, so the training has gone wrong"
-            ));
-        }
 
         state.passes_done = pass;
         state.weights = trainer.weights.clone();
