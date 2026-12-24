@@ -1917,20 +1917,29 @@ fn without_a_network_there_is_nothing_to_play() {
         ("0.0061 / 0.01516", false),
         ("0.00599", false),
         ("`0.00571`", true),
+        // The words of the real row.
+        ("0.00543 / 0.01516 (attempt 1 on the same positions: 0.00584)", true),
+        ("0.00590 / 0.01516 (attempt 1 on the same positions: 0.00584)", false),
     ] {
         list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, loss)]);
-        for args in [&["2"][..], &["2", "check"]] {
-            if !plays {
-                expect_no_attempt(&project, args, 0, "Attempt 2 does not play by the loss rule: by nets/README.md its validation loss is");
-            } else if args.len() == 2 {
-                expect_no_attempt(&project, args, 0, "attempt 2 has everything it needs");
-            }
+        if plays {
+            let log = play_attempt(&project, &["2", "check"], 0);
+            let expected = [
+                "Attempt 2: nets/tal-r2-a2.talnet against the kept network, nets/tal-r1-a1.talnet (attempt 1).",
+                "run-net-round2.sh finished: attempt 2 has everything it needs",
+            ];
+            assert_eq!(without_times(&log), expected, "{loss}");
+        } else {
+            let figure = loss.split(' ').next().unwrap().trim_matches('*');
+            let why = format!("Attempt 2 does not play by the loss rule: by nets/README.md its validation loss is {figure}, not lower than");
+            expect_no_attempt(&project, &["2"], 0, &why);
+            expect_no_attempt(&project, &["2", "check"], 0, &why);
         }
     }
 
     // If the row says something else there, the script does not guess, and the log
     // says so. It could be the figures of all three training runs, for example.
-    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516"] {
+    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516", "0.00591 / 0.00577 / 0.00583"] {
         list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, other)]);
         let log = play_attempt(&project, &["2", "check"], 0);
         assert!(log.contains("does not read like 0.00584 / 0.01516, so the loss rule was not checked here."), "{log}");

@@ -96,11 +96,12 @@ check_listed "$N" "$NEW" "$NEW_SHA"
 
 # By the plan a network whose validation loss is not lower than attempt 1's does
 # not play. Then its file should not be in nets/ at all. In case it is, this
-# looks at the figure in its row. The column for the loss says "0.00584 / 0.01516"
-# there: the network's, and then that of the hand-typed evaluation. Anything else
-# is not guessed at. It could be the figures of all three training runs.
+# looks at the figure in its row. The column for the loss begins like this there:
+# 0.00584 / 0.01516. That is the network's, and then the hand-typed evaluation's. A
+# remark may follow. Anything else is not guessed at: it could be the figures of
+# all three training runs.
 LOSS_OF_ATTEMPT_1="0.00584"
-loss="$(cut -d'|' -f7 <<<"$ROW" | tr -d ' *`' | grep -xE '[0-9]+[.][0-9]+(/[0-9]+[.][0-9]+)?' | cut -d/ -f1 || true)"
+loss="$(cut -d'|' -f7 <<<"$ROW" | tr -d ' *`' | sed -nE 's#^([0-9]+[.][0-9]+)(/[0-9]+[.][0-9]+([^0-9/].*)?)?$#\1#p')"
 if [ -z "$loss" ]; then
     say "The validation loss in the row of attempt $N in nets/README.md does not read like 0.00584 / 0.01516, so the loss rule was not checked here."
 elif ! awk -v loss="$loss" -v limit="$LOSS_OF_ATTEMPT_1" 'BEGIN { exit !(loss + 0 < limit + 0) }'; then
