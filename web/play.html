@@ -70,25 +70,25 @@
     color: var(--text);
     font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
-  [hidden] { display: none !important; }
 
+  /* The board is never so big that it does not fit into the window with the line
+     above it and Tal's words below it. */
   .layout {
-    max-width: 1020px;
-    margin: 0 auto;
+    --board: max(340px, min(640px, calc(100vh - 230px)));
     padding: 14px 14px 24px;
     display: grid;
     gap: 14px 26px;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, var(--board));
+    justify-content: center;
   }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
   h1 { margin: 0; font: 700 28px/1.1 Georgia, "Times New Roman", serif; }
   header p { margin: 0; color: var(--quiet); font-size: 14px; }
 
-  /* On a wide window the board is on the left and everything else beside it. */
-  @media (min-width: 820px) {
-    .layout { grid-template-columns: minmax(0, 1fr) 310px; }
+  /* In a wide window everything else goes beside the board, not below it. */
+  @media (min-width: 760px) {
+    .layout { grid-template-columns: minmax(0, var(--board)) 310px; }
     header, footer { grid-column: 1 / -1; }
-    .play { justify-self: end; width: 100%; max-width: max(320px, calc(100vh - 250px)); }
   }
 
   /* ---- The line above the board: whose turn it is, or how the game ended ---- */
@@ -113,7 +113,6 @@
   @keyframes blink { 0%, 70%, 100% { opacity: .2; } 35% { opacity: 1; } }
 
   /* ---- The board ---- */
-  .board-frame { position: relative; }
   .board {
     display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1;
     border-radius: 6px; overflow: hidden;
@@ -158,28 +157,26 @@
   .square.dark .name { color: #f3e6cd; }
 
   /* ---- Choosing what a pawn becomes ---- */
-  .promotion {
-    position: absolute; inset: 0; z-index: 10;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(20, 14, 8, .45); border-radius: 6px;
-  }
-  .promotion-box { padding: 14px; background: var(--card); border-radius: 12px; text-align: center; max-width: 96%; }
+  .promotion { padding: 0; border: 0; border-radius: 12px; background: var(--card); color: var(--text); }
+  .promotion::backdrop { background: rgba(20, 14, 8, .45); }
+  .promotion-box { padding: 14px; text-align: center; }
   .promotion-box p { margin: 0 0 10px; font-weight: 600; }
   .promotion-choices { display: flex; gap: 8px; justify-content: center; }
   .promotion-choices button {
     position: relative; width: clamp(58px, 17vw, 84px); padding: clamp(50px, 14vw, 72px) 0 6px;
-    background: var(--dark-square); color: #fff8ea; border: 0; border-radius: 8px; font: 600 13px/1.2 inherit; cursor: pointer;
+    background: var(--dark-square); color: #fff8ea; border: 0; border-radius: 8px;
+    font: inherit; font-size: 13px; font-weight: 600; line-height: 1.2; cursor: pointer;
   }
   .promotion-choices .piece { inset: 0 8% auto; width: 84%; height: auto; aspect-ratio: 1; }
 
   /* ---- Everything beside or below the board ---- */
-  .tal-says { margin: 8px 2px 0; min-height: 40px; color: var(--quiet); font-size: 13.5px; }
+  .tal-says { margin: 8px 2px 0; min-height: 4.4em; color: var(--quiet); font-size: 13.5px; }
   .panel { display: flex; flex-direction: column; gap: 14px; }
   .card { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
   .card h2 { margin: 0 0 8px; font-size: 15px; }
   .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .buttons button {
-    min-height: 44px; padding: 6px 8px; font: 600 15px/1.2 inherit; font-family: inherit;
+    min-height: 46px; padding: 6px 8px; font: inherit; font-size: 15px; font-weight: 600; line-height: 1.25;
     color: var(--text); background: var(--button); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
   }
   .buttons button:hover:not(:disabled) { background: var(--button-over); }
@@ -200,10 +197,10 @@
 
   .moves { max-height: 260px; min-height: 48px; overflow-y: auto; margin: 0; padding: 0; list-style: none; font-size: 15px; }
   .moves li { display: grid; grid-template-columns: 40px 1fr 1fr; padding: 2px 4px; border-radius: 4px; }
-  .moves li:nth-child(odd) { background: color-mix(in srgb, var(--line) 28%, transparent); }
+  .moves li:nth-child(odd):not(.no-moves) { background: color-mix(in srgb, var(--line) 28%, transparent); }
   .moves .number { color: var(--quiet); }
   .moves .latest { font-weight: 700; }
-  .no-moves { margin: 0; color: var(--quiet); font-size: 14px; }
+  .moves .no-moves { display: block; padding: 0; color: var(--quiet); font-size: 14px; }
 
   footer { border-top: 1px solid var(--line); padding-top: 12px; color: var(--quiet); font-size: 13.5px; }
   footer p { margin: 0 0 6px; }
@@ -257,16 +254,14 @@
 
   <main class="play">
     <div class="status" id="status" role="status">Loading Tal ...</div>
-    <div class="board-frame">
-      <div class="board" id="board" aria-label="Chess board"></div>
-      <div class="promotion" id="promotion" hidden>
-        <div class="promotion-box" role="dialog" aria-label="Choose a piece">
-          <p>Your pawn becomes a ...</p>
-          <div class="promotion-choices" id="promotion-choices"></div>
-        </div>
-      </div>
-    </div>
+    <div class="board" id="board" role="group" aria-label="Chess board"></div>
     <p class="tal-says" id="tal-says"></p>
+    <dialog class="promotion" id="promotion" aria-label="Choose a piece">
+      <div class="promotion-box">
+        <p>Your pawn becomes a ...</p>
+        <div class="promotion-choices" id="promotion-choices"></div>
+      </div>
+    </dialog>
   </main>
 
   <div class="panel">
@@ -293,10 +288,10 @@
   </footer>
 </div>
 
-<!-- The two files that scripts/build-web.sh puts in here, written in letters
+<!-- The two files that scripts/build-web.sh puts in here, written as letters
      ("base64"), because a page can only hold text. -->
 <script type="text/plain" id="engine-file">{{ENGINE_BASE64}}</script>
-<script type="text/plain" id="network-file">{{NETWORK_BASE64}}</script>
+<script type="text/plain" id="network-file" data-name="{{NETWORK_NAME}}">{{NETWORK_BASE64}}</script>
 
 <!-- ======================================================================
      Part 1: talking to the engine.
@@ -383,7 +378,7 @@ async function prepareToThink(engineFile, networkFile) {
    * computer's speed says how many fit into the time.
    */
   return function think(question) {
-    if (question.moves.length < 2) tal.newGame();
+    if (question.moves.length < 2) tal.newGame();  // forget what it worked out in the last game
     tal.setPosition(question.start);
     for (const move of question.moves) tal.play(move);
     const positions = Math.min(Math.round(question.ms * speed.positionsPerMs), 4e9);
@@ -517,10 +512,12 @@ function drawBoard() {
     if (piece && piece === kingInCheck) classes.push("check");
     if (movesFrom(square).length) classes.push("mine");
     if (square === selected) classes.push("selected");
-    if (targets.includes(square)) classes.push("target");
-    // A ring instead of a dot where something is captured. (A pawn that changes
-    // its file captures, even if the square is empty: that is en passant.)
-    if (piece || (selected && pieces[selected].toLowerCase() === "p" && square[0] !== selected[0])) classes.push("taken");
+    if (targets.includes(square)) {
+      classes.push("target");
+      // A ring instead of a dot where something is captured. (A pawn that changes
+      // its file captures, even if the square is empty: that is en passant.)
+      if (piece || (pieces[selected].toLowerCase() === "p" && square[0] !== selected[0])) classes.push("taken");
+    }
     button.className = classes.join(" ");
     button.dataset.square = square;
 
@@ -564,7 +561,6 @@ function drawMoves() {
   if (!game.moves.length) {
     const nothing = document.createElement("li");
     nothing.className = "no-moves";
-    nothing.style.display = "block";
     nothing.textContent = "No moves yet.";
     list.append(nothing);
     return;
@@ -631,7 +627,9 @@ function drawStatus() {
 
 /** Tal's own view, in small print under the board. */
 function drawTalSays(found) {
-  let text = "";
+  let text = "After every move of Tal you see here what it thinks of the position, in pawns: " +
+    "1.0 is about as good as being one pawn up. And how many half-moves it looked ahead: " +
+    "one half-move is one move by one side.";
   if (found) {
     const moves = (count) => (count === 1 ? "1 move" : `${count} moves`);
     let view;
@@ -642,8 +640,9 @@ function drawTalSays(found) {
       view = pawns === "0.0" ? "0.0, level" : found.score > 0 ? `${pawns} pawns better for Tal` : `${pawns} pawns better for you`;
     }
     const positions = found.positions.toLocaleString("en-US");
-    text = `Tal's own score: ${view}. Looked ${found.depth} half-move${found.depth === 1 ? "" : "s"} deep, ` +
-      `${positions} positions in ${(found.ms / 1000).toFixed(1)} seconds.`;
+    const time = found.ms < 100 ? "less than 0.1 seconds" : `${(found.ms / 1000).toFixed(1)} seconds`;
+    text = `Tal's own score: ${view}. It looked ${found.depth} half-move${found.depth === 1 ? "" : "s"} ahead ` +
+      `(${positions} positions in ${time}).`;
   }
   element("tal-says").textContent = text;
 }
@@ -673,7 +672,7 @@ function tryToMove(from, to, animate) {
   const choices = movesFrom(from).filter((move) => move.slice(2, 4) === to);
   if (choices.length === 0) return false;
   if (choices.length === 1) playMove(choices[0], animate);
-  else askForPromotion(choices, animate);  // the same move, once for each new piece
+  else askForPromotion(choices);  // the same move, once for each new piece
   return true;
 }
 
@@ -683,7 +682,8 @@ function clickOnSquare(square) {
   drawBoard();
 }
 
-function askForPromotion(choices, animate) {
+function askForPromotion(choices) {
+  drawBoard();  // a pawn that was dragged goes back until the choice is made
   const box = element("promotion-choices");
   box.replaceChildren();
   for (const letter of "qrbn") {
@@ -692,20 +692,18 @@ function askForPromotion(choices, animate) {
     const button = document.createElement("button");
     button.type = "button";
     button.append(drawPiece(game.playerIsBlack ? letter : letter.toUpperCase()), PIECE_NAMES[letter]);
-    button.addEventListener("click", () => { closePromotion(); playMove(move, animate); });
+    button.addEventListener("click", () => { element("promotion").close(); playMove(move, true); });
     box.append(button);
   }
-  element("promotion").hidden = false;
-  box.firstChild.focus();
-}
-
-function closePromotion() {
-  element("promotion").hidden = true;
+  // A dialog appears in the middle of the window. Move it over the board.
+  const board = element("board").getBoundingClientRect();
+  const aside = board.left + board.width / 2 - document.documentElement.clientWidth / 2;
+  element("promotion").style.transform = `translateX(${aside}px)`;
+  element("promotion").showModal();  // nothing else can be clicked until it closes
 }
 
 function newGame(playerIsBlack, start = NORMAL_START) {
   stopThinking();
-  closePromotion();
   trouble = "";
   referee.newGame();
   referee.setPosition(start);
@@ -722,7 +720,6 @@ function newGame(playerIsBlack, start = NORMAL_START) {
 function undo() {
   if (!canUndo()) return;
   stopThinking();
-  closePromotion();
   let wasPlayers;
   do {
     wasPlayers = isPlayersMove(game.moves.length - 1);
@@ -831,10 +828,16 @@ function startThread() {
     else threadIsNotAllowed();
   };
   thread.postMessage({ engineFile, networkFile });
+  // A browser could also forbid it without a word. Getting ready takes well under
+  // a second, so after this long nothing will come any more.
+  if (threadWorks === null) {
+    setTimeout(() => { if (thread === mine && threadWorks === null) threadIsNotAllowed(); }, 15000);
+  }
 }
 
 function threadIsNotAllowed() {
   threadWorks = false;
+  if (thread) thread.terminate();
   thread = null;
   drawLevelWords();
   if (question) passOnQuestion();
@@ -844,9 +847,10 @@ function threadIsNotAllowed() {
 function engineStopped(reason) {
   if (thread) thread.terminate();
   thread = null;
-  if (question && attempts++ < 1) return passOnQuestion();
+  if (!question) return;  // nobody is waiting: the next question starts a new one
+  if (attempts++ < 1) return passOnQuestion();
   question = null;
-  trouble = `${reason}. Start a new game to try again.`;
+  trouble = `The engine says: ${reason}. Start a new game to try again.`;
   drawEverything();
 }
 
@@ -918,13 +922,11 @@ function listen() {
   board.addEventListener("click", (event) => {
     const button = event.target.closest(".square");
     if (button && !ignoreClick) clickOnSquare(button.dataset.square);
-    ignoreClick = false;
   });
 
   // Dragging a piece with the mouse. Fingers tap instead, so that a swipe over
   // the board can still scroll the page.
   board.addEventListener("pointerdown", (event) => {
-    ignoreClick = false;
     const button = event.target.closest(".square");
     if (!button || event.pointerType === "touch" || event.button !== 0) return;
     if (movesFrom(button.dataset.square).length) {
@@ -950,7 +952,9 @@ function listen() {
     const { from, piece, button } = drag;
     drag = null;
     if (!piece) return;
+    // The browser reports the end of a drag as a click as well, right away.
     ignoreClick = true;
+    setTimeout(() => { ignoreClick = false; }, 0);
     button.style.zIndex = "";
     board.style.overflow = "";
     const area = board.getBoundingClientRect();
@@ -976,12 +980,12 @@ function listen() {
   });
   addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    closePromotion();
     selected = null;
     drawBoard();
   });
+  // A click beside the box closes it: the player has changed their mind.
   element("promotion").addEventListener("click", (event) => {
-    if (event.target === element("promotion")) closePromotion();
+    if (event.target === element("promotion")) element("promotion").close();
   });
 
   element("undo").addEventListener("click", undo);
@@ -1024,10 +1028,11 @@ async function start() {
   networkFile = embeddedFile("network-file");
   const bytes = (count) => count.toLocaleString("en-US") + " bytes";
   element("sizes").textContent =
-    `Size of what plays here: the program ${bytes(engineFile.length)}, the network ${bytes(networkFile.length)}. ` +
+    `Size of what plays here: the program ${bytes(engineFile.length)}, ` +
+    `the network (${element("network-file").dataset.name}) ${bytes(networkFile.length)}. ` +
     "Nothing is loaded from the internet and nothing is sent.";
   if (typeof WebAssembly !== "object" || !WebAssembly.validate(engineFile)) {
-    throw new Error("This browser is too old for Tal. Any Chrome, Edge, Firefox or Safari from 2023 or later works (on an iPhone: iOS 16.4 or later).");
+    throw new Error("This browser is too old for Tal. It needs a Chrome, Edge, Firefox or Safari from summer 2023 or later (on an iPhone: iOS 16.4 or later).");
   }
   referee = await connectToTal(engineFile);
   levels = referee.levels();

@@ -31,10 +31,11 @@ fi
 #   as fast (measured on 24 December 2026). Browsers know them since 2023.
 # strip: leaves out the table of function names, which only helps when debugging.
 #
-# The folder is named because the variable CARGO_TARGET_DIR could send the new
-# file somewhere else. Then the page would be made with an old one.
+# --target-dir: the variable CARGO_TARGET_DIR could send the new file somewhere
+#   else. Then the page would be made with an old one.
+# --offline: Tal needs nothing from the internet, so cargo must not ask for it.
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128 -C strip=symbols" \
-    cargo build -p tal-web --release --target "$TARGET" --target-dir target --quiet
+    cargo build -p tal-web --release --target "$TARGET" --target-dir target --offline --quiet
 
 mkdir -p web/dist
 python3 -I - "target/$TARGET/release/tal_web.wasm" "$NETWORK" web/play.html web/dist/tal-play.html <<'PYTHON'
@@ -49,10 +50,17 @@ page = open(template_path, encoding="utf-8").read()
 for found in re.findall(r"""(?:src|href|action|poster)\s*=\s*["']?(?:https?:)?//[^"'\s>]*|url\(\s*["']?(?:https?:)?//[^)]*|@import""", page):
     sys.exit(f"{template_path} loads something from the internet: {found}")
 
-for place, contents in [("{{ENGINE_BASE64}}", engine), ("{{NETWORK_BASE64}}", network)]:
+name = os.path.basename(network_path).removesuffix(".talnet")
+if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+    sys.exit(f"Please use only plain letters, digits, dots and dashes in the name of the network: {name}")
+for place, contents in [
+    ("{{NETWORK_NAME}}", name),
+    ("{{ENGINE_BASE64}}", base64.b64encode(engine).decode("ascii")),
+    ("{{NETWORK_BASE64}}", base64.b64encode(network).decode("ascii")),
+]:
     if page.count(place) != 1:
         sys.exit(f"{template_path} must contain {place} exactly once")
-    page = page.replace(place, base64.b64encode(contents).decode("ascii"))
+    page = page.replace(place, contents)
 
 # Write a new file and put it in place in one step, so that a page that is being
 # served right now is never seen half finished.
