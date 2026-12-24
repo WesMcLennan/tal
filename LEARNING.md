@@ -14,8 +14,10 @@ A chess engine does three things, over and over:
 2. **Search**: look ahead through those moves and the replies to them.
 3. **Evaluate**: when it has to stop looking ahead, judge who is better.
 
-Everything else exists to make those three correct and fast. Tal currently
-has no learning in it at all. Its chess values were typed in by hand.
+Everything else exists to make those three correct and fast. Tal plays with
+chess values that were typed in by hand. The tools to train a neural network
+are written (sections 11 to 14), but no trained network has been tested in a
+recorded match yet.
 
 Tal is split into two parts:
 
@@ -24,6 +26,9 @@ Tal is split into two parts:
   **WebAssembly** (a format web browsers can run) for a "play Tal in your
   browser" page.
 - `tal`: a small program wrapped around the core that talks to chess apps.
+
+Three more programs, `tal-gen`, `tal-data` and `tal-train`, are only for making
+a neural network. You do not need them to play.
 
 ## 1. The board (`bitboard.rs`, `position.rs`)
 
@@ -132,8 +137,8 @@ pieces are left. This is called a **tapered** evaluation.
 
 The search sees none of this. It only asks: "here is a position, what is the
 score?" An agreed question and answer like that is called an **interface**.
-It means the scorer can be swapped later, say for a small **neural network**
-(a scorer trained on examples), without changing the search.
+It means the scorer can be swapped, for example for a small **neural network**
+(a scorer trained on examples, see section 11), without changing the search.
 
 ## 6. Search (`search.rs`)
 
@@ -306,14 +311,208 @@ Two checks guard the test itself:
   400 games. They should be level, within the error margin. If not, stop and
   check the setup before going on.
 
+## 11. The neural network (`nnue.rs`, `net_eval.rs`)
+
+**Status: the code in sections 11 to 14 is written and passes its tests. But no
+trained network has played a recorded match yet, so nobody knows whether one
+makes Tal stronger.** Until a network passes its match, Tal judges positions
+with the typed-in values of section 5.
+
+**What it is meant to replace.** The evaluation answers one question without
+looking ahead: who is better here, and by how much? Tal's present one is a list
+of about 500 typed-in numbers. Apart from counting how many pieces are left, it
+looks at every piece by itself. A knight on e4 gets +22 whether or not a pawn
+can chase it away. A rook gets nothing extra for an open file. Such things could
+be typed in too, rule by rule. A network is the other way: its numbers are
+found from examples.
+
+A **neural network** is a long calculation with many adjustable numbers in it.
+They are called **weights**. Tal's network has 98,689 of them. The position goes
+in at one end and a score comes out at the other, in three steps, called
+**layers**:
+
+1. **The input layer** is 768 yes-or-no questions. Is one of my knights on f3?
+   Is an enemy pawn on e5? There is one for each colour, kind of piece and
+   square (2 x 6 x 64). In the start position 32 of the answers are yes. That
+   is all the network is told. It knows nothing about castling rights, for
+   example, or how close the 50-move rule is.
+2. **The middle layer** is 128 running totals. Each question has its own row of
+   128 weights, and every yes adds its row to the totals. This is done twice,
+   once from the seat of the player to move and once from the opponent's. For
+   Black the board is flipped top to bottom, so a black knight on f6 is "my
+   knight on f3" to Black.
+3. **The output layer** makes one number out of these 2 x 128 totals. Each total
+   is cut off at both ends: below 0 counts as 0, above 1 counts as 1. Then it is
+   squared and multiplied by one more weight. The sum of all of them is the
+   score for the player to move.
+
+Cutting off the totals looks like a detail, but everything hangs on it. Without
+that step (and the squaring), the network would be one long sum in which every
+piece counts by itself. That is just another set of piece-square tables. With
+it, a total can react to pieces *together*. One of them could come alive only
+when a knight stands on e5 and no enemy pawn can attack it. Nobody decides what
+the totals stand for, and often nobody can tell.
+
+**Why it is fast enough.** The search asks for millions of scores a second. The
+slow part is the middle layer: one row of 128 numbers for every piece on the
+board, and all of it twice. But from one position to the next very little
+changes. After Nf3 only two answers are different: the knight has left g1 and
+has arrived on f3. So Tal remembers the totals of the last position, takes one
+row away and adds another. A capture changes three answers. In trials, more than
+99.9% of all scores were worked out like this, with four to five changed answers
+on average. One score then takes about a fifth of the time of a full count.
+Networks made for this trick are called **NNUE** ("efficiently updatable neural
+network"). Yu Nasu published the idea in 2018 for shogi, a relative of chess.
+
+Even so, a network costs time. In a rehearsal Tal looked at 4.2 to 4.4 million
+positions a second with one and 5.1 million without. (Other programs were
+running on the laptop, so these numbers are rough.) The network has to judge
+well enough to make up for that.
+
+**Two versions, one answer.** `nnue.rs` works out the score in the slow and
+simple way, which is easy to check. `net_eval.rs` does it the quick way. Tests
+compare the two on long random games, on unrelated positions and inside real
+searches. Every score has to be exactly the same.
+
+## 12. Training positions (`crates/tal-gen`, `crates/tal-data`)
+
+To find good weights, millions of examples are needed: positions with a good
+score next to each. The scores come from a **teacher**. That is Stockfish 19,
+running as a separate program. The positions come from Tal's own games.
+
+**Tal plays itself.** `tal-gen` begins each game with 8 random half-moves, so
+that the games differ. Then Tal plays both sides and looks at 5,000 positions
+for every move. No clock is involved. So the same **seed** (the starting number
+for all random choices) always gives the same games.
+
+Not every position is worth saving. Positions in check are left out, and so are
+those where the best move is a capture or a promotion. In the middle of an
+exchange, a score says little about the board as it stands. (In a game, the
+quiescence search of section 6 takes care of that.) Positions with a mate in
+sight or a lead of more than 20 pawns are left out too. Stockfish scores the
+rest at depth 6 or 8. `tal-data pool` then joins the games into one file, throws
+out positions that occur twice, and shuffles what is left.
+
+**The block-list.** Tal's test matches start from a fixed set of openings
+(section 9). If the network had studied those positions, the test would flatter
+it, like an exam whose questions were known beforehand. So `tal-data` plays
+through all 34,700 test openings and writes down every position in them. This
+is the **block-list**: 164,195 different positions that must never be used for
+training.
+
+**Why mirror images are on it too.** Swap the colours of all pieces, flip the
+board top to bottom, and let the other player move. That is the **mirror
+image** of a position. After 1.e4 there is a white pawn on e4 and Black is to
+move. In the mirror image there is a black pawn on e5 and White is to move. To
+us those are two positions. To the network they are one and the same, because it
+looks from the seat of the player to move: *the enemy king's pawn has gone two
+squares, and it is my turn*. So training on a mirror image would give away the
+exam question just as well. With the mirror images the list has 328,096 entries.
+(Not quite twice as many, because some mirror images are test positions
+themselves.)
+
+The first version of the list did not have them. A second look at the code found
+the gap. By then 5 such positions were among the 1.86 million made so far. They
+are thrown out when the games are joined.
+
+One limit remains. The test openings are ordinary openings, so Tal's training
+games also reach positions that come *after* them. Those are not blocked.
+
+**Manifests.** Next to every data file lies a **manifest**, a note that says how
+the file was made: program, settings, seed, what was left out and why. It also
+holds a **checksum**, a number worked out from the whole file. If anything in
+the file changes, the number does not fit any more.
+
+(`tal-data` can also read a large public file of scored positions from the
+chess site Lichess. That file has not been downloaded.)
+
+## 13. The trainer (`crates/tal-train`)
+
+**Training** means searching for good weights. In the beginning they are random,
+so the network's answers are nonsense. Then the trainer repeats four steps,
+thousands of times:
+
+1. Take about 16,000 positions and let the network score them.
+2. Compare the answers with Stockfish's.
+3. Work out for every single weight: would the answers come closer if it were a
+   little larger, or a little smaller?
+4. Move each weight a tiny step in the better direction.
+
+It goes through all the positions 20 times.
+
+**The loss.** One number says how far the answers are from the teacher's: the
+**loss**. 0 would be perfect. The scores are turned into chances of winning
+before they are compared. Otherwise the difference between +9 and +10, which
+hardly matters, would count as much as the one between 0 and +1.
+
+**This is copying.** Working from a teacher's answers is called **supervised
+learning**. It is not **reinforcement learning** yet. That would mean: Tal plays,
+sees what wins, trains on that, plays again, and so on, round and round. Here
+Tal does play the games, but only to find positions. Who won them is saved, but
+it plays no part in the training. At best, this network will come close to
+Stockfish's quick opinion of a position.
+
+**Memorising, and how to catch it.** A network can also learn its examples by
+heart, like a student who knows the answers but not the subject. The loss on
+those examples keeps falling, but on new positions the network gets no better.
+So some games are set aside before the training and never trained on. They are
+the **validation set**, and the loss on them is the one that counts.
+
+These have to be whole games. Two positions from one game are often only a move
+or two apart, so they are nearly the same. In a trial, one network was measured
+both ways. Its loss was 0.0063 on new positions from the games it had trained
+on, and 0.0098 on games it had never seen. The first number flatters. The second
+is honest.
+
+The validation loss is also used to choose between settings, and between several
+trained networks. That is fair, because it happens before any match game.
+
+**Into the engine.** During training the weights are decimals. The engine
+calculates with whole numbers, which is faster and gives the same score on every
+computer. So `tal-train export` rounds the weights and writes them into a file
+of about 197,000 bytes. `tal-train check-net` then scores the validation set in
+both ways. That shows whether the engine really uses the network that was
+trained, and what the rounding costs. `PLAYING.md` says how to load such a file.
+
+Everything can be repeated. The same positions, settings and seed give the same
+network, byte for byte, even if the training was interrupted on the way.
+
+## 14. How we will know whether it worked (`matches/README.md`)
+
+A low loss shows that the network copies its teacher well. It does not show that
+Tal plays better. The network may be wrong in just the positions that decide
+games, or it may be too slow. Only games can tell. The rules for them were
+written down and saved before there was any network:
+
+1. **A trial** of 20 games. Are there crashes, illegal moves or losses on time?
+   If so, stop and find the cause. The score decides nothing.
+2. **The test.** Tal with the network plays Tal with the typed-in values. Same
+   program, same search, same time. It is a sequential test like the ones in
+   section 10, but the question is finer: does this look more like "no gain at
+   all" or like "a gain of 10 Elo"? It ends after 4,000 games at the latest. No
+   clear yes means the typed-in values stay.
+3. **Only after a yes**, two more matches: 400 games to measure how big the gain
+   is, and 200 games against Stockfish, because two versions of Tal share the
+   same blind spots.
+
+Every network that plays a match is listed in `nets/README.md`, failures
+included. That matters, because a useless network would still pass about 1 time
+in 20, by luck. Whoever tries twenty of them can expect to see one pass. So a
+success is always reported together with the number of tries.
+
+If a network passes, the gain will be labelled **training**, to keep it apart
+from gains through **code changes**. If none passes, that will be written down
+just as plainly.
+
 ## What Tal does not have yet
 
 These help other engines but are unproven for Tal. Each can be added later
 and measured on its own: looking deeper after a check, a hash table with
 several entries per slot, judging pawn structure and king safety, faster rook
 and bishop moves, using more than one processor core, an opening book (stored
-opening moves), and any form of learning. The five techniques in section 10
-are written but count as "not in Tal" until they pass their matches.
+opening moves), and a trained network that has passed its match (sections 11 to
+14). The five techniques in section 10 are written but count as "not in Tal"
+until they pass their matches.
 
 ## Words used in this guide
 
@@ -337,7 +536,7 @@ are written but count as "not in Tal" until they pass their matches.
 - **Centipawn**: one hundredth of a pawn.
 - **Evaluation**: scoring a position without looking ahead.
 - **Material**: the total value of the pieces on the board.
-- **Neural network**: a scorer trained on examples (Tal has none).
+- **Neural network**: a calculation with many weights that are found from examples instead of typed in. Tal can use one, but none has been tested in a recorded match yet.
 - **Piece-square table**: a bonus or penalty for a piece on each square.
 - **Tapered evaluation**: blending middlegame and endgame scores.
 
@@ -364,6 +563,23 @@ are written but count as "not in Tal" until they pass their matches.
 - **Static exchange evaluation (SEE)**: counting who wins a run of captures on one square (switched off).
 - **Transposition table (hash table)**: the search's memory of positions already seen.
 - **Zugzwang**: any move makes your position worse.
+
+**Training a network**
+
+- **Block-list**: positions that must never be used for training, because Tal is tested on them.
+- **Checksum**: a number worked out from a whole file, to notice if anything in it changes.
+- **Layer**: one of the steps a neural network takes from the position to the score.
+- **Loss**: how far the network's answers are from the teacher's. 0 is perfect.
+- **Manifest**: the note next to a data file that says how it was made.
+- **Mirror image**: a position with the colours swapped, the board flipped and the other player to move.
+- **NNUE**: a neural network that is quick to update when only a few pieces move.
+- **Reinforcement learning**: playing, training on what wins, playing again, and so on (Tal does not do this yet).
+- **Seed**: the starting number for all random choices. The same seed gives the same choices.
+- **Supervised learning**: copying a teacher's answers.
+- **Teacher**: the program whose scores are copied. Here it is Stockfish.
+- **Training**: searching for weights that bring the answers closer to the teacher's.
+- **Validation set**: games set aside to judge a network on, never trained on.
+- **Weight**: one of the adjustable numbers inside a neural network.
 
 **Programs and testing**
 
