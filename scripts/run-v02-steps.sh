@@ -19,8 +19,12 @@
 #
 # Safe to interrupt: run it again and it carries on.
 #
-# With TAL_V02_LAST_STEP=2 in front of the command it ends after step 2. That only
-# puts the other steps off: run it again without that.
+# With TAL_V02_LAST_STEP=2 in front of the command it ends after step 2.
+#
+# PLAN AMENDED ON 24 DECEMBER 2026 (matches/README.md, "The plan for the search
+# steps on top of the network"): steps 3 to 5 are played with the network on
+# both sides, by scripts/run-v02-net.sh. This script never plays them: it ends
+# after step 2 whatever TAL_V02_LAST_STEP says.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -43,6 +47,13 @@ case "$LAST_STEP" in
     [0-5]) ;;
     *) echo "TAL_V02_LAST_STEP must be a step from 0 to 5, not '$LAST_STEP'."; exit 1 ;;
 esac
+
+# Steps 3 to 5 have moved (see the top of this file).
+MOVED=""
+if [ "$LAST_STEP" -gt 2 ]; then
+    LAST_STEP=2
+    MOVED="yes"
+fi
 
 STEPS="1:nullmove:UseNullMove 2:lmr:UseLateMoveReductions 3:rfp:UseReverseFutility 4:aspiration:UseAspiration 5:see:UseSee"
 ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee"
@@ -80,7 +91,11 @@ accepted=""
 for step in $STEPS; do
     IFS=: read -r number name switch <<<"$step"
     if [ "$number" -gt "$LAST_STEP" ]; then
-        say "stopping before step $number. The rest is left for later (TAL_V02_LAST_STEP)."
+        if [ -n "$MOVED" ]; then
+            say "stopping before step $number: steps 3 to 5 are played with the network, by scripts/run-v02-net.sh (plan amended on 24 December 2026)."
+        else
+            say "stopping before step $number. The rest is left for later (TAL_V02_LAST_STEP)."
+        fi
         exit 0
     fi
     id="v0.2-step$number-$name"
@@ -110,10 +125,12 @@ CONF
     # Commit the settings if they are not committed yet (also covers a run
     # that was interrupted between writing the file and committing it).
     if [ -n "$(git status --porcelain -- "$conf")" ]; then
-        git add "$conf"
         tries=0
-        until git commit -q -m "Settings for $id, saved before the match" \
-            -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
+        # While another git command is at work in this folder, neither of these
+        # two can do anything. So both are tried again.
+        until git add "$conf" &&
+            git commit -q -m "Settings for $id, saved before the match" \
+                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
             tries=$((tries + 1))
             [ "$tries" -lt 5 ] || { say "could not commit $conf"; exit 3; }
             sleep 5

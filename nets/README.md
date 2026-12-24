@@ -63,6 +63,34 @@ tools at commit 0fd8a81 rebuild the same pool and the same network byte for
 byte. The figure in the table is the loss with the rounded weights that
 actually play.
 
+**How attempt 2 was chosen.** By the rules of round 2, which were fixed before
+it was trained (`matches/README.md`, "The plan for Phase 2, round 2").
+`scripts/train-round2.sh 2` made one pool from all 49 batches on the laptop on
+24 December 2026 at 20:41 and trained three networks on it, which differ only
+in the number of passes and the batch size. Their validation loss after the
+last pass: `r2-a2-b4096-p20` 0.00550 (20 passes, batch 4,096, attempt 1's
+settings), `r2-a2-b4096-p30` 0.00542 (30 passes, batch 4,096),
+`r2-a2-b8192-p20` 0.00574 (20 passes, batch 8,192). The lowest plays. The
+other two networks have not played and will not.
+
+- The pool: 10,544,138 positions (`data/pool-r2-a2.bin`, sha256 1110f96c...,
+  made by `tal-data` at commit 0fd8a81). 407,868 repeats and 5 positions from
+  the test openings were dropped on the way. The last 430,293 are the
+  validation set: the same two batches as for attempt 1, and exactly the same
+  records (sha256 be984eae...), so the two losses can be put side by side.
+- Who played the games: in 45 of the 49 batches Tal played with the hand-typed
+  evaluation, as for attempt 1. In the four newest (seeds 3001 to 3004, about
+  0.95 million positions) Tal played with attempt 1's network. Stockfish 19
+  gave the scores in all of them, at depth 6 or 8. This is still **supervised
+  learning**.
+- The rule that decides whether it plays at all: its loss with the weights
+  that play must be lower than attempt 1's on the same positions. It is:
+  0.00542567 against 0.00584102, about 7% lower. So it gets its test.
+- What that does and does not say: the network copies Stockfish's scores a
+  little better on positions it has not seen. Whether it wins more games is
+  what the test is for (see "How to read the validation loss" above).
+
 | Attempt | File | sha256 | Trained on | Settings and seed | Validation loss (network / hand-typed) | Test | Verdict |
 |---|---|---|---|---|---|---|---|
 | 1 | nets/tal-r1-a1.talnet | 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0 | 6,921,668 positions from Tal's own games (34 batches), scored by Stockfish 19 at depth 6 or 8. Batches sf8-seed1014 and sf8-seed1015 were kept out of training to measure the loss | 20 passes, batch 4,096, learning rate 0.001 falling to 0.00001, seed 1. State after pass 20 of `training/r1-all-b4096/` | 0.00584 / 0.01516 | Played 24 December 2026 with `builds/tal-p2r1`, every game at 10+0.1. Trial, 20 games: clean (no crashes, illegal moves or losses on time). Sequential test against the hand-typed evaluation: PASS after 208 games. Confirmation, 400 games against the hand-typed evaluation: 90.2%, +387 Elo (95% interval +342 to +442). Outside check, 200 games against Stockfish 19 set to 2000: 90.5%, where v0.1.0 scored 69.5%. Bytes: program 569,840, network 197,420. Full account in `RESULTS.md` | **KEPT.** Training made Tal stronger. The first attempt of round 1, and so far the only one |
+| 2 | nets/tal-r2-a2.talnet | a2d0299b8c714fbd7566f97cef8ee466b5e70614a817d6df6badb5d89304a615 | 10,113,845 positions from Tal's own games (49 batches, 4 of them played with attempt 1's network), scored by Stockfish 19 at depth 6 or 8. Batches sf8-seed1014 and sf8-seed1015 were kept out of training to measure the loss, as for attempt 1 | 30 passes, batch 4,096, learning rate 0.001 falling to 0.00001, seed 1. State after pass 30 of `training/r2-a2-b4096-p30/` | 0.00543 / 0.01516 (attempt 1 on the same positions: 0.00584) | not played yet. Its matches are against attempt 1's network, not against the hand-typed evaluation (`scripts/run-net-round2.sh`) | |

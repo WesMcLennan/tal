@@ -30,3 +30,7 @@
 /results/*/fastchess-state.json
 /results/*/DONE
 /results/*.log
+# Of the evening queue: the lock that keeps it to one copy, and the request to
+# stop it (see scripts/run-evening-queue.sh).
+/results/*.lock
+/results/*.STOP

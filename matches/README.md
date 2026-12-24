@@ -98,6 +98,12 @@ The settings file for each step is written by the script just before its
 match, because it depends on which earlier steps passed. It is committed
 before the first game like every other.
 
+**Amended on 24 December 2026, after steps 0 to 2 and before any game of
+steps 3 to 5.** Steps 3 to 5 are not played in the form described here. They
+are played with the network on both sides, in the order 3, 5, 4, under "The
+plan for the search steps on top of the network" below, which also says why.
+`scripts/run-v02-steps.sh` now ends after step 2.
+
 ## The plan for Phase 2, round 1: does training make Tal stronger?
 
 Fixed on 23 December 2026, before any network had been trained, and before
@@ -230,6 +236,242 @@ above and change none of its rules.
   then the slow ladder match, then v0.2 steps 3 to 5
   (`scripts/run-night-chain.sh`). The order is not a match setting: every
   match uses its own frozen builds, its own seed and the same test openings.
+  That night ended in the morning of the 24th. What had not been played by
+  then, the slow ladder match and v0.2 steps 3 to 5, has its place in the plan
+  below.
+
+## The plan for the search steps on top of the network (fixed on 24 December 2026, before any of these games)
+
+Written after v0.2 steps 0 to 2 and network attempt 1 had been played and
+their results were known, and before any game listed here.
+`scripts/run-v02-net.sh` carries out this plan exactly.
+
+**Where things stand.** Null-move pruning and late-move reductions each
+passed their test with the hand-typed evaluation. The first network passed
+its test with the old search. The two have never played together. Steps 3 to
+5 of the v0.2 plan above have not been played.
+
+**What changes from the v0.2 plan, and why.** That plan tested every
+technique with the hand-typed evaluation, the only one there was. The
+network is Tal's evaluation now, and its scores are on a different scale
+from the hand-typed ones. Some of the techniques compare scores with fixed
+limits, so a pass with the hand-typed evaluation would have to be tested
+again with the network. To spend the laptop's hours once and not twice:
+
+- Steps 3 to 5 are played **with the network on both sides**. Their
+  hand-typed versions in the plan above are not played.
+- Their order becomes 3, 5, 4. Aspiration windows (step 4) are the least
+  likely to pass, and a test of a small gain can use all 4,000 games, about
+  12 hours. It goes last so that it cannot hold up the others.
+- A test the old plan did not have comes first: the join.
+
+Nothing here tests the network again. In the join and the three steps both
+sides have the same kept network (attempt 1, `nets/tal-r1-a1.talnet`) in the
+same frozen program (`builds/tal-p2r1`), so a gain found there is a **code
+change**. In the candidate's ladder only Tal has them. If the join passed, a
+difference between that ladder and the one of v0.1.0 comes from **training**
+and **code change** together, and these matches do not tell the two apart.
+
+**J. The join** (`v0.2-net-join`): null-move pruning and late-move
+reductions both on, against both off. One test for the two together: a pass
+says that together they help, not that each of them does.
+
+**Step 3, reverse futility pruning** (`v0.2-net-step3-rfp`), then **step 5,
+static exchange evaluation** (`v0.2-net-step5-see`), then **step 4,
+aspiration windows** (`v0.2-net-step4-aspiration`): the technique on against
+the technique off, with everything that passed before it on for both sides.
+
+Rules for the join and the three steps: those of the v0.2 plan above,
+unchanged. The same program on both sides; a sequential test with
+`elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games;
+8 seconds + 0.08 per move; pass means pass; the numbers inside a technique
+are not adjusted to make a test pass; the test's own Elo figure is not
+quoted as the size of a gain. Seeds: 306 for the join, and 303, 305 and 304
+for the steps (their numbers in the v0.2 plan).
+
+- If the join does not pass, the three steps are not played. A failure there
+  more likely means a bug, or a search that does not fit the network, than a
+  bad idea, and that has to be understood first.
+- The limits inside the techniques were chosen for the hand-typed scores. If
+  a step fails here, that is its recorded result. A limit rescaled for the
+  network's scores would be a new, numbered attempt with its own test, and
+  its reason is written down before it plays.
+
+**The ladder for the candidate** (`v0.2c-vs-sf19-elo*-fast`). The candidate
+is the frozen program with the network and, if the join passed, the two
+joined techniques on. Nothing else is on, whatever passes later. It plays
+the v0.1.0 ladder's match (200 games at 10 seconds + 0.1 per move, the same
+seed and openings) against Stockfish 19 set to 2200, then 2400, 2600, 2800
+and 3000, going up only after a score above 70%, as before.
+
+- Why it starts at 2200: the network alone already scored 90.5% at 2000, and
+  a lopsided match measures little.
+- The ladder is played right after the join and before the three steps, so
+  that a long test cannot hold up the measurement. A later version with more
+  techniques gets its own ladder.
+- Honest limits, as before: the number on Stockfish's dial is not a rating,
+  and Stockfish was the network's teacher.
+
+**Order of play** (`scripts/run-evening-queue.sh`): the join, the candidate's
+ladder, the pair at 2200 (see below), step 3, step 5, the slow match that the
+v0.1.0 plan still owes, then step 4. The order is not a match setting: every
+match uses its own frozen builds, its own seed and the same test openings.
+
+**Decided on 24 December 2026 after an independent review of this plan,
+before its first game.** The reviewer found points on which the plan was
+silent. Each is settled here, so that nothing has to be decided after a
+result is known.
+
+- **The pair at 2200** (`net-a1-vs-sf19-elo2200-fast`). The v0.2 plan
+  promised to confirm the search gain against a different opponent. The
+  candidate's ladder starts at 2200, where nothing else has played, so by
+  itself it only places the candidate. So, if the join passed, one more
+  match is played right after the ladder: the same program and network with
+  **no** technique on, against Stockfish 19 at 2200, with the ladder's
+  settings, seed and openings. The two results at 2200 then differ only in
+  the two joined techniques. With 200 games each the margins are wide: both
+  results are reported with their intervals, and nothing is claimed beyond
+  them. If the join did not pass, the candidate is the network alone, the
+  ladder's own match at 2200 is that match, and this one is not played.
+- **A pass with a crash or an illegal move** switches nothing on (the v0.2
+  rule). The later steps are played with that technique off. Its cause is
+  found before the technique is tested again.
+- **A pass whose count of games does not agree with the referee's** is
+  held, and nothing that depends on it is played until somebody has looked
+  at the match. It is accepted as a pass only if all of this is true: the
+  match was interrupted and carried on at least once; the two counts differ
+  by no more than four games for each interruption (the referee can skip an
+  opening and play another twice when it carries on); and there was no crash
+  and no illegal move. Otherwise the match has no result.
+- **A match with no result** (it ended before a decision and before its last
+  game and cannot be carried on, or its record says that another program or
+  network played than the plan names, or its files are damaged) is played
+  again from the start under its name with `-replay` added and its seed plus
+  1000. Both are listed. Until then, whatever depends on it waits.
+- **A disturbed ladder match.** During a match nothing else may run on the
+  laptop. What can be measured afterwards is Stockfish losing on time: in
+  the quiet ladder matches so far it lost 0 to 2 of 200 games on time, in
+  the disturbed one of 23 December 17. So a match against Stockfish in which
+  Stockfish loses more than 4 games on time, or crashes, is **disturbed**.
+  It is listed with its score but does not decide whether the ladder goes
+  up. The ladder stops there, and the match is played once more under its
+  name with `-replay` added, with the same settings and seed. The replay
+  counts, whatever its score. If the replay is disturbed too, the ladder
+  stops and waits until the cause is found. This holds for the pair at 2200
+  too.
+- **A crash or an illegal move by Tal in a match against Stockfish** is a
+  loss, as the referee scores it. The match counts and the crash is
+  reported with its result.
+- **How often a technique may be tested.** Twice at most: the test planned
+  here, and one more if its reason is written down before it plays (a real
+  bug fixed, or a limit rescaled for the network's scores, as said above).
+  Every PASS is reported with the number of tests that technique had.
+- **Four tests, one honest limit.** The join and the three steps are four
+  sequential tests. Each has a 5% chance of passing a technique that does
+  nothing. If none of the four helped at all, the chance that at least one
+  of them passes anyway is about 19%. Every PASS is reported next to the
+  number of tests in this plan.
+
+## The plan for Phase 2, round 2: is a new network better than the kept one?
+
+Fixed on 24 December 2026 at 19:24 (the time of its commit), before any network of round 2 was
+trained. Round 1's results were known (attempt 1 is kept). None of the games
+of the plan above had been played.
+
+**What is compared.** One frozen program playing itself: with the new network
+as its evaluation, against the same program with the **kept network** (today
+that is attempt 1, `nets/tal-r1-a1.talnet`). The search is the same on both
+sides: that of the candidate in the plan above, which is the program
+`builds/tal-p2r1` with the two joined techniques on if the join passed, and
+nothing else. So the join is played first. The network is the only
+difference, and a gain is labelled **training**.
+
+**Where a new network comes from**, decided now:
+
+- The same shape and the same trainer as attempt 1: `(768 -> 128) x 2 -> 1`,
+  trained on Stockfish's scores alone (supervised learning).
+- More positions: every finished batch of Tal's own games that is on the
+  laptop when training starts, scored by Stockfish 19 at depth 6 or 8. Up to
+  24 December 19:21 the games in those batches were played with the
+  hand-typed evaluation; from then on Tal plays them with the kept network
+  (files `sf6-net-seed*.bin`). Stockfish gives the scores in both. The test
+  openings stay out by the block-list, as before.
+- The same two batches as in round 1 (`sf8-seed1014`, `sf8-seed1015`) are
+  kept out of training to measure the validation loss, so the figure can be
+  put beside attempt 1's.
+- Three training runs, which differ only in this: (1) attempt 1's settings,
+  20 passes with batch 4,096; (2) 30 passes with batch 4,096; (3) 20 passes
+  with batch 8,192. The run with the lowest validation loss after its last
+  pass plays as the next attempt. The other two do not play. This is chosen
+  before any game and written into `nets/README.md` with all three figures.
+  `scripts/train-round2.sh` does exactly this.
+
+**The matches of attempt N** (N from 2 up) are those of round 1, with the
+kept network where round 1 had the hand-typed evaluation:
+
+1. **Trial** (`net-aN-trial`): 20 games. Its score decides nothing. With a
+   crash, an illegal move, or a loss on time by the side with the new
+   network: stop and find the cause.
+2. **Test** (`net-aN-sprt`): sequential test,
+   `elo0=0 elo1=10 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games.
+3. **Only after a PASS:**
+   - **Confirmation** (`net-aN-confirm`): 400 games against the kept
+     network. This gives the Elo figure. We say "the new network made Tal
+     stronger" only if the whole 95% interval is above zero (the more
+     cautious interval where two are printed).
+   - **Outside check** (`net-aN-vs-sf19-eloL-fast`): 200 games against
+     Stockfish 19 at the level L where the candidate's ladder stopped, with
+     that match's settings, seed and openings. The candidate's result at L
+     and this one then differ only in the network.
+
+All at 10 seconds + 0.1 per move, under the rules at the top of this file.
+Seeds as in round 1: `1000*N + 1`, `+ 2`, `+ 3`; the outside check uses the
+ladder's seed.
+
+**Keep or discard:** the rules of round 1, word for word, with "the kept
+network stays" where they say that the hand-typed evaluation stays. A new
+network that is kept becomes the kept network: later attempts play against
+it. Every attempt is listed in `nets/README.md`, and a PASS is never
+reported without the number of attempts.
+
+**What this does not change.** The search steps of the plan above name
+attempt 1's network and are played with it on both sides, whether or not a
+newer network has been kept by then. They test search techniques, not
+networks.
+
+**Honest limits**, besides those of round 1: the new positions come from
+games Tal played with its own network, but the scores are still
+Stockfish's. That is still supervised learning. It is not yet Tal improving
+from the results of its own games. And if a second network passes, we will
+not know how much of the gain comes from more positions and how much from
+who played the games: both changed together.
+
+**Added on 24 December 2026 at 20:35 (commit `2a1692b`), still before any
+network of round 2 was trained.** (The training script had been tried at 19:25 on five
+batches, about a tenth of the data, to see that it runs. Those trial networks
+were deleted and their loss, 0.00805, says nothing about the real one.)
+
+- **A network that does not fit the teacher better does not play.** A test
+  can take the laptop 14 hours. If the chosen run's validation loss with the
+  weights that would play is not lower than attempt 1's on the same
+  positions (0.00584), the attempt is listed in `nets/README.md` as "not
+  played", and no game is spent on it.
+- **The outside check needs the ladder's last level.** That is the last
+  level the candidate's ladder played: the first one where it did not score
+  above 70%, or 3000. If the ladder is waiting (for a look, or for a
+  replay), the outside check waits too.
+- **The same holds for round 2 as for the search steps**: a pass with a
+  crash or an illegal move is not a pass, a pass with a count that does not
+  agree is held, a match with no result is replayed, and a disturbed match
+  against Stockfish is replayed, all as decided in the plan above.
+- If the join is waiting for a look, nobody knows the candidate's search,
+  and round 2 waits.
+
+**Order of play from the evening of 24 December 2026:** the join, the
+candidate's ladder, the pair at 2200, the matches of attempt 2 if its
+network is ready, step 3, step 5, the slow match that the v0.1.0 plan still
+owes, step 4. This replaces the order given at the end of the plan above.
+The order is not a match setting.
 
 ## Matches with a neural network
 
@@ -276,8 +518,10 @@ It also refuses
 
 It says why on the screen. The scripts that play several matches in a row
 (`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
-`run-net-experiment.sh`) write into their log why a match could not be played,
-and stop with exit code 4.
+`run-net-experiment.sh`, `run-v02-net.sh`) write into their log why a match
+could not be played, and stop with exit code 4. `run-evening-queue.sh` then
+runs the same script again, twice at most, and the match carries on where it
+was.
 
 ## What each setting means
 

@@ -103,9 +103,11 @@ settings() {
 $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
     fi
     if [ -n "$(git status --porcelain -- "$conf")" ]; then
-        git add "$conf"
-        until git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-            -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
+        # While another git command is at work in this folder, neither of these
+        # two can do anything. So both are tried again.
+        until git add "$conf" &&
+            git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
+                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
             tries=$((tries + 1))
             [ "$tries" -lt 5 ] || stop "could not commit $conf"
             sleep 5
@@ -114,11 +116,13 @@ $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
 }
 
 # Plays a match of this attempt, and stops unless the record of the match says
-# that this network and this build played it.
+# that this network and this build played it. What follows a fingerprint or the
+# name of the network in its line, for example a size, is for people and makes
+# no difference.
 play_ours() { # <settings file> <match id>
     play "$1"
-    grep -qx "  network 1:  $NET sha256 $NET_SHA" "results/$2/versions.txt" &&
-        grep -qx "  sha256:     $BUILD_SHA" "results/$2/versions.txt" ||
+    grep -qE "^  network 1: +${NET//./[.]}([ ,(].*)? sha256 $NET_SHA([^0-9a-f]|\$)" "results/$2/versions.txt" &&
+        grep -qE "^  sha256: +$BUILD_SHA([^0-9a-f]|\$)" "results/$2/versions.txt" ||
         stop "Stopping: by results/$2/versions.txt, that match was not played by $NET (sha256 $NET_SHA) and $BUILD (sha256 $BUILD_SHA)."
 }
 
