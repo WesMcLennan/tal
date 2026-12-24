@@ -153,6 +153,39 @@ fn bench_uses_the_network_that_is_loaded_and_says_so() {
     assert_ne!(runs[0].line("total "), "total 36208 nodes");
 }
 
+/// The small form of a network file is only another way to store the same
+/// network. So a search with it has to visit exactly the same positions. The
+/// checksums differ, and that is how to see which of the two files was used.
+///
+/// The totals at depth 9 are 186,210,678 for the first network and 193,121,326 for
+/// the second one, with either file. That takes too long for a test that runs
+/// every time, so these are smaller. They come from the program as it was
+/// before it knew the small form (commit e61564b).
+#[test]
+fn the_small_file_of_a_network_is_searched_exactly_like_the_big_one() {
+    let folder = TemporaryFolder::new();
+    for (name, bytes, only_the_old_switches, every_switch) in [
+        ("tal-r1-a1", [197_420, 95_420], 1_782_392, 226_987),
+        ("tal-r2-a2", [197_420, 97_102], 1_835_183, 205_516),
+    ] {
+        let files = network_of_the_project(name);
+        assert_eq!(files.each_ref().map(|file| file.len()), bytes);
+        let paths = [("big", &files[0]), ("small", &files[1])]
+            .map(|(form, file)| folder.write(&format!("{name}-{form}.talnet"), file));
+        let labels = [0, 1].map(|form| {
+            let run = tal(&["bench", "1", "--net", &paths[form]], "");
+            let expected = format!("evaluation: network {}, checksum {}", paths[form], checksum_in(&files[form]));
+            assert_eq!(run.line("evaluation: "), expected);
+            checksum_in(&files[form])
+        });
+        assert_ne!(labels[0], labels[1]);
+        for path in &paths {
+            assert_eq!(total(path, &[], 6), only_the_old_switches, "{path}");
+            assert_eq!(total(path, &NEWER_SWITCHES, 8), every_switch, "{path}");
+        }
+    }
+}
+
 #[test]
 fn bench_warns_about_a_network_that_is_slower_than_it_has_to_be() {
     // `bench` is where people look for the speed, so it has to say so if a

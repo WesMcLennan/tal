@@ -34,7 +34,7 @@
 
 use std::ops::Range;
 
-use tal_core::nnue::{Network, EVAL_LIMIT, HIDDEN, SCALE};
+use tal_core::nnue::{Network, EVAL_LIMIT, HIDDEN, INPUTS, SCALE};
 use tal_data::record::Record;
 
 use crate::data::{DataFile, RawRecord};
@@ -147,13 +147,12 @@ impl Report {
 /// nearest whole number, so at most half a step away. Returns how many numbers
 /// there are.
 ///
-/// This is a second look at the work of `export`, so it shares no code with
-/// it. A mistake in shared code would be made twice, and nobody would notice.
-/// It goes through the bytes in the order of the table in the design (3.5),
-/// and the factors are typed in again from the table in 3.4.
-fn check_numbers(weights: &Params<f32, HIDDEN>, file: &[u8]) -> Result<u64, String> {
-    // The numbers begin after the text of 8 bytes and 6 header numbers of 4.
-    let mut rest = &file[8 + 6 * 4..];
+/// `network` is what the engine's own reader made of the file, because those are
+/// the numbers that will play, whichever form the file has. This is a second
+/// look at the work of `export`, so it shares no code with the rounding there. A
+/// mistake in shared code would be made twice, and nobody would notice. The
+/// factors are typed in again from the table in the design (3.4).
+fn check_numbers(weights: &Params<f32, HIDDEN>, network: &Network) -> Result<u64, String> {
     let (mut checked, mut wrong, mut first) = (0, 0, String::new());
     let mut compare = |stored: i32, weight: f32, factor: f64, name: &dyn Fn() -> String| {
         let exact = f64::from(weight) * factor;
@@ -166,27 +165,23 @@ fn check_numbers(weights: &Params<f32, HIDDEN>, file: &[u8]) -> Result<u64, Stri
         }
         wrong += 1;
     };
-    let mut next_i16 = || {
-        let (bytes, later) = rest.split_first_chunk().expect("the length was checked");
-        rest = later;
-        i32::from(i16::from_le_bytes(*bytes))
-    };
-    for (input, row) in weights.w1.iter().enumerate() {
-        for (total, weight) in row.iter().enumerate() {
-            compare(next_i16(), *weight, 255.0, &|| format!("W1[{input}][{total}]"));
+    // A small file does not have all the rows. What is not there is not compared.
+    for input in (0..INPUTS).filter(|input| network.file_form().has_row(*input)) {
+        for (total, weight) in weights.w1[input].iter().enumerate() {
+            let stored = network.feature_weights[input][total];
+            compare(i32::from(stored), *weight, 255.0, &|| format!("W1[{input}][{total}]"));
         }
     }
     for (total, weight) in weights.b1.iter().enumerate() {
-        compare(next_i16(), *weight, 255.0, &|| format!("b1[{total}]"));
+        compare(i32::from(network.feature_bias[total]), *weight, 255.0, &|| format!("b1[{total}]"));
     }
-    for half in [US, THEM] {
+    // The engine has the side to move's half in place 0, the other side's in 1.
+    for (stored, half) in network.output_weights.iter().zip([US, THEM]) {
         for (total, weight) in weights.w2[half].iter().enumerate() {
-            compare(next_i16(), *weight, 64.0, &|| format!("W2[{half}][{total}]"));
+            compare(i32::from(stored[total]), *weight, 64.0, &|| format!("W2[{half}][{total}]"));
         }
     }
-    let (bytes, checksum) = rest.split_first_chunk().expect("the length was checked");
-    compare(i32::from_le_bytes(*bytes), weights.b2, 255.0 * 64.0, &|| "b2".to_string());
-    assert_eq!(checksum.len(), 8, "only the checksum may be left");
+    compare(network.output_bias, weights.b2, 255.0 * 64.0, &|| "b2".to_string());
 
     if wrong > 0 {
         return Err(format!(
@@ -235,7 +230,7 @@ pub fn compare(
     threads: usize,
 ) -> Result<Report, String> {
     let network = Network::from_bytes(file).map_err(|e| format!("the engine refuses the network file: {e}"))?;
-    let numbers = check_numbers(weights, file)?;
+    let numbers = check_numbers(weights, &network)?;
     let rounded = back_to_decimals(&network);
 
     let limit = f64::from(EVAL_LIMIT);
@@ -380,6 +375,37 @@ mod tests {
             let ac = &report.trained_against_engine;
             assert!(ac.average > bc.average && ac.average < 60.0, "{ac:?}");
             assert!(!ac.position.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_small_file_is_checked_in_the_same_way() {
+        let folder = TempFolder::new("check-small");
+        let weights = lively_weights(1);
+        let mut data = data_file(&folder, 500, &weights);
+        let big = round_weights(&weights).unwrap();
+        let small = big.in_small_form();
+        let report = compare(&weights, &small.to_bytes(), &mut data, 0..500, 1.0, 1).unwrap();
+        // 736 x 128 + 128 + 2 x 128 + 1 numbers. The 32 rows for pawns on the
+        // first and last rank are not in the file.
+        assert_eq!(report.numbers, 94_593);
+        assert!(report.verdict().unwrap().starts_with("All 94,593 numbers in the file are the trained weights"));
+        // Nothing else in the report is different.
+        let report_on_big = compare(&weights, &big.to_bytes(), &mut data, 0..500, 1.0, 1).unwrap();
+        assert_eq!(report, Report { numbers: 94_593, ..report_on_big });
+
+        type Mistake = fn(&mut Network);
+        let mistakes: [(Mistake, &str); 4] = [
+            (|n| n.feature_weights[8][0] += 1, "1 of the 94,593 numbers in the network file"),
+            (|n| n.feature_weights[767][127] += 200, "The first: W1[767][127]"),
+            (|n| n.feature_bias[127] = 0, "The first: b1[127]"),
+            (|n| n.output_weights.swap(0, 1), "The first: W2[0][0]"),
+        ];
+        for (mistake, message) in mistakes {
+            let mut broken = small.clone();
+            mistake(&mut broken);
+            let error = compare(&weights, &broken.to_bytes(), &mut data, 0..500, 1.0, 1).unwrap_err();
+            assert!(error.contains("not the trained weights") && error.contains(message), "{error}");
         }
     }
 

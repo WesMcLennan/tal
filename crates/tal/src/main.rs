@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tal_core::eval::{AnyEval, Evaluator};
 use tal_core::game::Game;
 use tal_core::net_eval::{NetEval, Workload};
-use tal_core::nnue::{Network, FILE_BYTES};
+use tal_core::nnue::{Network, LONGEST_FILE_BYTES};
 use tal_core::perft::perft_divide;
 use tal_core::position::Position;
 use tal_core::search::{Features, Limits, Score, SearchControl, SearchReport, Searcher};
@@ -500,7 +500,9 @@ fn asks_for_hand_typed(path: &str) -> bool {
 }
 
 /// Says in words which evaluation this is. For a network: its file, and the
-/// checksum that tells it from every other network.
+/// checksum at the end of that file, which tells it from every other network
+/// file. (One network can be stored in two forms, a big and a small file. Their
+/// checksums are different, so this also says which of the two was loaded.)
 ///
 /// This looks at the evaluation itself every time, instead of remembering what
 /// was asked for. So if the two ever differed, Tal's own output would show it.
@@ -527,13 +529,13 @@ fn warning_about(eval: &AnyEval) -> Option<String> {
 /// Reads a network file and gets the network ready for play.
 fn load_network(path: &str) -> Result<NetEval, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    // Read at most one byte more than a network file has. That is enough to
-    // notice a file that is too long, and it means that a wrong path (say, 20
-    // GB of training data) cannot fill the computer's memory.
+    // Read at most one byte more than the longest network file can have. That
+    // is enough to notice a file that is too long, and it means that a wrong
+    // path (say, 20 GB of training data) cannot fill the computer's memory.
     let mut bytes = Vec::new();
-    file.take(FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > FILE_BYTES {
-        return Err(format!("a network file must be exactly {FILE_BYTES} bytes, and this one is longer"));
+    file.take(LONGEST_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > LONGEST_FILE_BYTES {
+        return Err(format!("no network file has more than {LONGEST_FILE_BYTES} bytes, and this one has"));
     }
     NetEval::new(Network::from_bytes(&bytes)?)
 }

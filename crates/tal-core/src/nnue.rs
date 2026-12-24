@@ -20,9 +20,9 @@
 //!    is the score.
 //!
 //! This file holds the parts that must be identical everywhere: how inputs
-//! are numbered, the file format, and a plain, slow, obviously correct way
-//! to compute the score. Faster ways must give exactly the same numbers.
-//! The exact rules are in `docs/phase2-design.md`.
+//! are numbered, the two forms of a network file, and a plain, slow, obviously
+//! correct way to compute the score. Faster ways must give exactly the same
+//! numbers. The exact rules are in `docs/phase2-design.md`.
 //!
 //! All arithmetic here uses whole numbers, so every computer gives the same
 //! score for the same position.
@@ -54,22 +54,78 @@ pub const EVAL_LIMIT: i32 = 20_000;
 /// total can ever be made of.
 pub const MAX_PIECES: usize = 32;
 
-/// The first eight bytes of every network file.
-pub const FILE_MAGIC: [u8; 8] = *b"TALNET01";
-
 /// The only squeezing rule this version knows: clip to 0..1, then square.
 pub const ACTIVATION_SCRELU: u32 = 1;
 
-/// Size of the header: the magic text and six 32-bit numbers.
-pub const HEADER_BYTES: usize = 8 + 6 * 4;
+/// The two forms of a network file. Both hold the same network, and Tal reads
+/// both. The first eight bytes say which one it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileForm {
+    /// Two bytes for each number. This is what the trainer writes.
+    Big,
+    /// One byte for each number, and about half the size.
+    ///
+    /// A byte can hold a whole number from -128 to 127, and nearly all numbers of
+    /// a network are in that range. The small form gives up -128 and uses that
+    /// byte as a mark: "this one does not fit, look it up in the list". The list
+    /// is at the end of the file. It holds the marked numbers in full, in the
+    /// same order as their marks. So nothing is rounded.
+    Small,
+}
 
-/// Exact size of a network file in bytes.
+/// The mark in a file of the small form.
+const IN_THE_LIST: i16 = -128;
+
+impl FileForm {
+    /// The first eight bytes of a file in this form.
+    fn magic(self) -> [u8; 8] {
+        match self {
+            FileForm::Big => *b"TALNET01",
+            FileForm::Small => *b"TALNET02",
+        }
+    }
+
+    /// Whether a file in this form holds the row of weights for this input. The
+    /// small form leaves out the rows that no position can ever use.
+    pub fn has_row(self, input: usize) -> bool {
+        self == FileForm::Big || can_be_on(input)
+    }
+}
+
+/// The six numbers after the first eight bytes. They are the same in both forms.
+/// A file with any others is for a different kind of network.
+const HEADER: [(&str, u32); 6] = [
+    ("inputs", INPUTS as u32),
+    ("hidden size", HIDDEN as u32),
+    ("activation", ACTIVATION_SCRELU),
+    ("QA", QA as u32),
+    ("QB", QB as u32),
+    ("SCALE", SCALE as u32),
+];
+
+/// Size of the header: the magic text and six 32-bit numbers.
+pub const HEADER_BYTES: usize = 8 + HEADER.len() * 4;
+
+/// Exact size of a network file in the big form, in bytes.
 pub const FILE_BYTES: usize = HEADER_BYTES   // header
     + INPUTS * HIDDEN * 2                    // rows, 16 bits each
     + HIDDEN * 2                             // starting values of the totals
     + 2 * HIDDEN * 2                         // output weights, both halves
     + 4                                      // output starting value
     + 8; // checksum
+
+/// How many numbers the small form stores in one byte each: the rows without
+/// those for pawns (of 2 colours) on 2 ranks of 8 squares, the starting values of
+/// the totals, and both halves of the output weights.
+const SMALL_NUMBERS: usize = (INPUTS - 2 * 2 * 8) * HIDDEN + HIDDEN + 2 * HIDDEN;
+
+/// Size of a network file in the small form with nothing in its list, in bytes.
+/// Every number in the list adds two.
+pub const SMALL_FILE_BYTES: usize = HEADER_BYTES + SMALL_NUMBERS + 4 + 8;
+
+/// No network file is longer than this: the small form with every single number
+/// in its list. (Such a file would not be small, but it would be right.)
+pub const LONGEST_FILE_BYTES: usize = SMALL_FILE_BYTES + 2 * SMALL_NUMBERS;
 
 /// Which input number stands for "a piece of this colour and kind on this
 /// square", seen from `perspective`'s side of the board.
@@ -86,6 +142,15 @@ pub fn feature_index(perspective: Color, piece_color: Color, pt: PieceType, sq: 
     side * 384 + pt.idx() * 64 + sq as usize
 }
 
+/// Whether an input can ever be "yes". No pawn stands on the first or the last
+/// rank, and Tal refuses to set up a position where one does. So 32 of the 768
+/// inputs are always "no", and their rows are never added to anything.
+pub fn can_be_on(input: usize) -> bool {
+    let is_pawn = input % 384 < 64;
+    let rank = input % 64 / 8;
+    !(is_pawn && (rank == 0 || rank == 7))
+}
+
 /// A trained network, ready to score positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
@@ -98,6 +163,8 @@ pub struct Network {
     pub output_weights: [[i16; HIDDEN]; 2],
     /// Added to the output at the end.
     pub output_bias: i32,
+    /// See `file_form`.
+    file_form: FileForm,
 }
 
 impl Network {
@@ -109,26 +176,73 @@ impl Network {
             feature_bias: [0i16; HIDDEN],
             output_weights: [[0i16; HIDDEN]; 2],
             output_bias: 0,
+            file_form: FileForm::Big,
         }
     }
 
-    /// Reads a network from the bytes of a `.talnet` file.
+    /// The same network in the small form.
+    ///
+    /// "The same" means: every number that a position can ever use is exactly
+    /// the same, so every position gets exactly the same score. The rows for
+    /// pawns on the first and last rank become zero, because the small form does
+    /// not keep them.
+    pub fn in_small_form(&self) -> Network {
+        let mut small = Network { file_form: FileForm::Small, ..self.clone() };
+        for (input, row) in small.feature_weights.iter_mut().enumerate() {
+            if !can_be_on(input) {
+                *row = [0; HIDDEN];
+            }
+        }
+        small
+    }
+
+    /// The form of the file it came from, and of the file that `to_bytes` writes.
+    /// It makes no difference to any score.
+    pub fn file_form(&self) -> FileForm {
+        self.file_form
+    }
+
+    /// The numbers that stand one after another in this network's file: the rows,
+    /// the starting values of the totals, the output weights. Everything that
+    /// reads or writes a file goes through them in this order.
+    fn numbers_in_file(&self) -> impl Iterator<Item = &i16> {
+        let form = self.file_form;
+        let rows = self.feature_weights.iter().enumerate().filter(move |(input, _)| form.has_row(*input));
+        rows.flat_map(|(_, row)| row).chain(&self.feature_bias).chain(self.output_weights.iter().flatten())
+    }
+
+    /// The same numbers, to be filled in.
+    fn numbers_in_file_mut(&mut self) -> impl Iterator<Item = &mut i16> {
+        let form = self.file_form;
+        let rows = self.feature_weights.iter_mut().enumerate().filter(move |(input, _)| form.has_row(*input));
+        rows.flat_map(|(_, row)| row).chain(&mut self.feature_bias).chain(self.output_weights.iter_mut().flatten())
+    }
+
+    /// Reads a network from the bytes of a `.talnet` file, in either form.
     ///
     /// Refuses anything that is not exactly what this version expects: wrong
     /// size, wrong header, damaged contents, or weights so large that the
     /// arithmetic could overflow.
     pub fn from_bytes(bytes: &[u8]) -> Result<Network, String> {
-        if bytes.len() != FILE_BYTES {
+        let mut forms = [FileForm::Big, FileForm::Small].into_iter();
+        let Some(form) = forms.find(|form| bytes.starts_with(&form.magic())) else {
+            return Err("this is not a Tal network file (wrong first bytes)".to_string());
+        };
+        if form == FileForm::Big && bytes.len() != FILE_BYTES {
             return Err(format!(
-                "a network file must be exactly {FILE_BYTES} bytes, this one is {}",
+                "a network file in the big form must be exactly {FILE_BYTES} bytes, this one is {}",
                 bytes.len()
             ));
         }
-        if bytes[..8] != FILE_MAGIC {
-            return Err("this is not a Tal network file (wrong first bytes)".to_string());
+        // How long a small one must be depends on its list, which comes later.
+        if form == FileForm::Small && bytes.len() < SMALL_FILE_BYTES {
+            return Err(format!(
+                "a network file in the small form must be at least {SMALL_FILE_BYTES} bytes, this one is {}",
+                bytes.len()
+            ));
         }
 
-        let body_end = FILE_BYTES - 8;
+        let body_end = bytes.len() - 8;
         let mut reader = Reader { bytes, at: body_end };
         let stored = reader.u64();
         let actual = checksum(&bytes[..body_end]);
@@ -139,15 +253,7 @@ impl Network {
         }
 
         reader.at = 8;
-        let expected: [(&str, u32); 6] = [
-            ("inputs", INPUTS as u32),
-            ("hidden size", HIDDEN as u32),
-            ("activation", ACTIVATION_SCRELU),
-            ("QA", QA as u32),
-            ("QB", QB as u32),
-            ("SCALE", SCALE as u32),
-        ];
-        for (what, want) in expected {
+        for (what, want) in HEADER {
             let got = reader.u32();
             if got != want {
                 return Err(format!(
@@ -156,66 +262,84 @@ impl Network {
             }
         }
 
-        let mut net = Network::zeroed();
-        for row in net.feature_weights.iter_mut() {
-            for value in row.iter_mut() {
-                *value = reader.i16();
-            }
-        }
-        for value in net.feature_bias.iter_mut() {
-            *value = reader.i16();
-        }
-        for half in net.output_weights.iter_mut() {
-            for value in half.iter_mut() {
-                *value = reader.i16();
-            }
+        let mut net = Network { file_form: form, ..Network::zeroed() };
+        for number in net.numbers_in_file_mut() {
+            *number = match form {
+                FileForm::Big => reader.i16(),
+                FileForm::Small => i16::from(reader.i8()),
+            };
         }
         net.output_bias = reader.i32();
+        if form == FileForm::Small {
+            net.read_list(&mut reader, body_end)?;
+        }
         debug_assert_eq!(reader.at, body_end);
 
         net.check_ranges()?;
         Ok(net)
     }
 
-    /// Writes the network in the `.talnet` file format. `from_bytes` reads
-    /// back exactly the same network.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(FILE_BYTES);
-        out.extend_from_slice(&FILE_MAGIC);
-        for number in [
-            INPUTS as u32,
-            HIDDEN as u32,
-            ACTIVATION_SCRELU,
-            QA as u32,
-            QB as u32,
-            SCALE as u32,
-        ] {
-            out.extend_from_slice(&number.to_le_bytes());
+    /// Reads the list at the end of a small file, which is everything up to
+    /// `list_end`, and puts its numbers where the marks are.
+    ///
+    /// The list does not say where its numbers belong. The marks do. So it cannot
+    /// name a place that does not exist, or the same place twice.
+    fn read_list(&mut self, reader: &mut Reader, list_end: usize) -> Result<(), String> {
+        let marks = self.numbers_in_file().filter(|number| **number == IN_THE_LIST).count();
+        let list_bytes = list_end - reader.at;
+        if list_bytes != 2 * marks {
+            return Err(format!(
+                "the network file marks {marks} numbers as being in the list at its end. They take {} bytes, but \
+                 the list has {list_bytes}",
+                2 * marks
+            ));
         }
-        for row in self.feature_weights.iter() {
-            for value in row.iter() {
-                out.extend_from_slice(&value.to_le_bytes());
+        for number in self.numbers_in_file_mut().filter(|number| **number == IN_THE_LIST) {
+            *number = reader.i16();
+            if fits_in_one_byte(*number) {
+                return Err(format!(
+                    "the list at the end of the network file holds {number}, which belongs in one byte and not in the list"
+                ));
             }
         }
-        for value in self.feature_bias.iter() {
-            out.extend_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    /// Writes the network as a `.talnet` file, in the form it is in. `from_bytes`
+    /// reads back exactly the same network.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(FILE_BYTES);
+        out.extend_from_slice(&self.file_form.magic());
+        for (_, number) in HEADER {
+            out.extend_from_slice(&number.to_le_bytes());
         }
-        for half in self.output_weights.iter() {
-            for value in half.iter() {
-                out.extend_from_slice(&value.to_le_bytes());
+        let mut list: Vec<u8> = Vec::new();
+        for number in self.numbers_in_file() {
+            match self.file_form {
+                FileForm::Big => out.extend_from_slice(&number.to_le_bytes()),
+                FileForm::Small if fits_in_one_byte(*number) => out.push(*number as u8),
+                FileForm::Small => {
+                    out.push(IN_THE_LIST as u8);
+                    list.extend_from_slice(&number.to_le_bytes());
+                }
             }
         }
         out.extend_from_slice(&self.output_bias.to_le_bytes());
+        out.extend_from_slice(&list);
         let sum = checksum(&out);
         out.extend_from_slice(&sum.to_le_bytes());
         out
     }
 
-    /// The checksum stored at the end of this network's file. A short way to
-    /// say exactly which network is loaded.
+    /// The checksum at the end of this network's file. A short way to say exactly
+    /// which file is loaded.
+    ///
+    /// It is the file's checksum, not the network's: the big and the small file
+    /// of one network are different files, so theirs are different too. It is
+    /// worked out from the numbers in use every time, never just remembered.
     pub fn file_checksum(&self) -> u64 {
         let bytes = self.to_bytes();
-        checksum(&bytes[..FILE_BYTES - 8])
+        checksum(&bytes[..bytes.len() - 8])
     }
 
     /// Makes sure no position can make the arithmetic overflow.
@@ -349,6 +473,12 @@ impl Default for RunningChecksum {
     }
 }
 
+/// Whether the small form can store this number in one byte. -128 would fit, but
+/// that byte is the mark.
+fn fits_in_one_byte(number: i16) -> bool {
+    (-127..=127).contains(&number)
+}
+
 /// Reads little-endian numbers from a byte slice, one after another.
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -361,6 +491,10 @@ impl Reader<'_> {
         out.copy_from_slice(&self.bytes[self.at..self.at + N]);
         self.at += N;
         out
+    }
+
+    fn i8(&mut self) -> i8 {
+        i8::from_le_bytes(self.take::<1>())
     }
 
     fn i16(&mut self) -> i16 {

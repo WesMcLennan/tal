@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tal_core::nnue::{feature_index, Network, FILE_BYTES};
+use tal_core::nnue::{feature_index, Network};
 use tal_core::types::{Color, PieceType};
 
 /// The program under test. Cargo builds it just before the tests run.
@@ -139,8 +139,15 @@ impl Drop for TemporaryFolder {
 /// The checksum as it stands in a network file: the last eight bytes, lowest
 /// byte first (contract 3.5). Written the way Tal prints it.
 pub fn checksum_in(file: &[u8]) -> String {
-    assert_eq!(file.len(), FILE_BYTES);
-    file[FILE_BYTES - 8..].iter().rev().map(|byte| format!("{byte:02x}")).collect()
+    file[file.len() - 8..].iter().rev().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One of the project's own networks, in the big and in the small form.
+pub fn network_of_the_project(name: &str) -> [Vec<u8>; 2] {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nets").join(format!("{name}.talnet"));
+    let big = fs::read(&path).unwrap_or_else(|problem| panic!("{}: {problem}", path.display()));
+    let small = Network::from_bytes(&big).unwrap().in_small_form().to_bytes();
+    [big, small]
 }
 
 /// A network full of arbitrary but repeatable numbers. Its scores are wild, so

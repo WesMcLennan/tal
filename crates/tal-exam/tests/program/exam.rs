@@ -281,6 +281,14 @@ fn tal_can_play_with_a_network() {
     // The names of folders are nobody's business.
     let expected = format!("# Tal, evaluation: network odd.talnet, checksum {:016x}", net.file_checksum());
     assert_eq!(note("network.txt"), expected);
+    // The same network in the small form of the file: another checksum, the same
+    // answers.
+    let small = net.in_small_form();
+    folder.write("private/odd-small.talnet", small.to_bytes());
+    succeed(run(&folder, "small.txt", "--net private/odd-small.talnet"));
+    let expected = format!("# Tal, evaluation: network odd-small.talnet, checksum {:016x}", small.file_checksum());
+    assert_eq!(note("small.txt"), expected);
+    assert_eq!(folder.rows("small.txt"), folder.rows("network.txt"));
     // So Tal leaves the queen alone, with White and with Black. But a checkmate
     // is a checkmate.
     let (with, without) = (folder.rows("network.txt"), folder.rows("hand-typed.txt"));
