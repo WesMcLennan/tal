@@ -57,7 +57,9 @@ if pgrep -x fastchess >/dev/null; then
 fi
 # The chain writes into data/selfplay. A trial on batches somewhere else is
 # not touched by it.
-if [ "$BATCHES" = "data/selfplay" ] && pgrep -f 'gen-selfplay-chain[.]sh' >/dev/null; then
+# (The pattern is the one in scripts/run-match.sh: it finds the chain itself, not
+# a program that only has the name of the script somewhere in its command.)
+if [ "$BATCHES" = "data/selfplay" ] && pgrep -f '^([^ ]*/)?bash ([^-].*)?gen-selfplay-chain[.]sh' >/dev/null; then
     stop "Refusing to run: the training-data chain is running. Stop it first (touch data/selfplay/STOP and wait), so that the set of batches stays the same."
 fi
 if [ -e "$NET" ]; then

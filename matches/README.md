@@ -313,9 +313,62 @@ and 3000, going up only after a score above 70%, as before.
   and Stockfish was the network's teacher.
 
 **Order of play** (`scripts/run-evening-queue.sh`): the join, the candidate's
-ladder, step 3, step 5, the slow match that the v0.1.0 plan still owes, then
-step 4. The order is not a match setting: every match uses its own frozen
-builds, its own seed and the same test openings.
+ladder, the pair at 2200 (see below), step 3, step 5, the slow match that the
+v0.1.0 plan still owes, then step 4. The order is not a match setting: every
+match uses its own frozen builds, its own seed and the same test openings.
+
+**Decided on 24 December 2026 after an independent review of this plan,
+before its first game.** The reviewer found points on which the plan was
+silent. Each is settled here, so that nothing has to be decided after a
+result is known.
+
+- **The pair at 2200** (`net-a1-vs-sf19-elo2200-fast`). The v0.2 plan
+  promised to confirm the search gain against a different opponent. The
+  candidate's ladder starts at 2200, where nothing else has played, so by
+  itself it only places the candidate. So, if the join passed, one more
+  match is played right after the ladder: the same program and network with
+  **no** technique on, against Stockfish 19 at 2200, with the ladder's
+  settings, seed and openings. The two results at 2200 then differ only in
+  the two joined techniques. With 200 games each the margins are wide: both
+  results are reported with their intervals, and nothing is claimed beyond
+  them. If the join did not pass, the candidate is the network alone, the
+  ladder's own match at 2200 is that match, and this one is not played.
+- **A pass with a crash or an illegal move** switches nothing on (the v0.2
+  rule). The later steps are played with that technique off. Its cause is
+  found before the technique is tested again.
+- **A pass whose count of games does not agree with the referee's** is
+  held, and nothing that depends on it is played until somebody has looked
+  at the match. It is accepted as a pass only if all of this is true: the
+  match was interrupted and carried on at least once; the two counts differ
+  by no more than four games for each interruption (the referee can skip an
+  opening and play another twice when it carries on); and there was no crash
+  and no illegal move. Otherwise the match has no result.
+- **A match with no result** (it ended before a decision and before its last
+  game and cannot be carried on, or its record says that another program or
+  network played than the plan names, or its files are damaged) is played
+  again from the start under its name with `-replay` added and its seed plus
+  1000. Both are listed. Until then, whatever depends on it waits.
+- **A disturbed ladder match.** During a match nothing else may run on the
+  laptop. What can be measured afterwards is Stockfish losing on time: in
+  the quiet ladder matches so far it lost 0 to 2 of 200 games on time, in
+  the disturbed one of 23 December 17. So a match against Stockfish in which
+  Stockfish loses more than 4 games on time, or crashes, is **disturbed**.
+  It is listed with its score but does not decide whether the ladder goes
+  up. The ladder stops there, and the match is played once more under its
+  name with `-replay` added, with the same settings and seed. The replay
+  counts, whatever it says. This holds for the pair at 2200 too.
+- **A crash or an illegal move by Tal in a match against Stockfish** is a
+  loss, as the referee scores it. The match counts and the crash is
+  reported with its result.
+- **How often a technique may be tested.** Twice at most: the test planned
+  here, and one more if its reason is written down before it plays (a real
+  bug fixed, or a limit rescaled for the network's scores, as said above).
+  Every PASS is reported with the number of tests that technique had.
+- **Four tests, one honest limit.** The join and the three steps are four
+  sequential tests. Each has a 5% chance of passing a technique that does
+  nothing. If none of the four helped at all, the chance that at least one
+  of them passes anyway is about 19%. Every PASS is reported next to the
+  number of tests in this plan.
 
 ## The plan for Phase 2, round 2: is a new network better than the kept one?
 
@@ -391,11 +444,32 @@ from the results of its own games. And if a second network passes, we will
 not know how much of the gain comes from more positions and how much from
 who played the games: both changed together.
 
+**Added on 24 December 2026 at about 21:00, still before any network of
+round 2 was trained.** (The training script had been tried at 19:25 on five
+batches, about a tenth of the data, to see that it runs. Those trial networks
+were deleted and their loss, 0.00805, says nothing about the real one.)
+
+- **A network that does not fit the teacher better does not play.** A test
+  can take the laptop 14 hours. If the chosen run's validation loss with the
+  weights that would play is not lower than attempt 1's on the same
+  positions (0.00584), the attempt is listed in `nets/README.md` as "not
+  played", and no game is spent on it.
+- **The outside check needs the ladder's last level.** That is the last
+  level the candidate's ladder played: the first one where it did not score
+  above 70%, or 3000. If the ladder is waiting (for a look, or for a
+  replay), the outside check waits too.
+- **The same holds for round 2 as for the search steps**: a pass with a
+  crash or an illegal move is not a pass, a pass with a count that does not
+  agree is held, a match with no result is replayed, and a disturbed match
+  against Stockfish is replayed, all as decided in the plan above.
+- If the join is waiting for a look, nobody knows the candidate's search,
+  and round 2 waits.
+
 **Order of play from the evening of 24 December 2026:** the join, the
-candidate's ladder, the matches of attempt 2 if its network is ready, step
-3, step 5, the slow match that the v0.1.0 plan still owes, step 4. This
-replaces the order given at the end of the plan above. The order is not a
-match setting.
+candidate's ladder, the pair at 2200, the matches of attempt 2 if its
+network is ready, step 3, step 5, the slow match that the v0.1.0 plan still
+owes, step 4. This replaces the order given at the end of the plan above.
+The order is not a match setting.
 
 ## Matches with a neural network
 
