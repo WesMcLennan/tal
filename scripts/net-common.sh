@@ -1,16 +1,18 @@
-# Shared by the two scripts that play matches with the kept network:
+# Shared by the three scripts that play matches with the kept network:
 #
 #   scripts/run-v02-net.sh     the join, the candidate's ladder, the pair at
 #                              2200 and the three search steps
 #   scripts/run-net-round2.sh  a new network against the kept one
+#   scripts/run-v03-steps.sh   the three v0.3 search steps and the ladder of the
+#                              next candidate
 #
 # Use with:
 #   source scripts/play.sh
 #   source scripts/net-common.sh
 #
-# Both read the same results: how the join ended, how far the candidate's
+# They all read the same results: how the join ended, how far the candidate's
 # ladder went, whether a match against Stockfish was disturbed. They must never
-# read them in two different ways. So each of these rules is written once, here.
+# read them in different ways. So each of these rules is written once, here.
 # The rules themselves are in matches/README.md.
 
 stop() {
@@ -45,6 +47,14 @@ CONTINUE_ABOVE="0.70"
 # The last match of the v0.1.0 ladder. The candidate's ladder is the same match at
 # higher levels, so it needs the same Stockfish and the same openings.
 LADDER_REFERENCE="results/v0.1.0-vs-sf19-elo2000-fast"
+
+# The frozen program of the v0.3 steps and of the ladder after them, and its
+# fingerprint (sha256). The fingerprint stands nowhere else. While it is empty,
+# scripts/run-v03-steps.sh refuses to run, and scripts/run-evening-queue.sh
+# leaves those parts out. scripts/build-release.sh v0.3-dev makes the program and
+# prints the fingerprint. It belongs between these quotes, committed to git.
+V03_BUILD="builds/tal-v0.3-dev"
+V03_BUILD_SHA=""
 
 # ---- checks before anything is played
 
@@ -457,4 +467,49 @@ find_last_level() {
         esac
     done
     LAST_LEVEL="$elo"
+}
+
+# ---- the kept network
+
+# Which network is the kept one now: that of the newest attempt whose test kept
+# it. Afterwards KEPT is the number of that attempt, KEPT_NET its network and
+# KEPT_SHA the sha256 of that. If nobody can know it yet, because a newer attempt
+# has begun and its verdict is not final, KEPT is empty and WAITING says why.
+# (scripts/run-net-round2.sh has the same rule for the attempts before its own.)
+find_kept_network() {
+    local record number newest=1
+    WAITING=""
+    for record in results/net-a*-trial/match.conf results/net-a*-verdict.txt; do
+        number="${record#results/net-a}"
+        number="${number%%-*}"
+        case "$number" in '' | *[!0-9]*) continue ;; esac
+        [ "$number" -le "$newest" ] || newest="$number"
+    done
+    for ((KEPT = newest; KEPT >= 1; KEPT--)); do
+        if was_kept "$KEPT"; then
+            break
+        fi
+        # It may still be kept if its test is not over, if its pass is held, or if
+        # its test ended without any result: by the plan that one is played again.
+        if [ ! -f "results/net-a$KEPT-verdict.txt" ] && [ -f "results/net-a$KEPT-trial/match.conf" ] ||
+            grep -qE '^(HELD|NO VERDICT): ' "results/net-a$KEPT-verdict.txt" 2>/dev/null; then
+            WAITING="network attempt $KEPT has begun and has no final verdict yet (results/net-a$KEPT-verdict.txt), so nobody knows which network is the kept one"
+            KEPT=""
+            return 0
+        fi
+    done
+    case "$KEPT" in
+        0) stop "Refusing to run: no attempt has a verdict (results/net-a<number>-verdict.txt) that says its network was kept." ;;
+        1)
+            check_first_network
+            KEPT_NET="$NET" KEPT_SHA="$NET_SHA"
+            ;;
+        *)
+            KEPT_NET="nets/tal-r2-a$KEPT.talnet"
+            in_git "$KEPT_NET" || stop "Refusing to run: $KEPT_NET must be in git, unchanged."
+            KEPT_SHA="$(sha256 "$KEPT_NET")"
+            network_on_record "net-a$KEPT-sprt" 1 "$KEPT_NET" "$KEPT_SHA" ||
+                stop "Refusing to run: by results/net-a$KEPT-sprt/versions.txt, $KEPT_NET (sha256 $KEPT_SHA) is not the network that attempt $KEPT tested."
+            ;;
+    esac
 }
