@@ -36,8 +36,16 @@
 //! * **Aspiration windows**: guess that the score will be close to the last
 //!   pass and search only around it; widen and retry if the guess was wrong.
 //! * **Static exchange evaluation**: see the `see` module.
+//! * **Skipping hopeless moves**: near the end of the search, do not look at
+//!   moves that almost certainly change nothing. See the `hopeless` module.
+//! * **A better history table**: when a quiet move works, the quiet moves that
+//!   were tried before it lose points, so next time they come later. And what
+//!   was found out for one move of the game is still there for the next.
+//! * **Better use of the clock**: use all of the planned thinking time, and
+//!   not only half of it. See `allocate_better` in the `timeman` module.
 
 use crate::eval::Evaluator;
+use crate::hopeless::{is_one_step_from_promoting, SkipRules, MAX_DEPTH as SKIP_MAX_DEPTH};
 use crate::movegen::{generate_pseudo_legal, has_legal_move, legal_moves};
 use crate::position::Position;
 use crate::see::{see, SEE_VALUES};
@@ -96,6 +104,18 @@ pub struct Features {
     pub reverse_futility: bool,
     pub aspiration: bool,
     pub see: bool,
+    /// Three rules as one group, all near the end of the search: skip quiet
+    /// moves when too far behind, skip the last quiet moves of a long list,
+    /// skip captures that lose too much. Like `reverse_futility` it only acts
+    /// in "yes/no" searches, so it needs `late_move_reductions`.
+    pub hopeless_moves: bool,
+    /// Quiet moves that failed lose points in the history table, and the
+    /// table is kept from one move of the game to the next.
+    pub better_history: bool,
+    /// Use the thinking time that was planned, instead of stopping at half of
+    /// it. Meant for use with `late_move_reductions`: without that, each pass
+    /// takes so much longer than the last that the plan is overspent.
+    pub better_clock: bool,
 }
 
 impl Default for Features {
@@ -109,6 +129,9 @@ impl Default for Features {
             reverse_futility: false,
             aspiration: false,
             see: false,
+            hopeless_moves: false,
+            better_history: false,
+            better_clock: false,
         }
     }
 }
@@ -122,6 +145,9 @@ impl Features {
             reverse_futility: true,
             aspiration: true,
             see: true,
+            hopeless_moves: true,
+            better_history: true,
+            better_clock: true,
             ..Features::default()
         }
     }
@@ -198,6 +224,8 @@ const ORDER_KILLER_2: i32 = 790_000;
 const HISTORY_MAX: i32 = 500_000;
 /// Captures that lose material (by `see`) go after every quiet move.
 const ORDER_LOSING_CAPTURE: i32 = -1_000_000;
+/// Marks a move that is not to be searched. It comes last.
+const ORDER_SKIP: i32 = i32::MIN;
 
 // The numbers below were chosen once, before any test, from what is usual in
 // other engines. They have not been tuned on Tal's test games.
@@ -218,6 +246,21 @@ const ASPIRATION_START: i32 = 25;
 /// Once a window has grown this wide, give up guessing on that side.
 const ASPIRATION_GIVE_UP: i32 = 400;
 
+// The better history table (`better_history`). None of these numbers depends
+// on the size of the evaluation's scores.
+
+/// A value lies between minus this (the move always failed) and plus this (it
+/// always worked). Only the order of the values matters, not their size.
+const HISTORY_BEST: i32 = 10_000;
+/// Each result pulls the value towards one of the two ends, by this many per
+/// cent of the way for every ply of depth...
+const HISTORY_PERCENT: i32 = 2;
+/// ...but never by more than this. So old results fade as new ones come in.
+const HISTORY_PERCENT_MAX: i32 = 20;
+/// At the start of each search, what is left from the last one is divided by
+/// this: the game has moved on.
+const HISTORY_FADE: i32 = 2;
+
 pub struct Searcher<E: Evaluator> {
     pub eval: E,
     pub tt: TranspositionTable,
@@ -233,8 +276,12 @@ pub struct Searcher<E: Evaluator> {
     /// ply. They often work again in sibling positions.
     killers: [[Move; 2]; MAX_PLY],
     /// "History": how often each quiet move (by side, from, to) has turned
-    /// out to be best anywhere in this search.
+    /// out to be best anywhere in this search. With `better_history`, also
+    /// how often it failed, and what is left from earlier searches.
     history: Box<[[[i32; 64]; 64]; 2]>,
+    /// Was `history` filled by the rules of `better_history`? The two sets of
+    /// rules count differently, so their numbers must not be mixed.
+    history_can_be_kept: bool,
     pv: Box<PvTable>,
     /// Hashes of the positions leading to the one being searched: first the
     /// real game, then the line the search is currently exploring.
@@ -261,6 +308,7 @@ impl<E: Evaluator> Searcher<E> {
             node_limit: None,
             killers: [[Move::NULL; 2]; MAX_PLY],
             history: Box::new([[[0; 64]; 64]; 2]),
+            history_can_be_kept: false,
             pv: Box::new(PvTable { moves: [[Move::NULL; MAX_PLY]; MAX_PLY], len: [0; MAX_PLY] }),
             path: Vec::with_capacity(1024),
             reductions: Box::new(reduction_table()),
@@ -271,6 +319,7 @@ impl<E: Evaluator> Searcher<E> {
     /// Forget everything learned in earlier searches (for a new game).
     pub fn new_game(&mut self) {
         self.tt.clear();
+        self.history_can_be_kept = false;
     }
 
     /// Finds the best move in `pos`.
@@ -290,11 +339,11 @@ impl<E: Evaluator> Searcher<E> {
         self.hard_ms = limits.hard_ms;
         self.node_limit = limits.nodes;
         self.killers = [[Move::NULL; 2]; MAX_PLY];
-        for side in self.history.iter_mut() {
-            for from in side.iter_mut() {
-                from.fill(0);
-            }
+        let keep_history = self.features.better_history && self.history_can_be_kept;
+        for value in self.history.iter_mut().flatten().flatten() {
+            *value = if keep_history { *value / HISTORY_FADE } else { 0 };
         }
+        self.history_can_be_kept = self.features.better_history;
         self.tt.new_search();
         self.path.clear();
         self.path_floor = 0;
@@ -391,7 +440,12 @@ impl<E: Evaluator> Searcher<E> {
             if let Some(soft) = limits.soft_ms {
                 // Each deeper pass costs several times the last one. If half
                 // the budget is gone, the next pass would not finish in time.
-                if root_moves.len() == 1 || elapsed * 2 >= soft {
+                // With `better_clock` a pass is started as long as any of the
+                // budget is left: with late-move reductions passes cost less,
+                // one that is cut short is still of use, and the hard limit
+                // watches over it.
+                let budget_used = if self.features.better_clock { elapsed >= soft } else { elapsed * 2 >= soft };
+                if root_moves.len() == 1 || budget_used {
                     break;
                 }
             }
@@ -538,14 +592,26 @@ impl<E: Evaluator> Searcher<E> {
         // is above `alpha`, not what it is exactly.
         let yes_no_node = beta - alpha == 1;
 
+        // The shortcuts below trust a quick look at the position. None of
+        // them is used in check, near a mate score, or when the 50-move rule
+        // is close (see above).
+        let calm = !in_check && fifty_move_safe && beta.abs() < MATE_BOUND;
+
         // Two ways to stop early when this position already looks too good
-        // for the opponent to allow. Neither is used in check, near a mate
-        // score, or when the 50-move rule is close (see above).
-        let may_prune_early = (self.features.null_move || self.features.reverse_futility)
-            && !in_check
-            && fifty_move_safe
-            && beta.abs() < MATE_BOUND;
-        if may_prune_early {
+        // for the opponent to allow.
+        let may_prune_early = calm && (self.features.null_move || self.features.reverse_futility);
+        // And one that skips single moves instead (see `hopeless`). It trusts
+        // the order of the moves, so it needs move ordering. With only king
+        // and pawns it is not used: there, quiet moves decide the game.
+        let may_skip_moves = calm
+            && self.features.hopeless_moves
+            && self.features.move_ordering
+            && yes_no_node
+            && depth <= SKIP_MAX_DEPTH
+            && pos.has_non_pawn_material(pos.side_to_move());
+
+        let mut skip_rules = None;
+        if may_prune_early || may_skip_moves {
             let static_eval = self.eval.evaluate(pos);
 
             // Reverse futility pruning: close to the end of the search and
@@ -587,6 +653,10 @@ impl<E: Evaluator> Searcher<E> {
                     return if score >= MATE_BOUND { beta } else { score };
                 }
             }
+
+            if may_skip_moves {
+                skip_rules = Some(SkipRules::new(pos, depth, static_eval, alpha));
+            }
         }
 
         let mut list = MoveList::new();
@@ -602,14 +672,45 @@ impl<E: Evaluator> Searcher<E> {
         let mut best_score = -INFINITY;
         let mut best_move = Move::NULL;
         let mut legal_count = 0;
+        let mut quiet_count = 0;
+        let mut quiet_moves_struck_off = false;
+        let mut skipped_a_move = false;
 
         for i in 0..list.len() {
+            // Skip hopeless moves, but never before a move has been searched
+            // that does not lose by force. So a skipped move can never make
+            // Tal believe in a checkmate or a stalemate that is not there.
+            let rules_now = if best_score > -MATE_BOUND { skip_rules.as_ref() } else { None };
+            if let Some(rules) = rules_now {
+                if !quiet_moves_struck_off && rules.enough_quiet_moves(quiet_count) {
+                    quiet_moves_struck_off = true;
+                    skipped_a_move |= self.strike_off_quiet_moves(rules, pos, &list, &mut order, i);
+                }
+            }
+
             if self.features.move_ordering {
                 pick_best(&mut list, &mut order, i);
             }
+            if order[i] == ORDER_SKIP {
+                break; // so are all the moves after it
+            }
             let mv = list.get(i);
-            let Some(child) = pos.play(mv) else { continue };
+            if let Some(rules) = rules_now {
+                if self.loses_more_than(pos, mv, rules.loss_limit()) && !self.may_surprise(rules, pos, mv) {
+                    skipped_a_move = true;
+                    continue;
+                }
+            }
+
+            let Some(child) = pos.play(mv) else {
+                order[i] = ORDER_SKIP; // against the rules, so never searched
+                continue;
+            };
             legal_count += 1;
+            let quiet = is_quiet(mv);
+            if quiet {
+                quiet_count += 1;
+            }
 
             self.path.push(pos.hash());
             let score = if legal_count == 1 || !self.features.late_move_reductions {
@@ -663,8 +764,9 @@ impl<E: Evaluator> Searcher<E> {
                     if alpha >= beta {
                         // This move is so good the opponent would never allow
                         // this position. No need to look at our other moves.
-                        if self.features.move_ordering && !mv.is_capture() && !mv.is_promotion() {
-                            self.remember_good_quiet_move(pos, mv, depth, ply);
+                        if self.features.move_ordering && quiet {
+                            let searched = (0..i).filter(|&k| order[k] != ORDER_SKIP).map(|k| list.get(k));
+                            self.remember_good_quiet_move(pos, mv, searched, depth, ply);
                         }
                         break;
                     }
@@ -675,6 +777,12 @@ impl<E: Evaluator> Searcher<E> {
         // No legal moves: checkmate if in check, stalemate if not.
         if legal_count == 0 {
             return if in_check { -MATE + ply as i32 } else { 0 };
+        }
+        // Skipped moves were only judged not to beat alpha. So claim no more
+        // than that: a lower score would be passed up, and remembered in the
+        // hash table, as if every move had been searched.
+        if skipped_a_move {
+            best_score = best_score.max(alpha);
         }
 
         if self.features.hash_table && fifty_move_safe {
@@ -803,6 +911,46 @@ impl<E: Evaluator> Searcher<E> {
         false
     }
 
+    /// Goes through the moves from number `start` on and marks the quiet ones
+    /// as not to be searched. Leaves out those that are never hopeless.
+    /// Returns whether any move was marked.
+    fn strike_off_quiet_moves(
+        &mut self,
+        rules: &SkipRules,
+        pos: &Position,
+        list: &MoveList,
+        order: &mut [i32; 256],
+        start: usize,
+    ) -> bool {
+        let mut any = false;
+        for i in start..list.len() {
+            let mv = list.get(i);
+            if is_quiet(mv) && !is_one_step_from_promoting(pos, mv) && !self.may_surprise(rules, pos, mv) {
+                order[i] = ORDER_SKIP;
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Two kinds of move can turn a game that looks lost: a check, because the
+    /// opponent has to react to it, and a move that is a draw at once, because
+    /// it repeats a position or leaves too little for a checkmate. Is this one
+    /// of them?
+    fn may_surprise(&mut self, rules: &SkipRules, pos: &Position, mv: Move) -> bool {
+        // To be sure, the move has to be played, and that takes time. So first
+        // see whether it is possible at all.
+        let may_draw = rules.may_repeat() || (rules.may_leave_a_dead_draw() && mv.is_capture());
+        if !may_draw && !rules.may_give_check(pos, mv) {
+            return false;
+        }
+        let Some(child) = pos.play(mv) else { return false };
+        self.path.push(pos.hash());
+        let surprise = child.in_check() || self.is_repetition(&child) || child.is_insufficient_material();
+        self.path.pop();
+        surprise
+    }
+
     /// Scores a move for ordering: higher means "try this earlier".
     fn order_score(&self, pos: &Position, mv: Move, hash_move: Move, ply: usize) -> i32 {
         if mv == hash_move {
@@ -839,6 +987,12 @@ impl<E: Evaluator> Searcher<E> {
 
     /// Does this capture lose material once the opponent takes back?
     fn is_losing_capture(&self, pos: &Position, mv: Move) -> bool {
+        self.loses_more_than(pos, mv, 0)
+    }
+
+    /// Does this capture lose more than `limit` centipawns of material once
+    /// the opponent takes back?
+    fn loses_more_than(&self, pos: &Position, mv: Move, limit: i32) -> bool {
         if !mv.is_capture() || mv.is_promotion() {
             return false;
         }
@@ -848,21 +1002,52 @@ impl<E: Evaluator> Searcher<E> {
             pos.piece_type_on(mv.to()).unwrap_or(PieceType::Pawn)
         };
         let attacker = pos.piece_type_on(mv.from()).unwrap_or(PieceType::Pawn);
-        // Taking something worth at least as much as the piece that takes
-        // can never lose material, so the arithmetic can be skipped.
-        SEE_VALUES[attacker.idx()] > SEE_VALUES[victim.idx()] && see(pos, mv) < 0
+        // The worst that can happen is losing the piece that takes for the
+        // piece it took. If that is within the limit (taking something worth
+        // at least as much, say), the arithmetic can be skipped.
+        SEE_VALUES[attacker.idx()] - SEE_VALUES[victim.idx()] > limit && see(pos, mv) < -limit
     }
 
     /// A quiet move just proved too good for the opponent. Remember it, so it
-    /// is tried early in similar positions.
-    fn remember_good_quiet_move(&mut self, pos: &Position, mv: Move, depth: i32, ply: usize) {
+    /// is tried early in similar positions. `failed` are the moves that were
+    /// searched before it. The quiet ones among them were tried too early.
+    fn remember_good_quiet_move(
+        &mut self,
+        pos: &Position,
+        mv: Move,
+        failed: impl Iterator<Item = Move>,
+        depth: i32,
+        ply: usize,
+    ) {
         if self.killers[ply][0] != mv {
             self.killers[ply][1] = self.killers[ply][0];
             self.killers[ply][0] = mv;
         }
-        let entry = &mut self.history[pos.side_to_move().idx()][mv.from() as usize][mv.to() as usize];
-        *entry = (*entry + depth * depth).min(HISTORY_MAX);
+        let history = &mut self.history[pos.side_to_move().idx()];
+        if self.features.better_history {
+            pull_towards(&mut history[mv.from() as usize][mv.to() as usize], HISTORY_BEST, depth);
+            for loser in failed.filter(|&mv| is_quiet(mv)) {
+                pull_towards(&mut history[loser.from() as usize][loser.to() as usize], -HISTORY_BEST, depth);
+            }
+        } else {
+            let entry = &mut history[mv.from() as usize][mv.to() as usize];
+            *entry = (*entry + depth * depth).min(HISTORY_MAX);
+        }
     }
+}
+
+/// Moves a history value part of the way towards `end`. The deeper the search
+/// that says so, the bigger the step. It can come close to `end`, but it can
+/// never pass it.
+fn pull_towards(value: &mut i32, end: i32, depth: i32) {
+    let percent = (HISTORY_PERCENT * depth).min(HISTORY_PERCENT_MAX);
+    *value += (end - *value) * percent / 100;
+}
+
+/// A quiet move is neither a capture nor a promotion.
+#[inline]
+fn is_quiet(mv: Move) -> bool {
+    !mv.is_capture() && !mv.is_promotion()
 }
 
 /// Builds the late-move reduction table: about `0.75 + ln(depth) * ln(move
@@ -902,6 +1087,7 @@ mod tests {
     use super::*;
     use crate::eval::PstEval;
     use crate::game::Game;
+    use crate::movegen::parse_uci_move;
 
     /// A control that never stops the search: tests use depth limits instead.
     struct NoLimit;
@@ -939,6 +1125,8 @@ mod tests {
         sets.push(Features { aspiration: true, ..base });
         sets.push(Features { see: true, ..base });
         sets.push(Features { see: true, move_ordering: false, ..base });
+        sets.push(Features { late_move_reductions: true, hopeless_moves: true, ..base });
+        sets.push(Features { better_history: true, ..base });
         sets.push(Features::all());
         sets
     }
@@ -1063,5 +1251,475 @@ mod tests {
         let b = search_fen(fen, 5, Features::default());
         assert_eq!(a.best_move, b.best_move);
         assert_eq!(a.nodes, b.nodes);
+    }
+
+    // ---- Hopeless moves ----
+
+    /// Asks the yes/no question "is this position worth more than `alpha`?"
+    /// and returns the score that comes back. `past` holds the hashes of the
+    /// earlier positions of the game.
+    fn ask<E: Evaluator>(searcher: &mut Searcher<E>, pos: &Position, past: &[u64], alpha: i32, depth: i32) -> i32 {
+        searcher.path = past.to_vec();
+        searcher.negamax(pos, alpha, alpha + 1, depth, 1, true, &NoLimit)
+    }
+
+    fn new_searcher(features: Features) -> Searcher<PstEval> {
+        let mut searcher = Searcher::new(PstEval::new(), 1);
+        searcher.features = features;
+        searcher
+    }
+
+    /// An evaluation that keeps a list of the positions it was asked about.
+    struct Recorder {
+        eval: PstEval,
+        seen: Vec<u64>,
+    }
+
+    impl Evaluator for Recorder {
+        fn evaluate(&mut self, pos: &Position) -> i32 {
+            self.seen.push(pos.hash());
+            self.eval.evaluate(pos)
+        }
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+    }
+
+    /// Searches this position with these limits and returns the moves that
+    /// were looked at, in alphabetical order. Of the quiet moves, `first` is
+    /// tried first. (A child that is in check is only noticed at depth 1.)
+    fn moves_searched(
+        fen: &str,
+        first: &str,
+        (alpha, beta): (i32, i32),
+        depth: i32,
+        features: Features,
+    ) -> Vec<String> {
+        let pos = Position::from_fen(fen).unwrap();
+        let mut searcher = Searcher::new(Recorder { eval: PstEval::new(), seen: Vec::new() }, 1);
+        searcher.features = features;
+        searcher.killers[1][0] = parse_uci_move(&pos, first).unwrap();
+        searcher.negamax(&pos, alpha, beta, depth, 1, true, &NoLimit);
+        let seen = &searcher.eval.seen;
+        let mut searched: Vec<String> = legal_moves(&pos)
+            .iter()
+            .filter(|&mv| seen.contains(&pos.play(mv).unwrap().hash()))
+            .map(|mv| mv.to_uci())
+            .collect();
+        searched.sort();
+        searched
+    }
+
+    fn hopeless() -> Features {
+        Features { hopeless_moves: true, ..Features::default() }
+    }
+
+    #[test]
+    fn exactly_the_hopeless_moves_are_skipped() {
+        // White is asked for a plus of 3,000, so it is far too far behind.
+        let fen = "4k3/2p3P1/P1pb4/1N1p4/7n/6P1/8/K2R4 w - - 0 1";
+        let question = (3_000, 3_001);
+        let mut worth_a_look = vec![
+            "b5d6", // an even trade of pieces
+            "g3h4", // wins a knight
+            "b5c7", // loses a knight for a pawn, but gives check
+            "d1e1", // a quiet check
+            "a6a7", // one step from promoting
+            "g7g8q", "g7g8r", "g7g8b", "g7g8n",
+        ];
+        worth_a_look.sort();
+        for see in [false, true] {
+            let searched = moves_searched(fen, "a1b1", question, 1, Features { see, ..hopeless() });
+            assert_eq!(searched, worth_a_look, "see {see}");
+            // The rook would win a pawn and be taken. That is a loss of 400,
+            // which is within the limit only when 4 plies are left.
+            for depth in 1..=4 {
+                let searched = moves_searched(fen, "a1b1", question, depth, Features { see, ..hopeless() });
+                assert_eq!(searched.contains(&"d1d5".to_string()), depth == 4, "see {see}, depth {depth}");
+            }
+        }
+        let all = legal_moves(&Position::from_fen(fen).unwrap()).len();
+        assert_eq!(moves_searched(fen, "a1b1", question, 1, Features::default()).len(), all);
+        assert_eq!(all, 26);
+    }
+
+    #[test]
+    fn late_quiet_moves_are_skipped_only_when_that_is_safe() {
+        const START: &str = crate::position::START_FEN;
+        const NEAR_THE_DRAW: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 98 80";
+        const AT_THE_DRAW: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 99 80";
+        // White has 20 moves, all quiet, and none of them wins 150. But it is
+        // not so far behind that no quiet move is worth a look.
+        let question = (150, 151);
+        let unordered = Features { move_ordering: false, ..hopeless() };
+        for (what, fen, window, depth, features, expected) in [
+            ("1 ply left", START, question, 1, hopeless(), 4),
+            ("2 plies left", START, question, 2, hopeless(), 7),
+            ("3 plies left", START, question, 3, hopeless(), 12),
+            ("4 plies left", START, question, 4, hopeless(), 19),
+            ("4 plies left and too far behind", START, (3_000, 3_001), 4, hopeless(), 1),
+            ("5 plies left and too far behind", START, (3_000, 3_001), 5, hopeless(), 20),
+            ("the switch is off", START, question, 1, Features::default(), 20),
+            ("moves in no order", START, question, 1, unordered, 20),
+            ("the exact score is asked for", START, (150, 152), 1, hopeless(), 20),
+            // The quicker mate that is looked for may start with a quiet move.
+            ("a mate has been found", START, (MATE - 10, MATE - 9), 1, hopeless(), 20),
+            // With a counter of 99 any move but a pawn move is a draw.
+            ("just before the 50-move draw", AT_THE_DRAW, question, 1, hopeless(), 20),
+            ("still safe from the 50-move draw", NEAR_THE_DRAW, question, 1, hopeless(), 4),
+        ] {
+            let searched = moves_searched(fen, "g1f3", window, depth, features);
+            assert_eq!(searched.len(), expected, "{what}: {searched:?}");
+            assert!(searched.contains(&"g1f3".to_string()), "{what}: the best move was not tried first");
+        }
+    }
+
+    #[test]
+    fn skipped_moves_are_not_counted_as_searched() {
+        // White has a knight against a queen. Is that worth more than 0? No,
+        // and with nothing to capture no quiet move is worth a look.
+        let pos = Position::from_fen("3qk3/pp6/8/8/8/8/PP6/2N1K3 w - - 0 1").unwrap();
+        for depth in 1..=crate::hopeless::MAX_DEPTH {
+            let mut without = new_searcher(Features::default());
+            let mut with = new_searcher(hopeless());
+            let searched = ask(&mut without, &pos, &[], 0, depth);
+            let claimed = ask(&mut with, &pos, &[], 0, depth);
+            assert!(searched < 0, "depth {depth}: {searched}");
+            assert!(with.nodes * 3 < without.nodes, "depth {depth}: {} against {}", with.nodes, without.nodes);
+            // The skipped moves were only judged not to beat 0. So the answer
+            // is "0 at most", and not the lower score of the move searched.
+            assert_eq!(claimed, 0, "depth {depth}");
+            let remembered = with.tt.probe(pos.hash(), 1).unwrap();
+            assert_eq!((remembered.bound, remembered.score), (Bound::Upper, 0), "depth {depth}");
+        }
+    }
+
+    #[test]
+    fn a_move_that_saves_a_draw_is_not_skipped() {
+        // Black has a knight against a queen. The white king has been to f1
+        // and back, and the knight has come to b6. If it now goes back to a8,
+        // that repeats the first position, and a draw is much more than Black
+        // could hope for.
+        let mut game = Game::new(Position::from_fen("n5k1/5pp1/7p/8/8/8/5PPP/3Q2K1 w - - 0 1").unwrap());
+        for mv in ["g1f1", "a8b6", "f1g1"] {
+            game.play_uci(mv).unwrap();
+        }
+        let other = parse_uci_move(game.position(), "g7g6").unwrap();
+        // Not with one ply left: there the search never notices a repetition.
+        for depth in 2..=crate::hopeless::MAX_DEPTH {
+            for features in [Features::default(), hopeless()] {
+                // In a game without that history there is no such luck.
+                for (past, saved) in [(game.past_hashes(), true), (&[][..], false)] {
+                    let mut searcher = new_searcher(features);
+                    // Another move comes first, and after it the rest are
+                    // hopeless.
+                    searcher.killers[1][0] = other;
+                    let score = ask(&mut searcher, game.position(), past, -100, depth);
+                    assert!(if saved { score == 0 } else { score <= -100 }, "depth {depth}, {features:?}: {score}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_capture_that_leaves_a_dead_draw_is_not_skipped() {
+        // Black is about to get a new queen on c1. The only thing White can do
+        // about it is to give the bishop for the pawn. That loses more than the
+        // limit with 2 plies left. But then there are only bishops on light
+        // squares, and with those nobody can win. A draw is much more than
+        // White could hope for.
+        let pos = Position::from_fen("8/7b/5k2/5B2/6K1/8/2p5/8 w - - 0 4").unwrap();
+        // Not with one ply left: there the search never notices a draw.
+        for depth in 2..=crate::hopeless::MAX_DEPTH {
+            for features in [Features::default(), hopeless(), Features { see: true, ..hopeless() }] {
+                let score = ask(&mut new_searcher(features), &pos, &[], -100, depth);
+                assert_eq!(score, 0, "depth {depth}, {features:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_forced_loss_is_still_seen() {
+        // Black has 13 moves, all of them quiet, and after each one White
+        // gives mate with Rd8. With 3 plies left only 12 quiet moves get a
+        // chance. But moves that lose by force do not count: the search has to
+        // try all 13 before it may say that Black is lost, and it must not
+        // settle for "worth -5,000 at most" after 12.
+        let pos = Position::from_fen("6k1/pR6/1pp1p1K1/5ppp/8/7p/8/n2R4 b - - 0 1").unwrap();
+        assert_eq!(legal_moves(&pos).iter().filter(|&mv| is_quiet(mv)).count(), 13);
+        assert_eq!(legal_moves(&pos).len(), 13);
+        for features in [Features::default(), hopeless()] {
+            // Black moves, White mates: Black is mated 3 plies from the root.
+            assert_eq!(ask(&mut new_searcher(features), &pos, &[], -5_000, 3), -MATE + 3, "{features:?}");
+        }
+    }
+
+    #[test]
+    fn a_capture_loses_what_is_left_after_all_the_trades() {
+        let searcher = new_searcher(Features::default());
+        for (what, fen, uci, loss) in [
+            ("a rook for a pawn", "4k3/8/4p3/3p4/8/8/8/3RK3 w - - 0 1", "d1d5", 400),
+            ("a knight for a pawn", "4k3/8/4p3/3p4/8/4N3/8/4K3 w - - 0 1", "e3d5", 225),
+            // The queen takes, a rook takes the queen, and a rook takes that.
+            ("a queen for a pawn and a rook", "3rk3/8/8/3p4/8/8/3Q4/3RK3 w - - 0 1", "d2d5", 300),
+            ("a bishop for a knight", "4k3/8/4p3/3n4/8/8/6B1/4K3 w - - 0 1", "g2d5", 0),
+            ("a pawn for a pawn, in passing", "4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6", 0),
+            ("nothing for a pawn", "4k3/8/8/3p4/8/8/8/3RK3 w - - 0 1", "d1d5", -100),
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            let mv = parse_uci_move(&pos, uci).unwrap();
+            for limit in [0, 100, 200, 224, 225, 299, 300, 399, 400, 500] {
+                assert_eq!(searcher.loses_more_than(&pos, mv, limit), loss > limit, "{what}, limit {limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skipped_capture_is_not_counted_as_searched() {
+        // White has three king moves and one capture: Bxb2 gives a bishop for a
+        // pawn. But after any king move Black takes the bishop and has a new
+        // queen. So the capture that is skipped is by far the best move, and
+        // the score of the king moves must not be passed on as the truth.
+        let pos = Position::from_fen("6k1/8/8/8/8/p7/1p6/B6K w - - 0 1").unwrap();
+        assert_eq!(legal_moves(&pos).len(), 4);
+        let alpha = PstEval::new().evaluate(&pos) + 100; // behind, but not too far
+        for depth in [1, 2] {
+            let truth = ask(&mut new_searcher(Features::default()), &pos, &[], alpha, depth);
+            // With `see` on, a losing capture comes after the quiet moves.
+            let mut searcher = new_searcher(Features { see: true, ..hopeless() });
+            assert!(truth < alpha, "depth {depth}: {truth}");
+            assert_eq!(ask(&mut searcher, &pos, &[], alpha, depth), alpha, "depth {depth}");
+            let remembered = searcher.tt.probe(pos.hash(), 1).unwrap();
+            assert_eq!((remembered.bound, remembered.score as i32), (Bound::Upper, alpha), "depth {depth}");
+        }
+    }
+
+    #[test]
+    fn a_side_with_only_king_and_pawns_skips_nothing_even_if_the_other_has_a_piece() {
+        let fen = "6k1/6n1/8/8/8/8/PP3K2/8 w - - 0 1";
+        let all = legal_moves(&Position::from_fen(fen).unwrap()).len();
+        assert_eq!(moves_searched(fen, "a2a3", (3_000, 3_001), 1, hopeless()).len(), all);
+    }
+
+    #[test]
+    fn captures_do_not_count_as_quiet_moves() {
+        // Four pawn captures come first, and none of them wins 190. After them
+        // four quiet moves still get their chance.
+        let fen = "4k3/8/8/2p1p1p1/3P1P2/8/8/1N2K1N1 w - - 0 1";
+        let alpha = PstEval::new().evaluate(&Position::from_fen(fen).unwrap()) + 190;
+        let searched = moves_searched(fen, "e1e2", (alpha, alpha + 1), 1, hopeless());
+        let captures = ["d4c5", "d4e5", "f4e5", "f4g5"];
+        assert!(captures.iter().all(|&mv| searched.iter().any(|found| found == mv)), "{searched:?}");
+        assert_eq!(searched.len(), 4 + 4, "{searched:?}");
+    }
+
+    // ---- The better history table ----
+
+    #[test]
+    fn a_history_value_moves_towards_its_end_and_never_past_it() {
+        let mut value = 0;
+        pull_towards(&mut value, HISTORY_BEST, 1);
+        assert_eq!(value, 200, "2% of the way at depth 1");
+        pull_towards(&mut value, -HISTORY_BEST, 1);
+        assert_eq!(value, 200 - 204, "and 2% of the way back down");
+        // The step grows with the depth, up to 20%.
+        for (depth, step) in [(2, 400), (5, 1_000), (10, 2_000), (11, 2_000), (100, 2_000)] {
+            let mut value = 0;
+            pull_towards(&mut value, HISTORY_BEST, depth);
+            assert_eq!(value, step, "depth {depth}");
+        }
+        for end in [HISTORY_BEST, -HISTORY_BEST] {
+            for depth in [1, 7, 30] {
+                let mut value = -end;
+                for _ in 0..2_000 {
+                    pull_towards(&mut value, end, depth);
+                    assert!(value.abs() <= HISTORY_BEST);
+                }
+                assert!((value - end).abs() < 60, "depth {depth}: {value} should be close to {end}");
+            }
+        }
+    }
+
+    fn history_values(searcher: &Searcher<PstEval>) -> Vec<i32> {
+        searcher.history.iter().flatten().flatten().copied().collect()
+    }
+
+    const BUSY: &str = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+
+    #[test]
+    fn failed_quiet_moves_lose_points_only_with_the_better_history() {
+        let pos = Position::startpos();
+        let pos_with_a_capture = Position::from_fen("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1").unwrap();
+        let capture = parse_uci_move(&pos_with_a_capture, "e4d5").unwrap();
+        let [worked, failed, untouched] =
+            ["e2e4", "a2a3", "h2h3"].map(|text| parse_uci_move(&pos, text).unwrap());
+        for (better, expected) in [(false, [9, 0, 0, 0]), (true, [600, -600, 0, 0])] {
+            let mut searcher = new_searcher(Features { better_history: better, ..Features::default() });
+            searcher.remember_good_quiet_move(&pos, worked, [failed, capture].into_iter(), 3, 0);
+            let value = |mv: Move| searcher.history[0][mv.from() as usize][mv.to() as usize];
+            assert_eq!([worked, failed, untouched, capture].map(value), expected);
+            assert!(searcher.history[1].iter().flatten().all(|&value| value == 0), "Black's half was touched");
+        }
+
+        // The same in a real search.
+        let pos = Position::from_fen(BUSY).unwrap();
+        for better in [false, true] {
+            let mut searcher = new_searcher(Features { better_history: better, ..Features::all() });
+            let limits = Limits { depth: Some(6), ..Limits::default() };
+            searcher.search(&pos, &[], &limits, &NoLimit, &mut |_| {});
+            let values = history_values(&searcher);
+            assert!(values.iter().any(|&value| value > 0));
+            assert_eq!(values.iter().any(|&value| value < 0), better);
+            assert!(!better || values.iter().all(|&value| value.abs() <= HISTORY_BEST));
+        }
+    }
+
+    #[test]
+    fn a_move_that_is_against_the_rules_loses_no_points() {
+        // The white knight stands between its king and a rook, so it must stay.
+        // The search only finds that out when it tries to move it. Here it
+        // tries that first, then a king move that is not good enough, and then
+        // the pawn move, which is.
+        let pos = Position::from_fen("3kr3/8/P7/8/8/8/4N3/4K3 w - - 0 1").unwrap();
+        let [good, not_enough] = ["a6a7", "e1d2"].map(|text| parse_uci_move(&pos, text).unwrap());
+        let mut list = MoveList::new();
+        generate_pseudo_legal(&pos, &mut list, false);
+        let illegal = list.iter().find(|mv| mv.to_uci() == "e2d4").unwrap();
+        assert!(pos.play(illegal).is_none());
+
+        let after = pos.play(good).unwrap();
+        let worth = -new_searcher(Features::default()).negamax(&after, -INFINITY, INFINITY, 0, 2, true, &NoLimit);
+        let mut searcher = new_searcher(Features { better_history: true, ..Features::default() });
+        searcher.killers[1] = [illegal, not_enough];
+        assert_eq!(ask(&mut searcher, &pos, &[], worth - 1, 1), worth);
+        let points = |mv: Move| searcher.history[0][mv.from() as usize][mv.to() as usize];
+        assert_eq!([good, not_enough, illegal].map(points), [200, -200, 0]);
+    }
+
+    #[test]
+    fn a_move_that_worked_becomes_a_killer_with_either_history() {
+        let pos = Position::startpos();
+        let [first, second] = ["e2e4", "a2a3"].map(|text| parse_uci_move(&pos, text).unwrap());
+        for better_history in [false, true] {
+            let mut searcher = new_searcher(Features { better_history, ..Features::default() });
+            // The latest one comes first. One that works twice in a row does
+            // not take both places.
+            for (worked, expected) in
+                [(first, [first, Move::NULL]), (second, [second, first]), (second, [second, first])]
+            {
+                searcher.remember_good_quiet_move(&pos, worked, core::iter::empty(), 3, 5);
+                assert_eq!(searcher.killers[5], expected, "better history {better_history}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_better_history_is_kept_between_searches_and_fades() {
+        let pos = Position::from_fen(BUSY).unwrap();
+        let deep = Limits { depth: Some(5), ..Limits::default() };
+        // Stops at the first position, before anything new is remembered.
+        let nothing = Limits { nodes: Some(1), ..Limits::default() };
+
+        // Without the hash table, so that the second search of the same
+        // position has as much to do as the first.
+        let old_rule = Features { hash_table: false, ..Features::default() };
+        let better = Features { better_history: true, ..old_rule };
+        let mut searcher = new_searcher(better);
+        searcher.search(&pos, &[], &deep, &NoLimit, &mut |_| {});
+        let before = history_values(&searcher);
+        assert!(before.iter().any(|&value| value != 0));
+        searcher.search(&pos, &[], &nothing, &NoLimit, &mut |_| {});
+        let half: Vec<i32> = before.iter().map(|value| value / 2).collect();
+        assert_eq!(history_values(&searcher), half);
+
+        // A new game starts with an empty table...
+        searcher.new_game();
+        searcher.search(&pos, &[], &nothing, &NoLimit, &mut |_| {});
+        assert!(history_values(&searcher).iter().all(|&value| value == 0));
+
+        // ...and so does every search without the better history, and the
+        // first search after it is switched on: the old rule counts in other
+        // units.
+        searcher.search(&pos, &[], &deep, &NoLimit, &mut |_| {});
+        for features in [old_rule, better] {
+            searcher.features = features;
+            searcher.search(&pos, &[], &nothing, &NoLimit, &mut |_| {});
+            assert!(history_values(&searcher).iter().all(|&value| value == 0), "{features:?}");
+            searcher.features = old_rule;
+            searcher.search(&pos, &[], &deep, &NoLimit, &mut |_| {});
+            assert!(history_values(&searcher).iter().any(|&value| value != 0));
+        }
+    }
+
+    #[test]
+    fn after_new_game_nothing_is_left_of_the_old_one() {
+        let first = Position::from_fen(BUSY).unwrap();
+        let second = Position::from_fen("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10");
+        let second = second.unwrap();
+        let limits = Limits { depth: Some(6), ..Limits::default() };
+        let nodes = |searcher: &mut Searcher<PstEval>, pos: &Position| {
+            searcher.search(pos, &[], &limits, &NoLimit, &mut |_| {}).nodes
+        };
+        let fresh = nodes(&mut new_searcher(Features::all()), &second);
+
+        let mut used = new_searcher(Features::all());
+        nodes(&mut used, &first);
+        assert_ne!(nodes(&mut used, &second), fresh, "nothing was kept, so this test shows nothing");
+        used.new_game();
+        assert_eq!(nodes(&mut used, &second), fresh);
+    }
+
+    // ---- The better clock ----
+
+    /// A clock that moves on by 10 ms every time somebody looks at it. The
+    /// search looks once after each pass, and now and then during a pass if it
+    /// has a hard limit.
+    struct TickingClock(core::cell::Cell<u64>);
+    impl SearchControl for TickingClock {
+        fn elapsed_ms(&self) -> u64 {
+            self.0.set(self.0.get() + 10);
+            self.0.get()
+        }
+        fn stop_requested(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn the_better_clock_uses_all_of_the_soft_limit() {
+        let ending = "8/8/8/3k4/8/3K4/3P4/8 w - - 0 1";
+        // White is in check and has one legal move.
+        let one_move = "7k/8/8/8/8/2n5/P7/K6r w - - 0 1";
+        assert_eq!(legal_moves(&Position::from_fen(one_move).unwrap()).len(), 1);
+        for (better, fen, passes) in [
+            // The old rule starts no pass once half of the 100 ms is gone.
+            (false, ending, 5),
+            (true, ending, 10),
+            // With one legal move there is nothing to think about.
+            (false, one_move, 1),
+            (true, one_move, 1),
+        ] {
+            let mut searcher = new_searcher(Features { better_clock: better, ..Features::default() });
+            let limits = Limits { soft_ms: Some(100), ..Limits::default() };
+            let pos = Position::from_fen(fen).unwrap();
+            let clock = TickingClock(Default::default());
+            let result = searcher.search(&pos, &[], &limits, &clock, &mut |_| {});
+            assert_eq!(result.depth, passes, "better clock {better}, {fen}");
+        }
+    }
+
+    #[test]
+    fn the_hard_limit_stops_a_pass_with_either_clock_rule() {
+        let pos = Position::from_fen(BUSY).unwrap();
+        for better in [false, true] {
+            let mut searcher = new_searcher(Features { better_clock: better, ..Features::default() });
+            // The soft limit is far away, so only the hard limit can stop this.
+            let limits = Limits { soft_ms: Some(1_000_000), hard_ms: Some(500), ..Limits::default() };
+            let clock = TickingClock(Default::default());
+            let result = searcher.search(&pos, &[], &limits, &clock, &mut |_| {});
+            assert!(legal_moves(&pos).contains(result.best_move.unwrap()));
+            // After the limit it looked at the clock once more at most.
+            assert!((500..=510).contains(&clock.0.get()), "better clock {better}: {}", clock.0.get());
+        }
     }
 }

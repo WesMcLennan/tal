@@ -21,6 +21,7 @@
 //! * `tt`       - the transposition table (memory of positions already searched)
 //! * `timeman`  - deciding how long to think
 //! * `see`      - working out who wins a series of captures on one square
+//! * `hopeless` - which moves can be skipped near the end of the search
 //! * `search`   - looking ahead to choose a move
 
 #![forbid(unsafe_code)]
@@ -28,6 +29,7 @@
 pub mod bitboard;
 pub mod eval;
 pub mod game;
+pub mod hopeless;
 pub mod movegen;
 pub mod net_eval;
 pub mod nnue;

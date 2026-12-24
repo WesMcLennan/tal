@@ -1,6 +1,8 @@
 //! Tests for the search techniques added after version 0.1.0: null-move
 //! pruning, late-move reductions, reverse futility pruning, aspiration
-//! windows and static exchange evaluation.
+//! windows and static exchange evaluation, and then skipping hopeless moves
+//! and the better history table. (The better clock is tested in `search.rs`,
+//! with a clock made for the purpose.)
 //!
 //! All of them make the search faster by skipping or shortening work. The
 //! danger is always the same: skipping something that mattered. So most of
@@ -75,8 +77,31 @@ fn feature_sets() -> Vec<(&'static str, Features)> {
             "late-move reductions + reverse futility",
             Features { late_move_reductions: true, reverse_futility: true, ..base },
         ),
+        (
+            "late-move reductions + hopeless moves",
+            Features { late_move_reductions: true, hopeless_moves: true, ..base },
+        ),
+        (
+            "late-move reductions + better history",
+            Features { late_move_reductions: true, better_history: true, ..base },
+        ),
+        ("the first five", the_first_five()),
         ("everything", Features::all()),
     ]
+}
+
+/// Everything on but the techniques of `docs/v0.3-search-steps.md`.
+fn the_first_five() -> Features {
+    Features { hopeless_moves: false, better_history: false, better_clock: false, ..Features::all() }
+}
+
+/// A technique is switched on by default only after it has passed a match.
+#[test]
+fn the_newest_techniques_are_off_unless_asked_for() {
+    let defaults = Features::default();
+    assert!(!defaults.hopeless_moves && !defaults.better_history && !defaults.better_clock);
+    let all = Features::all();
+    assert!(all.hopeless_moves && all.better_history && all.better_clock);
 }
 
 /// A position with one clearly best move.
@@ -315,6 +340,21 @@ fn null_move_changes_nothing_with_only_kings_and_pawns() {
     }
 }
 
+/// The same for skipping hopeless moves: in these endings the quiet moves
+/// decide the game. Late-move reductions are on, because without them there
+/// are hardly any searches in which a move could be skipped.
+#[test]
+fn no_move_is_skipped_with_only_kings_and_pawns() {
+    let reductions = Features { late_move_reductions: true, ..Features::default() };
+    let skipping = Features { hopeless_moves: true, ..reductions };
+    for fen in [ZUGZWANG_WINS_A_PAWN, "8/pp3k2/8/8/8/8/PP3K2/8 w - - 0 1"] {
+        assert_eq!(search_fen(fen, 7, skipping).nodes, search_fen(fen, 7, reductions).nodes, "{fen}");
+    }
+    // With a knight added for each side it does make a difference.
+    let fen = "8/pp3kn1/8/8/8/8/PP3KN1/8 w - - 0 1";
+    assert!(search_fen(fen, 7, skipping).nodes < search_fen(fen, 7, reductions).nodes);
+}
+
 /// Here both sides have a piece, so null-move pruning is in use, and the
 /// depth gives it plenty of chances to go wrong.
 #[test]
@@ -375,6 +415,78 @@ fn being_mated_gives_a_negative_mate_score() {
     }
 }
 
+/// splitmix64, a published generator by Sebastiano Vigna.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % limit as u64) as usize
+    }
+}
+
+/// Puts these pieces on random squares until that gives a possible position.
+fn random_position(random: &mut Random, pieces: &str) -> Position {
+    loop {
+        let mut board = [None; 64];
+        for piece in pieces.chars() {
+            let sq = random.below(64);
+            // Pawns cannot stand on the first or the last rank.
+            let allowed = !piece.eq_ignore_ascii_case(&'p') || (8..56).contains(&sq);
+            if board[sq].is_some() || !allowed {
+                break;
+            }
+            board[sq] = Some(piece);
+        }
+        if board.iter().flatten().count() < pieces.len() {
+            continue;
+        }
+        let rows: Vec<String> = board
+            .chunks(8)
+            .map(|row| row.iter().map(|sq| sq.map_or("1".to_string(), String::from)).collect())
+            .collect();
+        let side = ["w", "b"][random.below(2)];
+        if let Ok(pos) = Position::from_fen(&format!("{} {side} - - 0 1", rows.join("/"))) {
+            return pos;
+        }
+    }
+}
+
+/// Skipping moves must never lead to a checkmate that is not there. So look
+/// at many random positions in which one side has a lot more, and whenever a
+/// forced mate is announced, check it with the v0.1.0 search, which looks at
+/// every move. The weaker side always has a piece, because with only king and
+/// pawns nothing is skipped.
+#[test]
+fn every_checkmate_that_is_announced_is_real() {
+    let mut random = Random(24);
+    let hopeless = Features { late_move_reductions: true, hopeless_moves: true, ..Features::default() };
+    let (mut giving, mut getting) = (0, 0);
+    for pieces in ["KQRkn", "KRRkb", "KQQkrp", "KQNPkn", "kqrKNP"] {
+        for _ in 0..150 {
+            let pos = random_position(&mut random, pieces);
+            for features in [hopeless, Features::all()] {
+                let result = search_with(&mut new_searcher(features), &pos, &[], 5);
+                let Score::Mate(announced) = result.score else { continue };
+                // A mate in N needs depth 2N, being mated in N one ply more.
+                let depth = 2 * announced.unsigned_abs() + u32::from(announced < 0);
+                let exact = search_with(&mut new_searcher(Features::default()), &pos, &[], depth);
+                let Score::Mate(shortest) = exact.score else {
+                    panic!("{}: mate {announced} announced, but it is {:?}", pos.to_fen(), exact.score)
+                };
+                assert_eq!(shortest.signum(), announced.signum(), "{}", pos.to_fen());
+                assert!(shortest.abs() <= announced.abs(), "{}: {announced}, not {shortest}", pos.to_fen());
+                giving += u32::from(announced > 0);
+                getting += u32::from(announced < 0);
+            }
+        }
+    }
+    assert!(giving > 100 && getting > 20, "only {giving} and {getting} mates were checked");
+}
+
 // ---- Same answer every time, and less work ----
 
 /// An ordinary middlegame position with all the minor pieces still on.
@@ -420,6 +532,9 @@ fn every_switch_does_something() {
         reductions,
         "reverse futility"
     );
+    // So does skipping hopeless moves.
+    assert_ne!(nodes(Features { hopeless_moves: true, ..with_reductions }), reductions, "hopeless moves");
+    assert_ne!(nodes(Features { better_history: true, ..base }), defaults, "better history");
 }
 
 // ---- Draw rules ----

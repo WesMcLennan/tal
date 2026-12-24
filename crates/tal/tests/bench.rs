@@ -53,6 +53,80 @@ fn bench_with_a_switch_changed_is_exactly_the_old_one_too() {
     }
 }
 
+const NULL: &str = "UseNullMove";
+const REDUCTIONS: &str = "UseLateMoveReductions";
+const REVERSE_FUTILITY: &str = "UseReverseFutility";
+const ASPIRATION: &str = "UseAspiration";
+const SEE: &str = "UseSee";
+const HOPELESS: &str = "UseHopelessMoves";
+const HISTORY: &str = "UseBetterHistory";
+const CLOCK: &str = "UseBetterClock";
+const NEWER_SWITCHES: [&str; 8] =
+    [NULL, REDUCTIONS, REVERSE_FUTILITY, ASPIRATION, SEE, HOPELESS, HISTORY, CLOCK];
+
+/// The bench total with this evaluation (a network file, or `<empty>` for the
+/// hand-typed one) and these switches on. All other newer switches are set to
+/// off, so the result does not depend on the defaults.
+fn total(net: &str, on: &[&str], depth: u32) -> u64 {
+    let mut commands = vec![format!("setoption name EvalFile value {net}")];
+    commands
+        .extend(NEWER_SWITCHES.map(|switch| format!("setoption name {switch} value {}", on.contains(&switch))));
+    commands.push(format!("bench {depth}"));
+    let run = tal(&commands.iter().map(String::as_str).collect::<Vec<_>>(), "");
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    run.line("total ").split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+/// Switches that act together, with the hand-typed evaluation and with a
+/// network. All these totals come from the program as it was before the
+/// techniques of `docs/v0.3-search-steps.md` went into it (commit 13f53b7).
+/// So with those switched off, Tal still visits exactly the same positions,
+/// whichever of the older techniques are on.
+#[test]
+fn without_the_v03_switches_every_combination_is_exactly_the_old_one() {
+    check_totals(&[
+        (&[NULL], 3_130_608, 503_401),
+        (&[REDUCTIONS], 1_330_627, 475_362),
+        (&[NULL, REDUCTIONS], 877_176, 293_847),
+        (&[NULL, REDUCTIONS, REVERSE_FUTILITY], 555_890, 222_536),
+        (&[NULL, REDUCTIONS, SEE], 656_404, 160_203),
+        (&[NULL, REDUCTIONS, ASPIRATION], 863_124, 290_994),
+        (&[NULL, REDUCTIONS, REVERSE_FUTILITY, ASPIRATION, SEE], 415_747, 101_638),
+    ]);
+}
+
+/// Fingerprints of the techniques in `docs/v0.3-search-steps.md` as they were
+/// when they were written. A match tests one exact behaviour. If one of these
+/// numbers changes, that is not what was tested any more.
+#[test]
+fn the_v03_switches_still_do_what_they_did_when_they_were_written() {
+    check_totals(&[
+        (&[REDUCTIONS, HOPELESS], 411_359, 132_132),
+        (&[REDUCTIONS, HISTORY], 1_234_252, 498_576),
+        (&[NULL, REDUCTIONS, HOPELESS], 348_334, 175_701),
+        (&[NULL, REDUCTIONS, HISTORY], 871_883, 293_550),
+        (&[NULL, REDUCTIONS, REVERSE_FUTILITY, SEE, HOPELESS, HISTORY], 145_550, 47_657),
+        (&[NULL, REDUCTIONS, REVERSE_FUTILITY, ASPIRATION, SEE, HOPELESS, HISTORY], 157_543, 47_613),
+        // `bench` searches to a fixed depth, without a clock. So the clock
+        // switch must not make a difference: neither with everything else on
+        // nor with everything else off.
+        (&NEWER_SWITCHES, 157_543, 47_613),
+        (&[CLOCK], 9_653_702, 1_703_795),
+        (&[], 9_653_702, 1_703_795),
+    ]);
+}
+
+/// Each line: the switches that are on, the bench total at depth 7 with the
+/// hand-typed evaluation, and the one at depth 6 with a small network.
+fn check_totals(lines: &[(&[&str], u64, u64)]) {
+    let folder = TemporaryFolder::new();
+    let net = folder.write("material.talnet", &material_network().to_bytes());
+    for &(on, hand_typed, network) in lines {
+        assert_eq!(total("<empty>", on, 7), hand_typed, "{on:?}, hand-typed");
+        assert_eq!(total(&net, on, 6), network, "{on:?}, with a network");
+    }
+}
+
 #[test]
 fn bench_uses_the_network_that_is_loaded_and_says_so() {
     let folder = TemporaryFolder::new();

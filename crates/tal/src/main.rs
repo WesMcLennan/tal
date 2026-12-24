@@ -24,7 +24,7 @@ use tal_core::nnue::{Network, FILE_BYTES};
 use tal_core::perft::perft_divide;
 use tal_core::position::Position;
 use tal_core::search::{Features, Limits, Score, SearchControl, SearchReport, Searcher};
-use tal_core::timeman::{allocate, Clock};
+use tal_core::timeman::{allocate, allocate_better, Clock};
 use tal_core::types::Color;
 
 mod last_info;
@@ -130,6 +130,11 @@ impl Engine {
                 println!("option name UseReverseFutility type check default {}", defaults.reverse_futility);
                 println!("option name UseAspiration type check default {}", defaults.aspiration);
                 println!("option name UseSee type check default {}", defaults.see);
+                // Like UseReverseFutility, UseHopelessMoves needs
+                // UseLateMoveReductions, and so does UseBetterClock.
+                println!("option name UseHopelessMoves type check default {}", defaults.hopeless_moves);
+                println!("option name UseBetterHistory type check default {}", defaults.better_history);
+                println!("option name UseBetterClock type check default {}", defaults.better_clock);
                 println!("uciok");
             }
             "isready" => println!("readyok"),
@@ -213,6 +218,9 @@ impl Engine {
             "usereversefutility" => searcher.features.reverse_futility = switch()?,
             "useaspiration" => searcher.features.aspiration = switch()?,
             "usesee" => searcher.features.see = switch()?,
+            "usehopelessmoves" => searcher.features.hopeless_moves = switch()?,
+            "usebetterhistory" => searcher.features.better_history = switch()?,
+            "usebetterclock" => searcher.features.better_clock = switch()?,
             // Listed because chess apps expect it. 1 is the only choice.
             "threads" if value == "1" => {}
             "threads" => return Err(explain(String::from("Tal searches with one thread"))),
@@ -245,7 +253,7 @@ impl Engine {
         searcher.eval = eval;
         // The hash table is full of scores the old evaluation gave. Mixed with
         // scores from the new one they would be nonsense, so forget them all.
-        // (The rest of what a search remembers is wiped whenever one starts.)
+        // (The rest of what a search remembers is forgotten too.)
         searcher.new_game();
         println!("info string evaluation: {}", describe_evaluation(&searcher.eval, &self.net_path));
         if let Some(warning) = warning_about(&searcher.eval) {
@@ -363,7 +371,9 @@ impl Engine {
                 moves_to_go,
                 overhead_ms: self.overhead_ms,
             };
-            let (soft, hard) = allocate(&clock);
+            // No search is running, so nobody else holds the searcher now.
+            let better_clock = self.searcher.lock().unwrap().features.better_clock;
+            let (soft, hard) = if better_clock { allocate_better(&clock) } else { allocate(&clock) };
             limits.soft_ms = Some(soft);
             limits.hard_ms = Some(hard);
         }
