@@ -22,6 +22,7 @@
 //! * `totals`     - adding up what happened, and checking that it adds up
 //! * `output`     - writing the data file safely
 //! * `manifest`   - the text file that says how the data was made
+//! * `program`    - which build of this program is running, for the manifest
 //! * `console`    - messages to the person who started the program
 
 pub mod args;
@@ -34,5 +35,6 @@ pub mod mirror;
 pub mod opening;
 pub mod output;
 pub mod player;
+pub mod program;
 pub mod run;
 pub mod totals;

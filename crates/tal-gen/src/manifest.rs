@@ -18,10 +18,12 @@ use crate::game::{DropReason, EndReason, MAX_HALF_MOVES, SCORE_LIMIT};
 use crate::label::{LABEL_HASH_MB, LABEL_THREADS};
 use crate::opening::{Refusal, OPENING_HALF_MOVES, OPENING_LIMIT};
 use crate::player::search_switches;
+use crate::program::Program;
 use crate::totals::{count, CheckedTotals};
 
 /// Everything the manifest talks about.
 pub struct Manifest<'a> {
+    pub program: Program,
     pub settings: &'a Settings,
     /// Which evaluation was used (see `EvalChoice::description`).
     pub evaluation: String,
@@ -45,6 +47,9 @@ impl Manifest<'_> {
 
         page.heading("Settings");
         page.line("program", concat!("tal-gen ", env!("CARGO_PKG_VERSION"), " selfplay"));
+        page.remark("Many builds have the same version number. These two say which one it was.");
+        page.line("program_commit", self.program.commit);
+        page.line("program_checksum_fnv1a", format!("{:016x}", self.program.checksum));
         page.line("out", settings.out.display());
         page.line("games", settings.games);
         page.line("seed", settings.seed);
@@ -183,8 +188,11 @@ mod tests {
         totals.check().unwrap()
     }
 
+    const PROGRAM: Program = Program { commit: "c0ffee plus changes", checksum: 0xdef };
+
     fn values(settings: &Settings, totals: &CheckedTotals, blocklist: &BlockList) -> BTreeMap<String, String> {
         let manifest = Manifest {
+            program: PROGRAM,
             settings,
             evaluation: String::from("some evaluation"),
             blocklist,
@@ -206,6 +214,8 @@ mod tests {
         let list = BlockList::from_keys(vec![1, 2, 3]);
         let found = values(&settings(), &totals(), &list);
         for (name, value) in [
+            ("program_commit", "c0ffee plus changes"),
+            ("program_checksum_fnv1a", "0000000000000def"),
             ("out", "data/a.bin"),
             ("games", "2"),
             ("seed", "12345"),
@@ -244,6 +254,7 @@ mod tests {
         ] {
             assert_eq!(found.get(name).map(String::as_str), Some(value), "{name}");
         }
+        assert!(found["program"].starts_with("tal-gen ") && found["program"].ends_with(" selfplay"));
         // The v0.1.0 search: three techniques on, the newer ones off.
         let switches = &found["search_switches"];
         for on in ["quiescence", "hash_table", "move_ordering"] {
@@ -289,6 +300,7 @@ mod tests {
         let found = values(&without, &totals(), &BlockList::empty());
         assert_eq!(found["blocklist"], "none (--no-blocklist was given)");
         let manifest = Manifest {
+            program: PROGRAM,
             settings: &without,
             evaluation: String::new(),
             blocklist: &BlockList::empty(),

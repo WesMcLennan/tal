@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use tal_core::eval::{Evaluator, PstEval};
@@ -214,6 +215,47 @@ fn a_network_can_do_the_evaluating() {
     assert_eq!(evaluation, format!("network some.talnet, checksum {:016x}", net.file_checksum()));
     // And it really was the network: the hand-typed evaluation plays other games.
     assert_ne!(all_records(&retell(PstEval::new, 4, 3, 300)), all_records(&expected));
+}
+
+/// What git answers when it is asked in the project's folder. `None` if there
+/// is no git, or if it has no answer.
+fn git(question: &[&str]) -> Option<String> {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let done = Command::new("git").arg("--no-optional-locks").arg("-C").arg(project).args(question).output().ok()?;
+    done.status.success().then(|| String::from_utf8(done.stdout).unwrap().trim().to_string())
+}
+
+#[test]
+fn the_manifest_says_exactly_which_program_made_the_data() {
+    let folder = Folder::new("program");
+    succeed(folder.tal_gen("selfplay --out a.bin --games 1 --seed 1 --nodes 100 --no-blocklist"));
+    let manifest = folder.manifest("a.bin");
+    let program = fs::read(env!("CARGO_BIN_EXE_tal-gen")).unwrap();
+    assert_eq!(manifest["program_checksum_fnv1a"], format!("{:016x}", checksum(&program)));
+
+    let said = manifest["program_commit"].as_str();
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    if git(&["rev-parse", "--show-toplevel"]) != project.to_str().map(String::from) {
+        // This is a plain copy of the project, outside its git repository.
+        assert_eq!(said, "unknown");
+        return;
+    }
+    // The commit it names must hold the very files that are here now, or it
+    // must say that they were changed since.
+    let sources = ["--", "Cargo.toml", "Cargo.lock", "crates/tal-core", "crates/tal-data", "crates/tal-gen"];
+    let about_sources = |question: &[&str]| git(&[question, &sources].concat());
+    let (commit, remark) = said.split_once(' ').unwrap_or((said, ""));
+    let changed = about_sources(&["diff", "--name-only", commit]).expect("there is no such commit");
+    let added = about_sources(&["ls-files", "--others", "--exclude-standard"]).unwrap();
+    let expected = if changed.is_empty() && added.is_empty() { "" } else { "plus changes that are in no commit" };
+    assert_eq!(remark, expected, "changed: {changed:?}, added: {added:?}");
+
+    // It must be a commit that changed one of these files, not simply the
+    // newest one. Work on other parts of the project makes no new program.
+    let before = format!("{commit}^");
+    if let Some(files) = about_sources(&["diff", "--name-only", &before, commit]) {
+        assert!(!files.is_empty(), "{commit} did not change the program");
+    }
 }
 
 // ---- What a run refuses to do ----

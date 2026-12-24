@@ -29,6 +29,7 @@ use crate::manifest::Manifest;
 use crate::opening::{draw_opening, game_rng};
 use crate::output::{Output, Paths};
 use crate::player::{Player, SearchPlayer};
+use crate::program::Program;
 use crate::totals::{count, GameReport, Totals};
 
 /// The search calls itself once for every half-move it looks ahead, so each
@@ -50,6 +51,7 @@ struct Plan<'a> {
 pub fn selfplay(settings: &Settings) -> Result<String, String> {
     // Everything is opened, loaded and started before the first game, so that
     // a mistake in the settings comes out now and not after hours of playing.
+    let program = Program::running()?;
     let plan = Plan {
         settings,
         evaluation: EvalChoice::load(settings.net.as_deref())?,
@@ -68,6 +70,7 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let seconds = started.elapsed().as_secs_f64();
 
     let manifest = Manifest {
+        program,
         settings,
         evaluation: plan.evaluation.description(),
         blocklist: &plan.blocklist,
