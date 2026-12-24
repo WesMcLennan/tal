@@ -55,15 +55,17 @@ WIDTH = 78        # characters in a line of RESULTS.md
 
 # What the referee saves with a move is the last count of positions that the
 # engine had printed. When engines print one, as of 24 December 2026:
-# * Tal: only after each search depth it finishes (search.rs, main.rs; the same
-#   in v0.1.0). When its time is up in the middle of a depth, that part is lost.
+# * Tal: after each search depth it finishes, and once more when it stops in the
+#   middle of one (crates/tal/src/last_info.rs). The builds v0.1.0, v0.2-dev and
+#   p2r1 are older than that file. What they did in the middle of a depth is lost.
 # * Stockfish 19: once more when it stops. In 5,889 moves of the ladder matches
 #   its own clock at that moment was within 5 ms of the referee's in 98%.
 # If that changes, change it here.
 HOW_IT_COUNTS = {
-    "Tal": "Tal searches one move deep, then two, then three and so on, and prints its count only after a finished "
-           "step. What it searched in the step that its clock cut short is missing, so its true speed is higher than "
-           "shown.",
+    "Tal": "Tal searches one move deep, then two, then three and so on. The builds v0.1.0, v0.2-dev and p2r1 print "
+           "their count only after a finished step. What they searched in the step that their clock cut short is "
+           "missing, so their true speed is higher than shown. Later builds print the full count when they stop. That "
+           "alone makes them look faster than those three.",
     "Stockfish": "Stockfish prints a last count when it stops, so hardly anything is missing there.",
 }
 # The speed also depends on the positions. In the ladder matches at 1320 and 1600

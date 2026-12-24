@@ -27,6 +27,9 @@ use tal_core::search::{Features, Limits, Score, SearchControl, SearchReport, Sea
 use tal_core::timeman::{allocate, Clock};
 use tal_core::types::Color;
 
+mod last_info;
+use last_info::{print_last_info, Printed};
+
 const NAME: &str = concat!("Tal ", env!("CARGO_PKG_VERSION"));
 const AUTHOR: &str = "The Tal authors";
 const DEFAULT_HASH_MB: usize = 16;
@@ -375,7 +378,7 @@ impl Engine {
         self.stop.store(false, Ordering::Relaxed);
         let stop = Arc::clone(&self.stop);
         let searcher = Arc::clone(&self.searcher);
-        let past: Vec<u64> = self.game.past_hashes().to_vec();
+        let game = self.game.clone();
 
         // The search calls itself once per move it looks ahead, so give its
         // thread plenty of stack space.
@@ -385,7 +388,12 @@ impl Engine {
             .spawn(move || {
                 let control = Control { start: received, stop: Arc::clone(&stop) };
                 let mut searcher = searcher.lock().unwrap();
-                let result = searcher.search(&pos, &past, &limits, &control, &mut print_info);
+                let mut printed = None;
+                let result = searcher.search(&pos, game.past_hashes(), &limits, &control, &mut |report| {
+                    print_info(report);
+                    printed = Some(Printed::new(report));
+                });
+                print_last_info(&mut searcher, game, result, printed, control.elapsed_ms());
 
                 // "go infinite" means: keep the answer until told to stop.
                 while infinite && !stop.load(Ordering::Relaxed) {
@@ -533,17 +541,22 @@ fn give_up(problem: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Prints an `info` line: what the search has found so far.
+///
+/// A `seldepth` of 0 means "not known". Then the line does not mention it. (UCI
+/// lets an engine leave out what it cannot tell.)
 fn print_info(report: &SearchReport) {
     let score = match report.score {
         Score::Centipawns(cp) => format!("cp {cp}"),
         Score::Mate(moves) => format!("mate {moves}"),
     };
+    let seldepth = if report.seldepth == 0 { String::new() } else { format!(" seldepth {}", report.seldepth) };
     let nps = report.nodes * 1000 / report.time_ms.max(1);
     let pv: Vec<String> = report.pv.iter().map(|mv| mv.to_uci()).collect();
     println!(
-        "info depth {} seldepth {} score {} nodes {} nps {} time {} hashfull {} pv {}",
+        "info depth {}{} score {} nodes {} nps {} time {} hashfull {} pv {}",
         report.depth,
-        report.seldepth,
+        seldepth,
         score,
         report.nodes,
         nps,
