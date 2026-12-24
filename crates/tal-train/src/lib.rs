@@ -1,0 +1,25 @@
+//! The trainer for Tal's neural network.
+//!
+//! **What training is.** The network is a scoring formula with 98,689
+//! adjustable numbers, the **weights**. Training shows it many positions with
+//! known scores. Each time, it compares the network's answer with the known
+//! one and nudges every weight a tiny step in the direction that makes the
+//! answer less wrong. The known scores come from a teacher (for round 1:
+//! Stockfish). Copying a teacher's answers is called **supervised learning**.
+//!
+//! This is a tool, not part of the engine: it reads and writes files and uses
+//! several threads. It uses the Rust standard library, `tal-core` and
+//! `tal-data`, and nothing else. The rules it follows are in
+//! `docs/phase2-design.md`, section 6.
+//!
+//! Map of the modules, in the order they build on each other:
+//!
+//! * `maths`    - `exp` and a cosine curve that give the same digits everywhere
+//! * `parallel` - using several threads without changing the answer
+//! * `network`  - the network in decimals: its answer, its error, its slopes
+
+#![forbid(unsafe_code)]
+
+pub mod maths;
+pub mod network;
+pub mod parallel;
