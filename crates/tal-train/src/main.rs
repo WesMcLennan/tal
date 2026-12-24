@@ -44,7 +44,10 @@ tal-train train --data <file> --run <folder> --seed <number>
                            (default 50000000; if the file has fewer, all but
                            the validation examples)
       --val <count>        examples to set aside for validation, from the end
-                           of the file (default 1000000)
+                           of the file (default 1000000). They should come from
+                           games that are nowhere else in the file, because
+                           positions from one game are nearly copies of each
+                           other. The log gives a warning if many do not
       --passes <count>     how often to go through the examples (default 20)
       --batch <count>      examples per change of the weights (default 16384).
                            If that does not divide evenly, all batches are made
