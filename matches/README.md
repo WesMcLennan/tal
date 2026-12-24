@@ -98,6 +98,12 @@ The settings file for each step is written by the script just before its
 match, because it depends on which earlier steps passed. It is committed
 before the first game like every other.
 
+**Amended on 24 December 2026, after steps 0 to 2 and before any game of
+steps 3 to 5.** Steps 3 to 5 are not played in the form described here. They
+are played with the network on both sides, in the order 3, 5, 4, under "The
+plan for the search steps on top of the network" below, which also says why.
+`scripts/run-v02-steps.sh` now ends after step 2.
+
 ## The plan for Phase 2, round 1: does training make Tal stronger?
 
 Fixed on 23 December 2026, before any network had been trained, and before
@@ -230,6 +236,79 @@ above and change none of its rules.
   then the slow ladder match, then v0.2 steps 3 to 5
   (`scripts/run-night-chain.sh`). The order is not a match setting: every
   match uses its own frozen builds, its own seed and the same test openings.
+
+## The plan for the search steps on top of the network (fixed on 24 December 2026, before any of these games)
+
+Written after v0.2 steps 0 to 2 and network attempt 1 had been played and
+their results were known, and before any game listed here.
+`scripts/run-v02-net.sh` carries out this plan exactly.
+
+**Where things stand.** Null-move pruning and late-move reductions each
+passed their test with the hand-typed evaluation. The first network passed
+its test with the old search. The two have never played together. Steps 3 to
+5 of the v0.2 plan above have not been played.
+
+**What changes from the v0.2 plan, and why.** That plan tested every
+technique with the hand-typed evaluation, the only one there was. The
+network is Tal's evaluation now, and its scores are on a different scale
+from the hand-typed ones. Some of the techniques compare scores with fixed
+limits, so a pass with the hand-typed evaluation would have to be tested
+again with the network. To spend the laptop's hours once and not twice:
+
+- Steps 3 to 5 are played **with the network on both sides**. Their
+  hand-typed versions in the plan above are not played.
+- Their order becomes 3, 5, 4. Aspiration windows (step 4) are the least
+  likely to pass, and a test of a small gain can use all 4,000 games, about
+  12 hours. It goes last so that it cannot hold up the others.
+- A test the old plan did not have comes first: the join.
+
+Nothing here tests the network again. Every match has the same kept network
+(attempt 1, `nets/tal-r1-a1.talnet`) in the same frozen program
+(`builds/tal-p2r1`) on both sides. A gain found here is a **code change**.
+
+**J. The join** (`v0.2-net-join`): null-move pruning and late-move
+reductions both on, against both off. One test for the two together.
+
+**Step 3, reverse futility pruning** (`v0.2-net-step3-rfp`), then **step 5,
+static exchange evaluation** (`v0.2-net-step5-see`), then **step 4,
+aspiration windows** (`v0.2-net-step4-aspiration`): the technique on against
+the technique off, with everything that passed before it on for both sides.
+
+Rules for the join and the three steps: those of the v0.2 plan above,
+unchanged. The same program on both sides; a sequential test with
+`elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games;
+8 seconds + 0.08 per move; pass means pass; the numbers inside a technique
+are not adjusted to make a test pass; the test's own Elo figure is not
+quoted as the size of a gain. Seeds: 306 for the join, and 303, 305 and 304
+for the steps (their numbers in the v0.2 plan).
+
+- If the join does not pass, the three steps are not played. A failure there
+  more likely means a bug, or a search that does not fit the network, than a
+  bad idea, and that has to be understood first.
+- The limits inside the techniques were chosen for the hand-typed scores. If
+  a step fails here, that is its recorded result. A limit rescaled for the
+  network's scores would be a new, numbered attempt with its own test, and
+  its reason is written down before it plays.
+
+**The ladder for the candidate** (`v0.2c-vs-sf19-elo*-fast`). The candidate
+is the frozen program with the network and, if the join passed, the two
+joined techniques on. Nothing else is on, whatever passes later. It plays
+the v0.1.0 ladder's match (200 games at 10 seconds + 0.1 per move, the same
+seed and openings) against Stockfish 19 set to 2200, then 2400, 2600, 2800
+and 3000, going up only after a score above 70%, as before.
+
+- Why it starts at 2200: the network alone already scored 90.5% at 2000, and
+  a lopsided match measures little.
+- The ladder is played right after the join and before the three steps, so
+  that a long test cannot hold up the measurement. A later version with more
+  techniques gets its own ladder.
+- Honest limits, as before: the number on Stockfish's dial is not a rating,
+  and Stockfish was the network's teacher.
+
+**Order of play** (`scripts/run-evening-queue.sh`): the join, the candidate's
+ladder, step 3, step 5, the slow match that the v0.1.0 plan still owes, then
+step 4. The order is not a match setting: every match uses its own frozen
+builds, its own seed and the same test openings.
 
 ## Matches with a neural network
 

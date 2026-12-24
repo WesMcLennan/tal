@@ -470,11 +470,17 @@ fn the_v0_2_steps_can_stop_early_and_go_on_later() {
     assert!(!project.exists("results/v0.2-accepted.txt"));
     assert!(!project.exists(&format!("matches/{}.conf", steps[2])));
 
+    // The plan was amended on 24 December 2026 (matches/README.md): steps 3 to 5
+    // are played with the network on both sides, by run-v02-net.sh. This script
+    // ends after step 2 even when nothing tells it to.
     let run = project.run("run-v02-steps.sh", &[], AS_MADE_UP);
     assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
-    assert_eq!(matches_played(&project)[3..], steps[2..]);
-    let accepted = "UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee\n";
-    assert_eq!(project.read("results/v0.2-accepted.txt"), accepted);
+    assert_eq!(matches_played(&project), [check, &steps[0], &steps[1]]);
+    assert!(run.out.contains("stopping before step 3: steps 3 to 5 are played with the network"), "{}", run.out);
+    assert!(!project.exists("results/v0.2-accepted.txt"));
+    for moved in &steps[2..] {
+        assert!(!project.exists(&format!("matches/{moved}.conf")), "{moved}");
+    }
 }
 
 #[test]
