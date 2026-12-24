@@ -1800,6 +1800,11 @@ fn a_new_network_plays_the_kept_one_as_the_plan_says() {
     // and is written down.
     lose_by(&project, "net-a2-trial", 2, "time forfeit", 1);
     lose_by(&project, "net-a2-sprt", 2, "time forfeit", 2);
+    // In one drawn game a clock ran out as well. That was nobody's loss.
+    let draw = |ending: &str| format!("[Result \"1/2-1/2\"]\n[Termination \"{ending}\"]");
+    let games = project.read("tools/net-a2-sprt.pgn");
+    assert!(games.contains(&draw("normal")));
+    project.write("tools/net-a2-sprt.pgn", games.replacen(&draw("normal"), &draw("time forfeit"), 1).as_bytes());
     let log = play_attempt(&project, &["2"], 0);
 
     // The four matches, with the settings of the plan, saved before the first game.
@@ -1840,8 +1845,8 @@ fn a_new_network_plays_the_kept_one_as_the_plan_says() {
         "Attempt 2: nets/tal-r2-a2.talnet against the kept network, nets/tal-r1-a1.talnet (attempt 1).",
         "Both sides have the search of the candidate. Switches that are on: UseNullMove UseLateMoveReductions.",
         "trial finished: 20 of 20 games, crashes or illegal moves: 0, losses on time: 1 (1 by Tal-net-a1), count agrees with referee: True",
-        "test finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 2 (2 by Tal-net-a1), \
-         count agrees with referee: True",
+        "test finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 3 (2 by Tal-net-a1, \
+         1 by unknown), count agrees with referee: True",
         "Kept: attempt 2 of 2 listed in nets/README.md. Playing the two confirmation matches.",
         &format!("confirmation finished: 400 of 400 games, score 0.625, Elo +88.7 (95% interval +59.2 to +119.6), {CLEAN}"),
         claim,
@@ -2236,11 +2241,13 @@ fn a_new_network_plays_only_if_everything_is_as_it_is_on_record() {
         (format!("{another} 's/^[|] 2 /| 3 /' nets/README.md; {commit}"), row.to_string()),
         (format!("{another} 's/tal-r2-a2/tal-r2-a2x/' nets/README.md; {commit}"), row.to_string()),
         (format!("{another} 's/{MATERIAL_SHA256}/{MATERIAL_SHA256}0/' nets/README.md; {commit}"), row.to_string()),
+        (format!("{another} '/^[|] 2 /p' nets/README.md; {commit}"), "nets/README.md has more than one row for attempt 2".to_string()),
         ("echo >>nets/README.md".to_string(), list.to_string()),
         ("git rm -q --cached nets/README.md; git commit -qm removed".to_string(), list.to_string()),
         // The kept network, its row and its verdict.
         (format!("cp nets/constant.talnet {PLANNED_NETWORK}; echo >>{PLANNED_NETWORK}; {commit}"), "is not the network of attempt 1".to_string()),
         (format!("{another} '/^[|] 1 /d' nets/README.md; {commit}"), kept_row.to_string()),
+        (format!("{another} '/^[|] 1 /p' nets/README.md; {commit}"), "nets/README.md has more than one row for attempt 1".to_string()),
         (
             "echo 'NOT KEPT: the test said FAIL.' >results/net-a1-verdict.txt".to_string(),
             "no attempt before 2 has a verdict (results/net-a<number>-verdict.txt) that says its network was kept".to_string(),
@@ -2382,8 +2389,10 @@ fn a_later_attempt_plays_against_the_newest_network_that_was_kept() {
 
     // While nobody knows whether attempt 2 will be kept, attempt 3 waits.
     let waits = "attempt 2 has begun and has no final verdict yet (results/net-a2-verdict.txt), so nobody knows which network is the kept one.";
-    project.write(verdict, b"HELD: the test said PASS but was not clean.\n");
-    expect_no_attempt(&project, &["3", "check"], 1, waits);
+    for words in ["HELD: the test said PASS but was not clean.", "NO VERDICT: the test ended after 300 of at most 4000 games"] {
+        project.write(verdict, format!("{words}\n").as_bytes());
+        expect_no_attempt(&project, &["3", "check"], 1, waits);
+    }
     fs::remove_file(project.root.join(verdict)).unwrap();
     project.write("results/net-a2-trial/match.conf", b"it has begun\n");
     expect_no_attempt(&project, &["3", "check"], 1, waits);

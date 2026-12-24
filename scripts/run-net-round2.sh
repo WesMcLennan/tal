@@ -78,7 +78,7 @@ check_program
 
 # The row of an attempt in the list of networks must name its file and its exact
 # bytes, and the list must be in git: what plays is on record before it plays.
-# Afterwards ROW is that row.
+# One row, because two could say different things. Afterwards ROW is that row.
 check_listed() { # <attempt number> <network> <its sha256>
     local name="${2##*/}"
     in_git nets/README.md || stop "Refusing to run: nets/README.md, the list of networks, must be in git, unchanged."
@@ -87,6 +87,8 @@ check_listed() { # <attempt number> <network> <its sha256>
         grep -E "(^|[^0-9a-f])$3([^0-9a-f]|\$)" || true)"
     [ -n "$ROW" ] ||
         stop "Refusing to run: the table in nets/README.md must have a row for attempt $1 that names $name and its sha256 $3."
+    [ "$(wc -l <<<"$ROW")" -eq 1 ] ||
+        stop "Refusing to run: nets/README.md has more than one row for attempt $1 with this network. Only one of them can be right."
 }
 
 in_git "$NEW" || stop "Refusing to run: $NEW must be in git, unchanged."
@@ -116,9 +118,10 @@ for ((k = N - 1; k >= 1; k--)); do
         KEPT="$k"
         break
     fi
-    # It may still be kept if its test is not over, or if its pass is held.
+    # It may still be kept if its test is not over, if its pass is held, or if its
+    # test ended without any result: by the plan that one is played again.
     if [ -f "results/net-a$k-trial/match.conf" ] && [ ! -f "results/net-a$k-verdict.txt" ] ||
-        grep -q '^HELD: ' "results/net-a$k-verdict.txt" 2>/dev/null; then
+        grep -qE '^(HELD|NO VERDICT): ' "results/net-a$k-verdict.txt" 2>/dev/null; then
         stop "Refusing to run: attempt $k has begun and has no final verdict yet (results/net-a$k-verdict.txt), so nobody knows which network is the kept one."
     fi
 done
@@ -220,7 +223,7 @@ play_against_the_kept_network() { # <what it is, as comment lines> <match id> <r
 
 # Losses on time by the side with the new network, and by the other side.
 my_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == v['engine1'])"; }
-other_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] != v['engine1'])"; }
+other_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == v['engine2'])"; }
 
 # Did nothing go wrong that the plan forbids? That is a crash or an illegal move
 # by either side, a loss on time by the side with the new network, or a count of
