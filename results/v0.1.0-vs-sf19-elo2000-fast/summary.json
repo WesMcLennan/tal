@@ -1,0 +1,19 @@
+{
+  "match": "v0.1.0-vs-sf19-elo2000-fast",
+  "engine1": "Tal-0.1.0",
+  "engine2": "Stockfish19-Elo2000",
+  "games_expected": 200,
+  "games_played": 200,
+  "games_unfinished": 0,
+  "wins": 135,
+  "draws": 8,
+  "losses": 57,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 0,
+  "score": 0.695,
+  "elo": 143.07398609733116,
+  "elo_low": 94.4812878592653,
+  "elo_high": 197.66596433922032,
+  "matches_referee_count": true
+}

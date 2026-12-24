@@ -204,3 +204,45 @@ evening before, 4 of them on a busy laptop.**
   positions.
 - `python3 -I scripts/report-match.py v0.1.0-vs-sf19-elo1800-fast` prints the
   full account: programs, fingerprints, settings and every block's speed.
+
+Level 2000: **the ladder stops here.**
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `v0.1.0-vs-sf19-elo2000-fast` | Stockfish 19, `UCI_Elo` 2000 | 10+0.1 | 200 | 135 / 8 / 57 | 69.5% | +143 (95% interval +94 to +198) |
+
+- Tal scored 69.5% against Stockfish 19 set to 2000 at time control 10+0.1.
+  This measures v0.1.0 as it was built. No code change and no training is
+  being tested here.
+- **69.5% is not above 70%, so the ladder stops at 2000.** 2000 was also the
+  top rung planned, so it would have ended here either way. It was a near
+  miss, and the error margin of 200 games is wide enough that the same Tal
+  could have landed on the other side. The rule was fixed before the first
+  game so that a near miss is not argued away: the stop stands.
+- No crashes, illegal moves or losses on time by either engine. Our count of
+  the saved games agrees with the referee's own count.
+- Played in one sitting, 24 December 2026, 12:11 to 12:57, with no helpers
+  and no other match. The main chat looked in from 12:12 to 12:18 to write up
+  level 1800 (short commands and one commit). Tal's speed in blocks of 20
+  games (`scripts/report-match.py`): none of the ten blocks was more than 10%
+  away from the median of 6.67 million positions a second, and the two
+  blocks during the look-in ran at 6.77 and 6.67. Three of Stockfish's ten
+  blocks were more than 10% off (12.3% and 10.7% slower, 22.6% faster) while
+  Tal's were not. We read that as at level 1800: most likely the positions,
+  not the laptop. That reading is not a measurement.
+- Still to come by the rule: one slow confirmation match at this level (60
+  games at 60+0.6, `matches/slow-sf2000.conf`).
+
+What the ladder says, and what it does not:
+
+- At 10+0.1 on this laptop, Tal v0.1.0 scored 99.0%, 87.0%, 75.5% and 69.5%
+  against Stockfish 19 set to 1320, 1600, 1800 and 2000. Each match was
+  clearly won by Tal: the lower end of every 95% interval is far above zero.
+- It does **not** give Tal a rating. The dial is not a ruler at this speed:
+  the gap measured from 1600 (+330) and the gap measured from 2000 (+143) do
+  not point at the same place on it. Stockfish's dial was tuned at a slower
+  time control, and none of this is a human rating.
+- Where Tal would score 50% was not measured. The ladder's top rung was 2000.
+- The four levels were not played under identical conditions: see each
+  level's notes. A comparison of the search speeds across the levels is
+  still owed.

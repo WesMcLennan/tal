@@ -26,18 +26,27 @@ human rating.
 |---|---|---|---|---|
 | Stockfish 19 set to `UCI_Elo` 1320, its lowest | 200 | 198 / 0 / 2 | 99.0% | +798 (95% interval +645 to beyond measuring) |
 | Stockfish 19 set to `UCI_Elo` 1600 | 200 | 171 / 6 / 23 | 87.0% | +330 (95% interval +269 to +413) |
+| Stockfish 19 set to `UCI_Elo` 1800 | 200 | 145 / 12 / 43 | 75.5% | +196 (95% interval +145 to +254) |
+| Stockfish 19 set to `UCI_Elo` 2000 | 200 | 135 / 8 / 57 | 69.5% | +143 (95% interval +94 to +198) |
 
-Both matches were played on 23 December 2026 on one laptop, at 10 seconds + 0.1
+The four matches were played on 23 and 24 December 2026 on one laptop, at 10 seconds + 0.1
 per move. The Elo difference is Tal's distance from that setting at that speed,
 nothing more. The 95% interval is the error margin: the range the true gap
 probably lies in. Stockfish lost two games on time in the first match and one in
-the second; these count as Tal wins. The first gap is too large for the match to
-measure well.
+the second; these count as Tal wins. No game of the other two was lost on time.
+The first gap is too large for the match to measure well.
 
-**The measurement is not finished.** These matches are a ladder: the opponent
-gets stronger until Tal scores 70% or less. The next step, against 1800, is not
-finished. An earlier match at 1600 was disturbed by our own helper programs and
-does not count. It is in [RESULTS.md](RESULTS.md) all the same, with every other
+These matches are a ladder: the opponent gets stronger until Tal scores 70% or
+less, and 2000 was the top rung. Tal scored 69.5% there, so the ladder stops at
+2000. One slow confirmation match at that level is still to be played.
+
+**This is not a rating for Tal.** The gap measured from 1600 and the gap
+measured from 2000 do not point at the same place on Stockfish's dial, so the
+dial is not a ruler at this speed. Where Tal would score 50% was not measured.
+
+An earlier match at 1600 was disturbed by our own helper programs and does not
+count. Ten games of the 1800 match were played the evening before the rest, four
+of them on a busy laptop. Both are in [RESULTS.md](RESULTS.md), with every other
 match, how each was played and what went wrong.
 
 Tal is far weaker than the top engines. Stockfish at full strength is the
