@@ -411,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn the_real_name_only_ever_belongs_to_a_complete_file() {
+        // A folder is in the way of the unfinished file, so the writing has to
+        // fail. If the bytes went straight to the real name, it would not.
+        let folder = TempFolder::new("checkpoint-whole");
+        fs::create_dir(folder.path(UNFINISHED)).unwrap();
+        assert!(example().save(folder.root()).unwrap_err().contains("checkpoint-007.bin"));
+        assert!(!folder.path("checkpoint-007.bin").exists());
+        fs::remove_dir(folder.path(UNFINISHED)).unwrap();
+        example().save(folder.root()).unwrap();
+        assert_eq!(fs::read(folder.path("checkpoint-007.bin")).unwrap(), example().to_bytes());
+    }
+
+    #[test]
     fn problems_with_files_are_reported_with_their_name() {
         let folder = TempFolder::new("checkpoint-errors");
         assert!(Checkpoint::load(&folder.path("gone.bin")).unwrap_err().contains("gone.bin"));

@@ -485,7 +485,10 @@ fn the_run_folder_says_exactly_what_was_done() {
     for (pass, line) in table.iter().enumerate() {
         assert_eq!((line.len(), line[0].clone()), (6, pass.to_string()));
     }
-    // The learning rate at the end of the run is the final one.
+    // The learning rate slides down once over the whole run, not once in
+    // every pass. The first pass ends with step 6 of 0 to 13. The value comes
+    // from a separate calculation with the formula of `learning_rate`.
+    assert_eq!(table[1][5], "0.000564666");
     assert_eq!(table[2][5], "0.000010000");
 
     // Neither file names a folder.
