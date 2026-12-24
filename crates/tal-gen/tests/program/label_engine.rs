@@ -283,7 +283,7 @@ fn no_label_engine_is_left_running() {
     // for a deep search could keep a processor core busy for days.
     let folder = Folder::new("left-behind");
     let mut command = labelled_run(&folder, "a.bin", "hangs");
-    command.args(["--label-timeout", "1", "--threads", "2"]).env("FAKE_ENGINE_IDS", folder.path("ids.txt"));
+    command.args(["--label-timeout", "3", "--threads", "2"]).env("FAKE_ENGINE_IDS", folder.path("ids.txt"));
     // The engines write their error messages to the same place as tal-gen. It
     // has to be a file here. With a pipe, this test would wait until the last
     // engine has closed it, and would then find that they are all gone.

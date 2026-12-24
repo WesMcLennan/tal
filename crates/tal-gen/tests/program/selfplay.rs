@@ -318,6 +318,23 @@ fn an_existing_file_is_never_overwritten() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_full_disk_stops_the_run() {
+    // The shell is told that no file may grow beyond a few kilobytes. For the
+    // program that is much the same as a full disk. (Without the "trap" the
+    // operating system would end the program instead of telling it.)
+    let folder = Folder::new("full-disk");
+    let limited = "trap '' XFSZ; ulimit -f 4; exec \"$0\" \"$@\"";
+    let mut command = Command::new("sh");
+    command.current_dir(folder.path(".")).args(["-c", limited, env!("CARGO_BIN_EXE_tal-gen")]);
+    command.args("selfplay --out a.bin --games 20 --seed 5 --nodes 200 --no-blocklist".split(' '));
+    let complaint = fail(command, 1);
+    assert!(complaint.contains("cannot write a.bin.part"), "{complaint}");
+    assert!(complaint.contains("a.bin.part is unfinished"), "{complaint}");
+    assert_eq!(folder.files(), ["a.bin.part"]);
+}
+
 #[test]
 fn a_missing_or_damaged_network_stops_the_run() {
     let folder = Folder::new("bad-network");
