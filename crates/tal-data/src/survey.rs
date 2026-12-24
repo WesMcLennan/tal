@@ -23,7 +23,7 @@ use crate::stream::{read_stream, Reading, Report};
 pub fn run(input: impl BufRead, stop_after: Option<u64>, blocklist: Option<&BlockList>) -> Result<Report, String> {
     // Positions that pass every rule except the one about depth, by depth.
     let mut left = [0u64; 256];
-    let reading = read_stream(input, stop_after, |candidate| {
+    let reading = read_stream(input, stop_after, None, |candidate| {
         if let Some(list) = blocklist {
             if list.contains_position(candidate.pos)? {
                 return Ok(Some(Reason::Blocked));

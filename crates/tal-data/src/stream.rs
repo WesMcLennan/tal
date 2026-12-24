@@ -17,13 +17,20 @@
 //! skipped. More than 1% means the format is not what we think it is. And an
 //! input that stops in the middle of a line was cut short: a damaged
 //! download, for example, that `zstd` could only unpack in part. Both make
-//! the whole run invalid.
+//! the whole run invalid. (A cut exactly between two lines cannot be seen
+//! from here. `filter-lichess` is told how many lines to expect.)
 //!
 //! Two other reasons for dropping a position should be rare as well: that it
-//! is impossible, and that its first move is not legal. If they are not, we
-//! may have misunderstood something, for example how castling is written.
-//! That is no proof of an error, so it only gives a warning. For all three,
-//! the report shows the first few cases, so that a person can look at them.
+//! is impossible, and that its first move is missing or not legal. If they
+//! are not, we may have misunderstood something. That is no proof of an
+//! error, so it only gives a warning. For all three, the report shows the
+//! first few cases, so that a person can look at them.
+//!
+//! For first moves the warning comes early, at one line in a thousand. The
+//! reason is castling. If the file wrote it in a way we do not know, every
+//! example of castling would be lost, and this would be the only sign of it.
+//! It would be a faint one, because castling is rare: 1.8% of the moves in
+//! our 800 saved match games.
 
 use std::io::{BufRead, Read};
 use std::time::Instant;
@@ -31,7 +38,7 @@ use std::time::Instant;
 use tal_core::position::Position;
 
 use crate::lichess::{read_line, read_position, rules_2_to_5, Reason};
-use crate::point_of_view::PointOfViewCheck;
+use crate::point_of_view::{PointOfViewCheck, ScoresFrom};
 use crate::pretty::{percent, with_commas};
 
 /// A real line holds a handful of analyses and should be a few thousand bytes
@@ -39,9 +46,17 @@ use crate::pretty::{percent, with_commas};
 /// is not worth the memory.
 const LONGEST_LINE: usize = 1 << 20;
 
-/// How often to look at the share of unreadable lines. The first look comes
-/// after a few seconds, so a wrong file is noticed long before its end.
+/// How often to look whether going on makes sense. The first look comes after
+/// a few seconds, so a wrong file or a wrong setting is noticed long before
+/// the end.
 const LOOK_EVERY: u64 = 1_000_000;
+
+/// More than one unreadable line in so many makes the run invalid.
+const UNREADABLE_LIMIT: u64 = 100;
+
+/// Other reasons for dropping a position that should be rare. More than one
+/// case in so many lines gives a warning.
+const WARNING_LIMITS: [(Reason, u64); 2] = [(Reason::IllegalPosition, 100), (Reason::UnknownFirstMove, 1_000)];
 
 /// How often to say on the screen how far we are.
 const REPORT_EVERY: u64 = 20_000_000;
@@ -79,7 +94,7 @@ pub struct Reading {
     examples: Vec<(Reason, String)>,
     /// The input ended in the middle of a line.
     cut_short: bool,
-    /// Reading was broken off because so many lines were unreadable.
+    /// Reading was broken off, because the result could not be used anyway.
     gave_up: bool,
 }
 
@@ -107,8 +122,29 @@ impl Reading {
         self.gave_up
     }
 
-    fn more_than_one_percent(&self, reason: Reason) -> bool {
-        self.dropped(reason) * 100 > self.lines
+    /// The same as the end of a sentence about the reason.
+    pub fn broken_off(&self) -> String {
+        if self.gave_up {
+            format!(", so reading was broken off after {} lines", with_commas(self.lines))
+        } else {
+            String::new()
+        }
+    }
+
+    /// Was more than one line in `limit` dropped for this reason?
+    fn too_many(&self, reason: Reason, limit: u64) -> bool {
+        self.dropped(reason) * limit > self.lines
+    }
+
+    /// Is it certain already that the result cannot be used? `setting` is
+    /// whose point of view the scores are said to be from.
+    fn is_pointless(&self, setting: Option<ScoresFrom>) -> bool {
+        // Data that is not clear yet may still become clear. Data that
+        // clearly says the opposite cannot become right any more: at best
+        // the rest of the file is of the other kind, and then it is a
+        // mixture.
+        let contradicted = setting.is_some_and(|set| self.check.finding().is_ok_and(|found| found != set));
+        contradicted || self.too_many(Reason::Unreadable, UNREADABLE_LIMIT)
     }
 
     /// Reasons not to trust this run at all. Normally there are none.
@@ -117,13 +153,13 @@ impl Reading {
         if self.lines == 0 {
             problems.push("there was nothing to read".to_string());
         }
-        if self.more_than_one_percent(Reason::Unreadable) {
+        if self.too_many(Reason::Unreadable, UNREADABLE_LIMIT) {
             problems.push(format!(
                 "{} of {} lines cannot be read ({}). More than 1% means the file is not in the format we expect{}",
                 with_commas(self.dropped(Reason::Unreadable)),
                 with_commas(self.lines),
                 percent(self.dropped(Reason::Unreadable), self.lines),
-                if self.gave_up { ", so reading was broken off there" } else { "" }
+                self.broken_off()
             ));
         }
         if self.cut_short {
@@ -158,10 +194,10 @@ impl Reading {
 
     /// Things that are possible but should be rare, and were not.
     pub fn warnings(&self) -> Vec<String> {
-        [Reason::IllegalPosition, Reason::UnknownFirstMove]
+        WARNING_LIMITS
             .into_iter()
-            .filter(|&reason| self.more_than_one_percent(reason))
-            .map(|reason| {
+            .filter(|&(reason, limit)| self.too_many(reason, limit))
+            .map(|(reason, _)| {
                 format!(
                     "{} of all positions were dropped by {}. That is suspiciously many. Look at the examples before \
                      trusting the data",
@@ -223,9 +259,14 @@ enum Line {
 /// Reads `input` to its end, or until `stop_after` lines have been read.
 /// Every position that passes rules 1 to 5 is given to `decide`, which
 /// answers with a reason to drop it after all, or with `None` to keep it.
+///
+/// `setting` is whose point of view the scores are said to be from, if
+/// anything was said about it. Reading is broken off when the data shows
+/// that this is wrong, or when too many lines are unreadable.
 pub fn read_stream(
     mut input: impl BufRead,
     stop_after: Option<u64>,
+    setting: Option<ScoresFrom>,
     mut decide: impl FnMut(Candidate<'_>) -> Result<Option<Reason>, String>,
 ) -> Result<Reading, String> {
     let started = Instant::now();
@@ -249,7 +290,7 @@ pub fn read_stream(
         }
         reading.cut_short = matches!(ending, Line::Last) && verdict == Some(Reason::Unreadable);
 
-        if reading.lines % LOOK_EVERY == 0 && reading.more_than_one_percent(Reason::Unreadable) {
+        if reading.lines % LOOK_EVERY == 0 && reading.is_pointless(setting) {
             reading.gave_up = true;
             break;
         }
@@ -333,7 +374,7 @@ mod tests {
 
     /// Reads a text and keeps everything that passes rules 1 to 5.
     fn read(text: &[u8], stop_after: Option<u64>) -> Reading {
-        read_stream(text, stop_after, |_| Ok(None)).unwrap()
+        read_stream(text, stop_after, None, |_| Ok(None)).unwrap()
     }
 
     #[test]
@@ -387,17 +428,18 @@ mod tests {
     fn many_senseless_moves_or_positions_give_a_warning() {
         let odd_move = GOOD.replace("e2e4", "e2e5 e7e5");
         let odd_board = GOOD.replace("RNBQKBNR", "RNBQQBNR");
-        for (odd, label, shown) in [
-            (odd_move, "rule 5, the first move is missing or not legal", " w KQkq -, moves 'e2e5 e7e5'\n"),
-            (odd_board, "rule 1, not a legal position for our board code", "PPPPPPPP/RNBQQBNR w KQkq -\n"),
+        for (odd, lines, label, shown, share) in [
+            (odd_move, 2_000, "rule 5, the first move is missing or not legal", " w KQkq -, moves 'e2e5 e7e5'\n", "0.15%"),
+            (odd_board, 200, "rule 1, not a legal position for our board code", "PPPPPPPP/RNBQQBNR w KQkq -\n", "1.50%"),
         ] {
-            let text = |count: usize| format!("{GOOD}\n").repeat(200 - count) + &format!("{odd}\n").repeat(count);
-            // 2 of 200 are exactly 1%: shown, but no warning yet.
+            let text =
+                |count: usize| format!("{GOOD}\n").repeat(lines - count) + &format!("{odd}\n").repeat(count);
+            // 2 are exactly the limit of 0.1% or 1%: shown, but no warning yet.
             let few = read(text(2).as_bytes(), None);
             assert!(few.warnings().is_empty() && few.examples_table().contains(shown), "{}", few.examples_table());
             let many = read(text(3).as_bytes(), None);
             assert!(many.warnings()[0].contains(label), "{:?}", many.warnings());
-            assert!(many.examples_table().contains("WARNING: 1.50% of all"));
+            assert!(many.examples_table().contains(&format!("WARNING: {share} of all")), "{}", many.examples_table());
             // Suspicious, but not proof that anything is wrong.
             assert!(many.problems().is_empty());
         }
@@ -407,11 +449,26 @@ mod tests {
     }
 
     #[test]
+    fn castling_written_in_an_unknown_way_does_not_go_unnoticed() {
+        let castling = GOOD
+            .replace("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R")
+            .replace("e2e4", "e1h1 e8a8");
+        // In real games fewer than 2 moves in 100 are castling. Here it is 8
+        // in 1,000.
+        let text = |line: &str| format!("{GOOD}\n").repeat(992) + &format!("{line}\n").repeat(8);
+        let known = read(text(&castling).as_bytes(), None);
+        assert_eq!((known.kept, known.warnings().len()), (1_000, 0));
+        let unknown = read(text(&castling.replace("e1h1", "O-O")).as_bytes(), None);
+        assert_eq!((unknown.kept, unknown.dropped(Reason::UnknownFirstMove)), (992, 8));
+        assert!(unknown.warnings().iter().any(|w| w.contains("0.80% of all")), "{:?}", unknown.warnings());
+    }
+
+    #[test]
     fn a_wrong_file_is_noticed_early() {
         let text = "x\n".repeat(2_500_000);
         let reading = read(text.as_bytes(), None);
         assert_eq!(reading.lines, LOOK_EVERY);
-        assert!(reading.problems()[0].contains("broken off"));
+        assert!(reading.problems()[0].contains("broken off after 1,000,000 lines"));
     }
 
     #[test]
@@ -443,7 +500,7 @@ mod tests {
     #[test]
     fn a_failure_while_deciding_stops_the_run() {
         let text = format!("{GOOD}\n{GOOD}\n");
-        let result = read_stream(text.as_bytes(), None, |_| Err("the disk is full".to_string()));
+        let result = read_stream(text.as_bytes(), None, None, |_| Err("the disk is full".to_string()));
         assert_eq!(result.err(), Some("the disk is full".to_string()));
     }
 }

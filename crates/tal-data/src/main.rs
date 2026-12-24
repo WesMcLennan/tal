@@ -90,8 +90,9 @@ tal-data filter-lichess --blocklist FILE --min-depth N --point-of-view WHOSE
   While reading, the point of view of the scores is checked against the data.
   If it contradicts the setting or is not clear, if more than 1% of the lines
   cannot be read, if the input ends in the middle of a line, or if the number
-  of lines is not the expected one, the command fails at the end and the
-  manifest says INVALID.
+  of lines is not the expected one, the command fails and the manifest says
+  INVALID. A wrong point of view and too many unreadable lines are looked for
+  after every million lines, and end the run right there.
 
   Only the unpacked text arrives here, not the file itself. So you have to say
   which file it is. All of it goes into the manifest.

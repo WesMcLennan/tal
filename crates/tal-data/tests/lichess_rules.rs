@@ -23,7 +23,7 @@ const BLOCKED: &str = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 
 fn judge(line: &str, scores_from: ScoresFrom) -> Result<Record, Reason> {
     let list = BlockList::from_keys(vec![position_key(&Position::from_fen(BLOCKED).unwrap()).unwrap()]);
     let mut kept = None;
-    let reading = read_stream(format!("{line}\n").as_bytes(), None, |candidate| {
+    let reading = read_stream(format!("{line}\n").as_bytes(), None, None, |candidate| {
         match finish(&candidate, MIN_DEPTH, scores_from, &list)? {
             Ok(record) => {
                 kept = Some(record);

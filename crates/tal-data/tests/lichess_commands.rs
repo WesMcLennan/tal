@@ -5,7 +5,11 @@ mod common;
 use common::samples::{blocklist, Sample, Samples};
 use common::{count_lines, filter_args, tal_data, Answer, Folder, INPUT_SHA256};
 
+use std::io::{BufRead, Read};
+
 use tal_data::buckets::bucket_path;
+use tal_data::filter::{self, Settings};
+use tal_data::input::InputFile;
 use tal_data::lichess::Reason;
 use tal_data::manifest::Manifest;
 use tal_data::point_of_view::ScoresFrom;
@@ -176,6 +180,50 @@ fn a_wrong_point_of_view_makes_the_data_invalid() {
         assert!(manifest.get("problem 1").unwrap().contains(&clue));
         assert_eq!(manifest.get("point of view found in the data"), Ok(truth.word()));
     }
+}
+
+#[test]
+fn a_wrong_point_of_view_is_noticed_early() {
+    // Lines that show clearly whose point of view the scores are from, and
+    // many more lines with a forced mate, which say nothing about it.
+    let evidence = text(&samples(8_000, ScoresFrom::White));
+    let mate = r#"{"fen":"7k/5Q2/5K2/8/8/8/8/8 w - -","evals":[{"pvs":[{"mate":1,"line":"f7g7"}],"knodes":1,"depth":9}]}"#;
+    let block = format!("{mate}\n").repeat(100_000).into_bytes();
+    let total = 8_000 + 11 * 100_000;
+    let run = |scores_from: ScoresFrom, evidence_first: bool| {
+        let folder = Folder::new(&format!("filter-early-{}", scores_from.word()));
+        blocklist().save(&folder.path("list.bin")).unwrap();
+        let settings = Settings {
+            blocklist: folder.path("list.bin"),
+            min_depth: 24,
+            scores_from,
+            seed: 7,
+            out: folder.path("buckets"),
+            input: InputFile {
+                name: "samples.jsonl.zst".to_string(),
+                date: "2026-12-02".to_string(),
+                bytes: 123_456,
+                sha256: INPUT_SHA256.to_string(),
+                lines: total,
+            },
+        };
+        // One block after the other, without holding them all in memory.
+        let mut parts = vec![block.as_slice(); 11];
+        parts.insert(if evidence_first { 0 } else { 11 }, &evidence);
+        let nothing: Box<dyn BufRead> = Box::new(std::io::empty());
+        let input = parts.into_iter().fold(nothing, |input, part| Box::new(input.chain(part)));
+        let report = filter::run(input, &settings).unwrap();
+        (report.problems, manifest(&folder, "buckets").number("lines read").unwrap())
+    };
+    // Nothing is clear yet after a million lines. That is no reason to stop.
+    assert_eq!(run(ScoresFrom::White, false), (vec![], total));
+    // The opposite of the setting is clear after a million lines. That is.
+    let (problems, lines) = run(ScoresFrom::Mover, true);
+    assert_eq!(lines, 1_000_000, "it should have stopped at the first look: {problems:?}");
+    // One problem, not two: that lines are missing is no news after this.
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("WRONG POINT OF VIEW"), "{problems:?}");
+    assert!(problems[0].ends_with("broken off after 1,000,000 lines"), "{problems:?}");
 }
 
 #[test]

@@ -11,7 +11,8 @@
 //! are from, so that one is even checked against the data while reading. If
 //! the data disagrees with the setting, or gives no clear answer, the run
 //! ends with an error and its manifest says INVALID, and `shuffle` will
-//! refuse to touch the result.
+//! refuse to touch the result. If the data clearly says the opposite of the
+//! setting, the run does not even go on to the end of the file.
 
 use std::fs;
 use std::io::BufRead;
@@ -86,7 +87,7 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     start_manifest(settings, &list, INCOMPLETE, &program).save(&manifest_path)?;
 
     let mut buckets = BucketWriter::create(&settings.out, settings.seed)?;
-    let reading = read_stream(input, None, |candidate| {
+    let reading = read_stream(input, None, Some(settings.scores_from), |candidate| {
         match finish(&candidate, settings.min_depth, settings.scores_from, &list)? {
             Ok(record) => buckets.add(&record).map(|()| None),
             Err(reason) => Ok(Some(reason)),
@@ -108,9 +109,10 @@ pub fn run(input: impl BufRead, settings: &Settings) -> Result<Report, String> {
     match &finding {
         Err(why) => problems.push(format!("the point of view of the scores is not clear: {why}")),
         Ok(found) if *found != settings.scores_from => problems.push(format!(
-            "WRONG POINT OF VIEW: the setting says '{}', but the data says the scores are from '{}'",
+            "WRONG POINT OF VIEW: the setting says '{}', but the data says the scores are from '{}'{}",
             settings.scores_from.word(),
-            found.word()
+            found.word(),
+            reading.broken_off()
         )),
         Ok(_) => {}
     }
