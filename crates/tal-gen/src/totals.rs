@@ -118,48 +118,50 @@ mod tests {
         }
     }
 
-    fn three_games() -> Totals {
+    /// White wins two of them, Black one, and one is drawn.
+    fn four_games() -> Totals {
         let mut totals = Totals::default();
         let drops = [DropReason::InCheck, DropReason::InCheck, DropReason::BlockList];
         totals.add(&report(Some(Color::White), EndReason::Checkmate, 28, &drops));
         totals.add(&report(Some(Color::Black), EndReason::Checkmate, 31, &[DropReason::MateScore]));
         totals.add(&report(None, EndReason::Repetition, 40, &[]));
+        totals.add(&report(Some(Color::White), EndReason::Checkmate, 21, &[]));
         totals
     }
 
     #[test]
-    fn three_games_add_up() {
-        let totals = three_games();
-        assert_eq!((totals.games, totals.white_wins, totals.black_wins, totals.draws), (3, 1, 1, 1));
-        assert_eq!(totals.half_moves, 99);
-        assert_eq!(totals.average_half_moves(), 33.0);
-        // 99 half-moves, of which 3 x 8 were random: 75 choices by Tal. Four
+    fn four_games_add_up() {
+        let totals = four_games();
+        assert_eq!((totals.games, totals.white_wins, totals.black_wins, totals.draws), (4, 2, 1, 1));
+        assert_eq!(totals.half_moves, 120);
+        assert_eq!(totals.average_half_moves(), 30.0);
+        // 120 half-moves, of which 4 x 8 were random: 88 choices by Tal. Four
         // of those positions were dropped.
-        assert_eq!(totals.positions_considered(), 75);
-        assert_eq!(totals.saved, 71);
-        assert_eq!(count(&totals.endings, EndReason::Checkmate), 2);
+        assert_eq!(totals.positions_considered(), 88);
+        assert_eq!(totals.saved, 84);
+        assert_eq!(count(&totals.endings, EndReason::Checkmate), 3);
         assert_eq!(count(&totals.endings, EndReason::Repetition), 1);
         assert_eq!(count(&totals.endings, EndReason::Stalemate), 0);
         assert_eq!(count(&totals.dropped, DropReason::InCheck), 2);
-        assert_eq!(count(&totals.refused_openings, Refusal::BeyondLimit), 6);
+        assert_eq!(count(&totals.refused_openings, Refusal::BeyondLimit), 8);
         totals.check().unwrap();
     }
 
     #[test]
     fn numbers_that_do_not_add_up_are_noticed() {
-        let mut lost_a_position = three_games();
+        let mut lost_a_position = four_games();
         lost_a_position.saved -= 1;
         assert!(lost_a_position.check().unwrap_err().contains("positions considered"));
 
-        let mut counted_twice = three_games();
+        let mut counted_twice = four_games();
         *counted_twice.dropped.entry(DropReason::BlockList).or_insert(0) += 1;
         assert!(counted_twice.check().is_err());
 
-        let mut no_result = three_games();
+        let mut no_result = four_games();
         no_result.draws -= 1;
-        assert!(no_result.check().unwrap_err().contains("3 games"));
+        assert!(no_result.check().unwrap_err().contains("4 games"));
 
-        let mut no_ending = three_games();
+        let mut no_ending = four_games();
         no_ending.endings.clear();
         assert!(no_ending.check().is_err());
     }

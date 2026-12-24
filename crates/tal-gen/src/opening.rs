@@ -138,25 +138,31 @@ mod tests {
     use tal_core::types::Move;
 
     /// A judge that gives prepared answers instead of searching, and remembers
-    /// which positions it was shown.
+    /// which positions it was shown. It refuses to answer if it was not told
+    /// to forget the position before.
     struct ScriptedJudge {
         answers: Vec<(Score, u32)>,
         shown: Vec<String>,
+        memory_is_empty: bool,
     }
 
     impl ScriptedJudge {
         fn new(answers: &[(Score, u32)]) -> ScriptedJudge {
-            ScriptedJudge { answers: answers.to_vec(), shown: Vec::new() }
+            ScriptedJudge { answers: answers.to_vec(), shown: Vec::new(), memory_is_empty: false }
         }
     }
 
     impl Player for ScriptedJudge {
         fn think(&mut self, game: &Game) -> Result<Thought, String> {
+            assert!(self.memory_is_empty, "asked while it still remembered something else");
+            self.memory_is_empty = false;
             let (score, depth) = *self.answers.get(self.shown.len()).ok_or("the script has run out")?;
             self.shown.push(game.position().to_fen());
             Ok(Thought { mv: Move::NULL, score, depth })
         }
-        fn forget(&mut self) {}
+        fn forget(&mut self) {
+            self.memory_is_empty = true;
+        }
     }
 
     fn cp(score: i32) -> (Score, u32) {
@@ -224,7 +230,7 @@ mod tests {
 
     #[test]
     fn random_openings_have_eight_half_moves_or_ended_early() {
-        let mut ended_early_or_at_once = 0;
+        let mut already_over = 0;
         for seed in 0..20_000 {
             let game = random_moves(&mut Rng::new(seed)).unwrap();
             let half_moves = game.past_hashes().len();
@@ -233,13 +239,12 @@ mod tests {
                 assert_eq!(game.position().fullmove_number(), 5);
             } else {
                 assert!(half_moves <= 8);
-                ended_early_or_at_once += 1;
+                already_over += 1;
             }
         }
-        // About one random opening in two thousand ends in checkmate, so this
-        // many tries must include some. Without one, the "game over" rule
-        // would never have been tried on a real random opening.
-        assert!(ended_early_or_at_once > 0);
+        // It is rare (3 of these 20,000), but it does happen, so the "game
+        // over" rule is needed.
+        assert!(already_over > 0);
     }
 
     #[test]

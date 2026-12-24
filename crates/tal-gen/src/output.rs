@@ -35,7 +35,7 @@ impl Paths {
     }
 
     /// Fails if any of the three files is already there.
-    pub fn check_free(&self) -> Result<(), String> {
+    fn check_free(&self) -> Result<(), String> {
         for path in [&self.data, &self.manifest] {
             if path.exists() {
                 return Err(format!("{} already exists. tal-gen never overwrites anything", path.display()));
@@ -61,6 +61,7 @@ pub struct Output {
 }
 
 impl Output {
+    /// Starts a new data file. Fails if anything is already there.
     pub fn create(paths: Paths) -> Result<Output, String> {
         paths.check_free()?;
         let file = create_new(&paths.part)?;
@@ -152,23 +153,24 @@ impl RunningChecksum {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use tal_core::nnue::checksum;
     use tal_core::position::Position;
 
-    /// An empty folder of its own for each test, removed afterwards.
-    struct Folder(PathBuf);
+    /// An empty folder of its own for each test, removed afterwards. (The
+    /// tests in `run.rs` use it too.)
+    pub struct Folder(PathBuf);
 
     impl Folder {
-        fn new(name: &str) -> Folder {
+        pub fn new(name: &str) -> Folder {
             let path = std::env::temp_dir().join(format!("tal-gen-output-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Folder(path)
         }
 
-        fn paths(&self) -> Paths {
+        pub fn paths(&self) -> Paths {
             Paths::new(&self.0.join("data.bin"))
         }
     }

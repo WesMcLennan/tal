@@ -19,10 +19,13 @@ use crate::retell::{all_records, retell};
 #[test]
 fn the_output_is_exactly_what_the_rules_say() {
     let folder = Folder::new("rules");
-    succeed(folder.tal_gen("selfplay --out a.bin --games 10 --seed 21 --nodes 1000 --threads 2 --no-blocklist"));
-    let expected = retell(PstEval::new, 21, 10, 1_000);
+    let summary =
+        succeed(folder.tal_gen("selfplay --out a.bin --games 10 --seed 3 --nodes 1000 --threads 2 --no-blocklist"));
+    let expected = retell(PstEval::new, 3, 10, 1_000);
     let records = folder.records("a.bin");
     assert_eq!(records, all_records(&expected));
+    let first_line = format!("10 games played, {} positions saved to a.bin\n", records.len());
+    assert!(summary.starts_with(&first_line), "{summary}");
 
     // The counts in the manifest must describe the same ten games.
     let manifest = folder.manifest("a.bin");
@@ -51,7 +54,9 @@ fn the_output_is_exactly_what_the_rules_say() {
     assert_eq!(number("positions_considered"), number("half_moves_total") - 8 * 10);
 
     // The test only means something if won, lost and drawn positions with
-    // either side to move were all among them.
+    // either side to move were all among them, and if mixing up White's and
+    // Black's wins would show.
+    assert_ne!(number("white_wins"), number("black_wins"), "choose another seed");
     for black_to_move in [false, true] {
         for result in [0, 1, 2] {
             assert!(
@@ -84,7 +89,7 @@ fn the_number_of_threads_does_not_change_a_single_byte() {
 }
 
 #[test]
-fn the_seed_and_the_number_of_positions_change_the_games() {
+fn the_seed_the_number_of_positions_and_the_memory_change_the_games() {
     let folder = Folder::new("seeds");
     let play = |name: &str, settings: &str| {
         succeed(folder.tal_gen(&format!("selfplay --out {name} {settings} --no-blocklist")));
@@ -94,6 +99,9 @@ fn the_seed_and_the_number_of_positions_change_the_games() {
     assert!(play("again", "--games 3 --seed 8 --nodes 300") == first);
     assert!(play("other-seed", "--games 3 --seed 9 --nodes 300") != first);
     assert!(play("other-nodes", "--games 3 --seed 8 --nodes 301") != first);
+    // A small memory fills up in a longer search, and then its size matters.
+    let small = play("1-megabyte", "--games 3 --seed 8 --nodes 5000 --hash 1");
+    assert!(play("2-megabytes", "--games 3 --seed 8 --nodes 5000 --hash 2") != small);
     // A longer run begins with the games of the shorter one.
     let longer = play("longer", "--games 5 --seed 8 --nodes 300");
     assert!(longer.starts_with(&first) && longer.len() > first.len());

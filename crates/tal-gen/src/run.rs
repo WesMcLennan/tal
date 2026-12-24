@@ -47,10 +47,8 @@ struct Plan<'a> {
 
 /// Does everything `tal-gen selfplay` promises. Returns a summary to print.
 pub fn selfplay(settings: &Settings) -> Result<String, String> {
-    // Whatever can be wrong with the settings should come out now, not after
-    // hours of playing.
-    let paths = Paths::new(&settings.out);
-    paths.check_free()?;
+    // Everything is opened, loaded and started before the first game, so that
+    // a mistake in the settings comes out now and not after hours of playing.
     let plan = Plan {
         settings,
         evaluation: EvalChoice::load(settings.net.as_deref())?,
@@ -59,6 +57,7 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let workers = start_workers(settings)?;
     let threads = workers.len();
     let label_name_line = workers[0].as_ref().map(|engine| engine.name_line().to_string());
+    let paths = Paths::new(&settings.out);
     let mut output = Output::create(paths.clone())?;
 
     let started = Instant::now();
@@ -141,7 +140,7 @@ fn play_all(plan: &Plan, workers: Vec<Option<LabelEngine>>, output: &mut Output)
         // The threads have their own copies. Once they have all finished,
         // nobody is left to send anything, and `collect` knows it is done.
         drop(sender);
-        collect(plan, finished, &stop, output)
+        collect(plan.settings.games, finished, &stop, output)
     })
 }
 
@@ -202,9 +201,11 @@ fn play_one(plan: &Plan, game_number: u64, label_engine: Option<&mut LabelEngine
     })
 }
 
-/// Receives finished games in any order and writes them in game order.
+/// Receives finished games in any order and writes them in game order. Sets
+/// `stop` as soon as something goes wrong, so that the other threads do not
+/// play on for hours in a run that has already failed.
 fn collect(
-    plan: &Plan,
+    games: u64,
     finished: Receiver<(u64, Result<GameReport, String>)>,
     stop: &AtomicBool,
     output: &mut Output,
@@ -241,9 +242,8 @@ fn collect(
         if last_progress.elapsed() >= PROGRESS_EVERY {
             last_progress = Instant::now();
             eprintln!(
-                "tal-gen: {} of {} games, {} positions saved, {:.0} seconds",
+                "tal-gen: {} of {games} games, {} positions saved, {:.0} seconds",
                 totals.games,
-                plan.settings.games,
                 totals.saved,
                 started.elapsed().as_secs_f64()
             );
@@ -252,9 +252,7 @@ fn collect(
 
     match problem {
         Some(problem) => Err(problem),
-        None if totals.games != plan.settings.games => {
-            Err(format!("only {} of {} games were finished", totals.games, plan.settings.games))
-        }
+        None if totals.games != games => Err(format!("only {} of {games} games were finished", totals.games)),
         None => Ok(totals),
     }
 }
@@ -293,4 +291,78 @@ fn summary(settings: &Settings, totals: &Totals, threads: usize, seconds: f64) -
         saved_per_second / threads
     ));
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Ending;
+    use crate::output::tests::Folder;
+    use tal_core::position::Position;
+    use tal_data::record::{Record, RECORD_BYTES};
+
+    // Whole runs are tested in tests/program/. Here: putting finished games in
+    // order, without depending on which thread happens to be faster.
+
+    /// A drawn game of 10 half-moves whose two records hold these scores.
+    fn game(scores: [i32; 2]) -> Result<GameReport, String> {
+        let record = |score| Record::from_position(&Position::startpos(), score, 1, 5, 2).unwrap();
+        Ok(GameReport {
+            ending: Ending { reason: EndReason::Repetition, winner: None },
+            half_moves: 10,
+            records: scores.map(record).to_vec(),
+            dropped: Vec::new(),
+            refused_openings: Vec::new(),
+        })
+    }
+
+    /// Hands the games to `collect` in the given order, as the threads would.
+    /// Returns its answer, whether it said "stop", and the scores written.
+    fn collect_all(
+        name: &str,
+        games: u64,
+        arrivals: Vec<(u64, Result<GameReport, String>)>,
+    ) -> (Result<Totals, String>, bool, Vec<i16>) {
+        let folder = Folder::new(name);
+        let paths = folder.paths();
+        let mut output = Output::create(paths.clone()).unwrap();
+        let (sender, finished) = mpsc::channel();
+        for arrival in arrivals {
+            sender.send(arrival).unwrap();
+        }
+        drop(sender);
+        let stop = AtomicBool::new(false);
+        let answer = collect(games, finished, &stop, &mut output);
+        drop(output); // Whatever is still in memory goes to the disk now.
+        let bytes = std::fs::read(&paths.part).unwrap();
+        let scores = bytes.chunks(RECORD_BYTES).map(|chunk| Record::from_bytes(chunk).unwrap().score).collect();
+        (answer, stop.load(Ordering::Relaxed), scores)
+    }
+
+    #[test]
+    fn games_are_written_in_order_however_they_arrive() {
+        let arrivals = vec![(3, game([30, 31])), (1, game([10, 11])), (0, game([0, 1])), (2, game([20, 21]))];
+        let (answer, stopped, scores) = collect_all("in-order", 4, arrivals);
+        assert_eq!(scores, [0, 1, 10, 11, 20, 21, 30, 31]);
+        let totals = answer.unwrap();
+        assert_eq!((totals.games, totals.saved, totals.draws), (4, 8, 4));
+        assert!(!stopped);
+    }
+
+    #[test]
+    fn one_failed_game_stops_the_whole_run() {
+        let failure = Err(String::from("the board caught fire"));
+        let arrivals = vec![(0, game([0, 1])), (1, failure), (2, game([20, 21]))];
+        let (answer, stopped, scores) = collect_all("failure", 1_000_000, arrivals);
+        assert_eq!(answer.unwrap_err(), "game 1: the board caught fire");
+        assert!(stopped, "the other threads would play on");
+        assert_eq!(scores, [0, 1]);
+    }
+
+    #[test]
+    fn a_missing_game_is_noticed() {
+        let (answer, _, scores) = collect_all("missing", 3, vec![(0, game([0, 1])), (2, game([20, 21]))]);
+        assert_eq!(answer.unwrap_err(), "only 1 of 3 games were finished");
+        assert_eq!(scores, [0, 1]);
+    }
 }
