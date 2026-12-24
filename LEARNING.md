@@ -28,7 +28,8 @@ Tal is split into two parts:
 - `tal`: a small program wrapped around the core that talks to chess apps.
 
 Three more programs, `tal-gen`, `tal-data` and `tal-train`, are only for making
-a neural network. You do not need them to play.
+a neural network. A fourth one, `tal-exam`, looks for Tal's weaknesses (section
+15). You do not need them to play.
 
 ## 1. The board (`bitboard.rs`, `position.rs`)
 
@@ -391,7 +392,8 @@ exchange, a score says little about the board as it stands. (In a game, the
 quiescence search of section 6 takes care of that.) Positions with a mate in
 sight or a lead of more than 20 pawns are left out too. Stockfish scores the
 rest at depth 6 or 8. `tal-data pool` then joins the games into one file, throws
-out positions that occur twice, and shuffles what is left.
+out positions that occur twice, and shuffles what is left. It also checks that
+the scores make sense: a side that is clearly ahead must usually have won.
 
 **The block-list.** Tal's test matches start from a fixed set of openings
 (section 9). If the network had studied those positions, the test would flatter
@@ -504,6 +506,24 @@ If a network passes, the gain will be labelled **training**, to keep it apart
 from gains through **code changes**. If none passes, that will be written down
 just as plainly.
 
+## 15. The grandmaster exam (`crates/tal-exam`)
+
+A match says how strong Tal is. It does not say what Tal does wrong. The exam
+looks for that. It takes one position from each of many games between
+**grandmasters** (players with chess's highest title) and lets Tal choose a move.
+Then Stockfish scores the position after Tal's move and the position after the
+grandmaster's move. The difference is called the loss here too, but it is another
+one than in section 13: it is counted in centipawns, for a single move. The
+report lists the worst cases, so that a person can see what they have in common.
+
+Three things it is not:
+
+- **It is no Elo.** Only matches decide whether one version is better.
+- **It is no training data.** An exam proves nothing if the pupil has practised
+  the questions.
+- **The judge is not perfect.** At a fixed depth, Stockfish is wrong now and then.
+  So a single case needs a second look.
+
 ## What Tal does not have yet
 
 These help other engines but are unproven for Tal. Each can be added later
@@ -569,7 +589,7 @@ until they pass their matches.
 - **Block-list**: positions that must never be used for training, because Tal is tested on them.
 - **Checksum**: a number worked out from a whole file, to notice if anything in it changes.
 - **Layer**: one of the steps a neural network takes from the position to the score.
-- **Loss**: how far the network's answers are from the teacher's. 0 is perfect.
+- **Loss**: how far the network's answers are from the teacher's. 0 is perfect. (In the exam of section 15: how much worse Tal's move is than a grandmaster's.)
 - **Manifest**: the note next to a data file that says how it was made.
 - **Mirror image**: a position with the colours swapped, the board flipped and the other player to move.
 - **NNUE**: a neural network that is quick to update when only a few pieces move.

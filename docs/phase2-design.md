@@ -68,13 +68,15 @@ Rules that apply to every part:
 | `crates/tal-data/` | Library + program `tal-data`: training records, reading the Lichess file, block-list, shuffling, joining Tal's own games into one pool | yes |
 | `crates/tal-train/` | Program `tal-train`: the trainer, export, checks | yes |
 | `crates/tal-gen/` | Program `tal-gen`: Tal plays itself to make training positions, optionally scored by Stockfish | yes |
-| `crates/build-commit.rs` | Build script shared by the three tools: finds the git commit they are built from, for their manifests | yes |
+| `crates/tal-exam/` | Program `tal-exam`: compares Tal's moves with grandmasters' moves, with Stockfish as the judge. For finding weaknesses only: no training data, no measure of strength | yes |
+| `crates/build-commit.rs` | Build script shared by the four tools: finds the git commit they are built from, for their manifests | yes |
 | `data/` | Downloads and training records (many GB) | no |
 | `training/<run>/` | One folder per training run: `config.txt`, `log.txt` kept; checkpoints not | partly |
 | `nets/` | Finished networks (`.talnet`, about 197 KB each) and `nets/README.md` | yes |
 
-(changed 24 December 2026: the rows for `net_eval.rs` and `build-commit.rs`
-are new, because the files are; `tal-data` also joins Tal's own games, 5.6)
+(changed 24 December 2026: the rows for `net_eval.rs`, `tal-exam` and
+`build-commit.rs` are new, because the files are; `tal-data` also joins Tal's own
+games, 5.6)
 
 ## 3. The network
 
@@ -410,7 +412,13 @@ result is a uniformly shuffled pool using little memory (the laptop has 8 GB).
 that `tal-gen` writes (5.7):
 
 1. Every batch must fit its own manifest. Unfinished files, damaged ones and
-   the same data given twice are refused.
+   the same data given twice are refused. The scores must make sense, too. A
+   batch is refused if a record was not scored at the depth the manifest names,
+   if a score is beyond the manifest's limit, or if the scores do not fit the
+   games: of all positions with a score of 300 centipawns or more for one side,
+   in games that were not drawn, this side must have won at least 70%. In each
+   of the first 35 batches it won 92% to 93%. With the wrong sign in front of
+   every score it would be 8%.
 2. Positions on the block-list are dropped, because a batch may be older than
    the list. Of positions that repeat, all but the first are dropped. A
    position and its mirror image count as the same. Both kinds of drop are
@@ -421,7 +429,8 @@ that `tal-gen` writes (5.7):
    the same pool, byte for byte.
 
 (changed 24 December 2026: the command is new. The Lichess commands could not
-join batches of games)
+join batches of games. The checks of the scores came last, after an audit had
+shown that a batch with every sign wrong was accepted)
 
 The validation set here is whole batches (whole files, each with its own seed)
 that are never part of the training data. `--validation-files N` keeps apart
@@ -450,10 +459,17 @@ a pool of Tal's own games there are none, since repeats are dropped. The
 trainer refuses a pool that does not fit its manifest (`status`, `bytes`,
 `sha256`). It also reads the line `validation set, records at the end: N`
 there: N is the default for its setting `--val`, and a number that would mix
-the validation set with the training examples is refused.
+the validation set with the training examples is refused. So is a pool whose
+last N records do not have the checksum on the line `validation set, sha256 of
+these records`.
+
+For every batch, the manifest of a pool of Tal's own games also names the commit
+of the program that made it ("not recorded" for the first 11 batches), the
+evaluation Tal played with, and the checksum of the block-list that was used. If
+the scores come from more than one teacher, the report has a warning.
 (changed 24 December 2026: the name and the lines were not fixed before. The
 size of the validation set had to be copied by hand, and a wrong number went
-unnoticed)
+unnoticed. A pool did not say which program had made its batches)
 
 ### 5.7 Second source: Tal's own games (`tal-gen`)
 
@@ -571,6 +587,10 @@ anybody noticing)
   commit and the checksum of the program, and a copy of the `MANIFEST.txt` in
   the data's folder. A new run must name `--blocklist` (it does not start if a
   test position is in the data) or say `--no-blocklist`.
+  A line that begins with `# WARNING` says what cannot be trusted about the run,
+  for example its validation loss. The trainer goes on all the same, because small
+  trials cause such warnings on purpose. So look for these lines before a network
+  is exported.
   (changed 24 December 2026: the record of a run has to say everything that is
   needed to repeat it, and nobody should train on test positions by accident)
 - **Baseline:** `tal-train baseline` prints the validation loss of the

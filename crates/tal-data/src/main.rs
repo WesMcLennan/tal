@@ -146,7 +146,9 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
   given at once. Their order does not matter: they are sorted by name.
 
   * Every batch must fit the manifest next to it. Files that are not finished
-    (.part), damaged, or given twice are refused.
+    (.part), damaged, or given twice are refused. So are scores that make no
+    sense: from another depth than the manifest says, beyond its limit, or not in
+    line with how the games ended.
   * Positions on the block-list are dropped. A batch may be older than the list.
   * Repeated positions are dropped, all but the first. A position and its
     mirror image count as the same, because the network cannot tell them apart.

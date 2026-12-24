@@ -75,6 +75,7 @@ message.
 | `crates/tal-data` | Prepares training data: reads positions scored by Stockfish, keeps the test openings out, joins and shuffles. |
 | `crates/tal-gen` | Tal plays itself to make training positions. Another engine, such as Stockfish, can score them. |
 | `crates/tal-train` | Trains a small neural network and writes the file the engine reads. |
+| `crates/tal-exam` | The "grandmaster exam": looks for positions where Tal's move is worse than the move a grandmaster played, with Stockfish as the judge. It does not measure strength, and its positions are never used for training. |
 | `scripts/` | Building, checking and running matches. |
 | `matches/` | Settings for every test match, saved before the match is played. |
 | `results/` | The games (PGN), settings and summary of every recorded match. |

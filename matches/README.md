@@ -234,6 +234,15 @@ twice, engine options the engine does not have, and values it does not allow.
 fastchess would leave such an option out and play on. A typing mistake must not
 quietly change a match.
 
+It also refuses
+
+- a match whose settings file was changed after the match had started. A result
+  counts only for the settings it was played with;
+- a match that has a result here but was finished on another copy of the project.
+  It is not played a second time;
+- any match while `scripts/gen-selfplay-chain.sh` makes training data, because
+  that slows both engines down. The message says how to stop it.
+
 It says why on the screen. The scripts that play several matches in a row
 (`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
 `run-net-experiment.sh`) write into their log why a match could not be played,
