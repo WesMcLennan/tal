@@ -37,7 +37,8 @@ fn seven_games() -> String {
     [
         format!("[Event \"Town \\\"Cup\\\"\"]\n[Result \"1-0\"]\n[WhiteTitle \"GM\"]\n[BlackTitle \"IM\"]\n\n{}1-0", moves(80)),
         format!(
-            "[Event \"Masters | A\"]\n[Site \"Rīga, Latvia\"]\n[Date \"2026.11.03\"]\n[Round \"3.1\"]\n\
+            "[Event \"Round 3: Petrova - Bērziņš\"]\n[BroadcastName \"Masters | A\"]\n\
+             [Site \"Rīga, Latvia\"]\n[Date \"2026.11.03\"]\n[Round \"3.1\"]\n\
              [White \"Petrova, Anna\"]\n[Black \"Bērziņš, Jānis\"]\n[Result \"1/2-1/2\"]\n[WhiteElo \"2650\"]\n\
              [WhiteTitle \"GM\"]\n[BlackElo \"2701\"]\n[BlackTitle \"GM\"]\n[TimeControl \"90+30\"]\n\
              [Variant \"Standard\"]\n[GameURL \"https://lichess.org/broadcast/masters/round-3/x/y\"]\n\n{}1/2-1/2",

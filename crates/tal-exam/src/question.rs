@@ -43,6 +43,7 @@ pub const COLUMNS: [&str; 13] = [
 /// says nothing, there is a `?`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameInfo {
+    /// The tournament.
     pub event: String,
     pub round: String,
     pub white: String,
@@ -61,10 +62,15 @@ pub struct GameInfo {
 impl GameInfo {
     /// Collects the facts from a game's tags. A tag that is given twice is an
     /// error: we could not know which one is right.
+    ///
+    /// The name of the tournament belongs into the tag Event. But in the
+    /// broadcasts of Lichess that holds the round and the two players, and the
+    /// tournament has a tag of its own, BroadcastName.
     pub fn from_tags(game: &GameText) -> Result<GameInfo, String> {
         let fact = |tag: &str| game.tag(tag).map(|value| tidy(value.unwrap_or("")));
+        let tournament = game.tag("BroadcastName")?.or(game.tag("Event")?);
         Ok(GameInfo {
-            event: fact("Event")?,
+            event: tidy(tournament.unwrap_or("")),
             round: fact("Round")?,
             white: fact("White")?,
             white_rating: fact("WhiteElo")?,
@@ -227,7 +233,7 @@ pub mod tests {
                     [White \"Ann\tB\"]\n[Black \"\"]\n[WhiteElo \"2650\"]\n[TimeControl \"3+2\"]\n\
                     [GameURL \"https://lichess.org/x\"]\n\n1. e4 *";
         let game = PgnReader::new(text.as_bytes()).next_game().unwrap().unwrap();
-        let expected = GameInfo {
+        let mut expected = GameInfo {
             event: "Cup | \"A\"".to_string(),
             round: "3.1".to_string(),
             white: "Ann B".to_string(),
@@ -239,6 +245,12 @@ pub mod tests {
             site: "Riga".to_string(),
             link: "https://lichess.org/x".to_string(),
         };
+        assert_eq!(GameInfo::from_tags(&game).as_ref(), Ok(&expected));
+
+        // The way Lichess does it.
+        let text = text.replace("[Round", "[BroadcastName \"Tal Memorial\"]\n[Round");
+        let game = PgnReader::new(text.as_bytes()).next_game().unwrap().unwrap();
+        expected.event = "Tal Memorial".to_string();
         assert_eq!(GameInfo::from_tags(&game), Ok(expected));
 
         let twice = "[White \"Ann\"]\n[White \"Bob\"]\n\n1. e4 *";
