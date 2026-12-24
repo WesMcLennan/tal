@@ -22,19 +22,25 @@
 //! * `settings` - the settings of a run and their defaults
 //! * `checkpoint` - saving a run after every pass, so it can go on later
 //! * `data`     - the data file: splitting, checking, reading in random order
+//! * `validation` - measuring how well something predicts the teacher
+//! * `export`   - rounding the weights and writing the engine's network file
+//! * `check`    - do the trainer and the engine agree?
 //! * `artificial` - made-up data for testing the trainer, never for real use
 
 #![forbid(unsafe_code)]
 
 pub mod artificial;
+pub mod check;
 pub mod checkpoint;
 pub mod data;
+pub mod export;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
 pub mod settings;
 pub mod trainer;
+pub mod validation;
 
 #[cfg(test)]
 mod testing;
