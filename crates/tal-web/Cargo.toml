@@ -1,0 +1,15 @@
+[package]
+name = "tal-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tal for web browsers: a few functions that a web page can call once this crate is compiled to WebAssembly."
+
+[lib]
+# "cdylib" is the kind of file a browser can load (tal_web.wasm). "rlib" is an
+# ordinary Rust library, so that the tests can call the very same functions.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tal-core = { path = "../tal-core" }
