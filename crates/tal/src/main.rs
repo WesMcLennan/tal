@@ -7,20 +7,23 @@
 //!
 //! All the chess thinking lives in the `tal-core` crate. This file only does
 //! what the core is not allowed to do: read and write text, run the search on
-//! a second thread (so we can still hear "stop" while thinking), and read the
-//! clock.
+//! a second thread (so we can still hear "stop" while thinking), read the
+//! clock, and read a neural network from a file.
 
-use std::io::{self, BufRead};
+use std::fs::File;
+use std::io::{self, BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tal_core::eval::{Evaluator, PstEval};
+use tal_core::eval::{AnyEval, Evaluator};
 use tal_core::game::Game;
+use tal_core::net_eval::{NetEval, Workload};
+use tal_core::nnue::{Network, FILE_BYTES};
 use tal_core::perft::perft_divide;
 use tal_core::position::Position;
-use tal_core::search::{Limits, Score, SearchControl, SearchReport, Searcher};
+use tal_core::search::{Features, Limits, Score, SearchControl, SearchReport, Searcher};
 use tal_core::timeman::{allocate, Clock};
 use tal_core::types::Color;
 
@@ -28,6 +31,14 @@ const NAME: &str = concat!("Tal ", env!("CARGO_PKG_VERSION"));
 const AUTHOR: &str = "The Tal authors";
 const DEFAULT_HASH_MB: usize = 16;
 const DEFAULT_OVERHEAD_MS: u64 = 20;
+
+/// Printed when the command line makes no sense.
+const USAGE: &str = "\
+usage:
+  tal                                      talk UCI (this is what chess apps do)
+  tal bench [depth] [--net <file.talnet>]  search fixed positions, count and time them
+  tal perft [depth]                        count the positions reachable from the start
+  tal \"<command>\" \"<command>\" ...        run UCI commands, then exit";
 
 /// Gives the search its clock and its "please stop" signal.
 struct Control {
@@ -44,9 +55,20 @@ impl SearchControl for Control {
     }
 }
 
+/// What became of one line of input.
+enum Outcome {
+    Done,
+    Quit,
+    /// Nothing was done, because the line made no sense. The text says why.
+    NotUnderstood(String),
+}
+
 struct Engine {
     game: Game,
-    searcher: Arc<Mutex<Searcher<PstEval>>>,
+    searcher: Arc<Mutex<Searcher<AnyEval>>>,
+    /// The evaluation in use, in words. For a network: which file, and its
+    /// checksum.
+    eval_label: String,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     overhead_ms: u64,
@@ -58,9 +80,12 @@ struct Engine {
 
 impl Engine {
     fn new() -> Engine {
+        let eval = AnyEval::default();
+        let eval_label = eval.name().to_string();
         Engine {
             game: Game::startpos(),
-            searcher: Arc::new(Mutex::new(Searcher::new(PstEval::new(), DEFAULT_HASH_MB))),
+            searcher: Arc::new(Mutex::new(Searcher::new(eval, DEFAULT_HASH_MB))),
+            eval_label,
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
             overhead_ms: DEFAULT_OVERHEAD_MS,
@@ -76,9 +101,9 @@ impl Engine {
         }
     }
 
-    fn handle(&mut self, line: &str, received: Instant) -> bool {
+    fn handle(&mut self, line: &str, received: Instant) -> Outcome {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(&command) = tokens.first() else { return true };
+        let Some(&command) = tokens.first() else { return Outcome::Done };
         match command {
             "uci" => {
                 println!("id name {NAME}");
@@ -86,6 +111,9 @@ impl Engine {
                 println!("option name Hash type spin default {DEFAULT_HASH_MB} min 1 max 1024");
                 println!("option name Threads type spin default 1 min 1 max 1");
                 println!("option name Move Overhead type spin default {DEFAULT_OVERHEAD_MS} min 0 max 1000");
+                // The path of a neural network file. Empty: the hand-typed
+                // evaluation.
+                println!("option name EvalFile type string default <empty>");
                 println!("option name UseQuiescence type check default true");
                 println!("option name UseHashTable type check default true");
                 println!("option name UseMoveOrdering type check default true");
@@ -110,13 +138,13 @@ impl Engine {
                 self.game = Game::startpos();
                 self.position_ok = true;
             }
-            "setoption" => self.set_option(&tokens),
+            "setoption" => return self.set_option(line),
             "position" => self.set_position(&tokens),
             "go" => self.go(&tokens, received),
             "stop" => self.stop.store(true, Ordering::Relaxed),
             "quit" => {
                 self.finish_search();
-                return false;
+                return Outcome::Quit;
             }
             // Two extras that are not part of UCI but help when debugging.
             "d" => {
@@ -126,34 +154,35 @@ impl Engine {
                 println!("hash {:016x}", pos.hash());
             }
             "eval" => {
-                let mut eval = PstEval::new();
-                let score = eval.evaluate(self.game.position());
-                println!("static evaluation ({}): {score} centipawns for the side to move", eval.name());
-            }
-            "bench" => {
+                // A running search is using the evaluation, so end it first.
                 self.finish_search();
-                let depth = tokens.get(1).and_then(|t| t.parse().ok()).unwrap_or(BENCH_DEPTH);
-                let features = self.searcher.lock().unwrap().features;
-                bench(depth, features);
+                let score = self.searcher.lock().unwrap().eval.evaluate(self.game.position());
+                println!("static evaluation ({}): {score} centipawns for the side to move", self.eval_label);
             }
-            // The UCI rules say to ignore anything we do not understand.
-            _ => {}
+            "bench" => match tokens.get(1).map_or(Ok(BENCH_DEPTH), |text| read_depth(text)) {
+                Ok(depth) => self.bench(depth),
+                Err(problem) => return Outcome::NotUnderstood(format!("bench not run: {problem}")),
+            },
+            _ => return Outcome::NotUnderstood(format!("unknown command '{command}'")),
         }
-        true
+        Outcome::Done
     }
 
-    fn set_option(&mut self, tokens: &[&str]) {
-        // Form: setoption name <name, may contain spaces> value <value>
-        let Some(name_at) = tokens.iter().position(|&t| t == "name") else { return };
-        let value_at = tokens.iter().position(|&t| t == "value").unwrap_or(tokens.len());
-        if value_at <= name_at {
-            return;
-        }
-        let name = tokens[name_at + 1..value_at].join(" ").to_lowercase();
-        let value = tokens.get(value_at + 1..).map(|v| v.join(" ")).unwrap_or_default();
-        let as_bool = value.eq_ignore_ascii_case("true");
+    fn set_option(&mut self, line: &str) -> Outcome {
+        let Some((name, value)) = parse_set_option(line) else {
+            return Outcome::NotUnderstood(format!(
+                "'{line}' does not have the form 'setoption name <name> value <value>'"
+            ));
+        };
 
+        // An option never changes in the middle of a search: end it first.
         self.finish_search();
+        if name == "evalfile" {
+            self.choose_evaluation(value);
+            return Outcome::Done;
+        }
+
+        let as_bool = value.eq_ignore_ascii_case("true");
         let mut searcher = self.searcher.lock().unwrap();
         match name.as_str() {
             "hash" => {
@@ -174,8 +203,55 @@ impl Engine {
             "usereversefutility" => searcher.features.reverse_futility = as_bool,
             "useaspiration" => searcher.features.aspiration = as_bool,
             "usesee" => searcher.features.see = as_bool,
-            _ => {}
+            // Listed because chess apps expect it. 1 is the only choice.
+            "threads" => {}
+            _ => return Outcome::NotUnderstood(format!("there is no option called '{name}'")),
         }
+        Outcome::Done
+    }
+
+    /// Switches to the network in the file at `path`, or back to the
+    /// hand-typed evaluation if `path` is empty or the word `<empty>`.
+    ///
+    /// If the file is missing or no good, the whole program stops, loudly and
+    /// on purpose. Carrying on with the other evaluation would be much worse:
+    /// a match would be played, look normal, and say nothing about the
+    /// network it was meant to test.
+    ///
+    /// No search may be running when this is called.
+    fn choose_evaluation(&mut self, path: &str) {
+        let (eval, label) = if path.is_empty() || path == "<empty>" {
+            let eval = AnyEval::default();
+            let label = eval.name().to_string();
+            (eval, label)
+        } else {
+            match load_network(path) {
+                Ok(net_eval) => {
+                    let checksum = net_eval.network().file_checksum();
+                    let label = format!("network {path}, checksum {checksum:016x}");
+                    (AnyEval::Net(Box::new(net_eval)), label)
+                }
+                Err(problem) => give_up(&format!("cannot use the network {path}: {problem}")),
+            }
+        };
+
+        let mut searcher = self.searcher.lock().unwrap();
+        searcher.eval = eval;
+        // The hash table is full of scores the old evaluation gave. Mixed with
+        // scores from the new one they would be nonsense, so forget them all.
+        // (The rest of what a search remembers is wiped whenever one starts.)
+        searcher.new_game();
+        drop(searcher);
+
+        self.eval_label = label;
+        println!("info string evaluation: {}", self.eval_label);
+    }
+
+    /// Runs `bench` with the switches and the evaluation now in use.
+    fn bench(&mut self, depth: u32) {
+        self.finish_search();
+        let searcher = self.searcher.lock().unwrap();
+        run_bench(depth, searcher.features, searcher.eval.fresh(), self.eval_label.clone());
     }
 
     fn set_position(&mut self, tokens: &[&str]) {
@@ -321,6 +397,76 @@ impl Engine {
     }
 }
 
+/// Splits a text after its first word. What follows the word comes back
+/// exactly as it was written, spaces included.
+fn split_first_word(text: &str) -> (&str, &str) {
+    let text = text.trim_start();
+    text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()))
+}
+
+/// Takes `setoption name <name> value <value>` apart. `None` if the line does
+/// not have that form.
+///
+/// The name comes back in lower case, because in UCI upper and lower case mean
+/// the same in option names. The value comes back exactly as written, apart
+/// from spaces before and after it. It may be the path of a file, and a path
+/// can contain spaces, even two in a row.
+fn parse_set_option(line: &str) -> Option<(String, &str)> {
+    let (_setoption, rest) = split_first_word(line);
+    let (keyword, mut rest) = split_first_word(rest);
+    if keyword != "name" {
+        return None;
+    }
+    let mut name: Vec<String> = Vec::new();
+    loop {
+        let (word, after) = split_first_word(rest);
+        rest = after;
+        if word.is_empty() || word == "value" {
+            break;
+        }
+        name.push(word.to_lowercase());
+    }
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.join(" "), rest.trim()))
+}
+
+/// Reads a search depth: a whole number, 1 or more.
+fn read_depth(text: &str) -> Result<u32, String> {
+    match text.parse() {
+        Ok(depth) if depth >= 1 => Ok(depth),
+        _ => Err(format!("'{text}' is not a depth (a whole number, 1 or more)")),
+    }
+}
+
+/// Reads a network file and gets the network ready for play.
+fn load_network(path: &str) -> Result<NetEval, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    // Read at most one byte more than a network file has. That is enough to
+    // notice a file that is too long, and it means that a wrong path (say, 20
+    // GB of training data) cannot fill the computer's memory.
+    let mut bytes = Vec::new();
+    file.take(FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > FILE_BYTES {
+        return Err(format!("a network file must be exactly {FILE_BYTES} bytes, and this one is longer"));
+    }
+    NetEval::new(Network::from_bytes(&bytes)?)
+}
+
+/// Says what is wrong and ends the program with a failure code.
+///
+/// The message goes out twice: as a UCI line, where a chess app or referee
+/// looks, and on standard error, where people and scripts look.
+fn give_up(problem: &str) -> ! {
+    println!("info string ERROR: {problem}");
+    // Text for standard output can wait in a buffer. Push it out now, because
+    // nothing else will be printed after it.
+    let _ = io::stdout().flush();
+    eprintln!("tal: ERROR: {problem}");
+    std::process::exit(1);
+}
+
 fn print_info(report: &SearchReport) {
     let score = match report.score {
         Score::Centipawns(cp) => format!("cp {cp}"),
@@ -380,13 +526,19 @@ impl SearchControl for BenchControl {
 /// make Tal faster must leave it exactly the same. A change to how Tal
 /// thinks will alter it, and the new number goes in the commit message, so
 /// anyone can check they built the same engine.
-fn bench(depth: u32, features: tal_core::search::Features) {
+///
+/// The total also depends on the evaluation, because the scores decide which
+/// lines get skipped. So the first line says which evaluation was used.
+/// `eval_label` is what to call it.
+fn run_bench(depth: u32, features: Features, eval: AnyEval, eval_label: String) {
     let worker = thread::Builder::new()
         .name(String::from("bench"))
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
+            println!("evaluation: {eval_label}");
             let started = Instant::now();
             let mut total: u64 = 0;
+            let mut workload = Workload::default();
             for fen in BENCH_POSITIONS {
                 let pos = match Position::from_fen(fen) {
                     Ok(pos) => pos,
@@ -397,7 +549,7 @@ fn bench(depth: u32, features: tal_core::search::Features) {
                 };
                 // A fresh searcher each time, so one position cannot help
                 // or hinder the next and the count never depends on order.
-                let mut searcher = Searcher::new(PstEval::new(), DEFAULT_HASH_MB);
+                let mut searcher = Searcher::new(eval.fresh(), DEFAULT_HASH_MB);
                 searcher.features = features;
                 let limits = Limits { depth: Some(depth), ..Limits::default() };
                 let control = BenchControl { start: Instant::now() };
@@ -405,36 +557,94 @@ fn bench(depth: u32, features: tal_core::search::Features) {
                 let best = result.best_move.map_or(String::from("none"), |mv| mv.to_string());
                 println!("{:>12} nodes  best {best:<6} {fen}", result.nodes);
                 total += result.nodes;
+                if let AnyEval::Net(net_eval) = &searcher.eval {
+                    let part = net_eval.workload();
+                    workload.updates += part.updates;
+                    workload.recounts += part.recounts;
+                    workload.changed_inputs += part.changed_inputs;
+                }
             }
             let ms = started.elapsed().as_millis().max(1) as u64;
+            if let AnyEval::Net(_) = &eval {
+                println!("{}", describe_workload(&workload));
+            }
             println!("depth {depth}");
             println!("total {total} nodes");
             println!("time {ms} ms, {} nodes per second", total * 1000 / ms);
         })
         .expect("could not start the bench thread");
-    let _ = worker.join();
+    worker.join().expect("the bench thread crashed");
+}
+
+/// How much work the network did, for the end of `bench`: how often it could
+/// update the last position's totals, and how often it had to start again.
+fn describe_workload(workload: &Workload) -> String {
+    let scores = workload.updates + workload.recounts;
+    let percent = |part: u64| 100.0 * part as f64 / scores.max(1) as f64;
+    format!(
+        "network scores {scores}: {:.3}% by updating ({:.2} inputs changed on average), {:.3}% counted from scratch",
+        percent(workload.updates),
+        workload.changed_inputs as f64 / workload.updates.max(1) as f64,
+        percent(workload.recounts),
+    )
+}
+
+/// Does what the command line asks, without waiting for typed input. See
+/// `USAGE`. An error means the command line made no sense.
+fn run_arguments(engine: &mut Engine, args: &[String]) -> Result<(), String> {
+    let commands: Vec<String> = match args[0].as_str() {
+        "bench" => {
+            let mut depth = None;
+            let mut net = None;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                if arg == "--net" && net.is_none() {
+                    let path = rest.next().filter(|path| !path.trim().is_empty());
+                    net = Some(path.ok_or("--net needs the path of a network file after it")?);
+                } else if depth.is_none() && !arg.starts_with('-') {
+                    depth = Some(read_depth(arg)?);
+                } else {
+                    return Err(format!("bench does not know what to do with '{arg}'"));
+                }
+            }
+            if let Some(path) = net {
+                engine.choose_evaluation(path);
+            }
+            engine.bench(depth.unwrap_or(BENCH_DEPTH));
+            return Ok(());
+        }
+        "perft" => {
+            if let Some(extra) = args.get(2) {
+                return Err(format!("perft does not know what to do with '{extra}'"));
+            }
+            let depth = args.get(1).map_or(Ok(5), |text| read_depth(text))?;
+            vec![format!("go perft {depth}")]
+        }
+        _ => args.to_vec(),
+    };
+
+    for command in commands {
+        match engine.handle(&command, Instant::now()) {
+            Outcome::Done => {}
+            Outcome::Quit => break,
+            Outcome::NotUnderstood(problem) => return Err(problem),
+        }
+        // Let a search started by this command finish on its own.
+        if let Some(worker) = engine.worker.take() {
+            let _ = worker.join();
+        }
+    }
+    Ok(())
 }
 
 fn main() {
     let mut engine = Engine::new();
 
-    // Convenience: `tal perft 5` or `tal "position startpos" "go depth 8"`
-    // runs the given commands and exits, without typing them in.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        let commands: Vec<String> = if args[0] == "perft" {
-            vec![format!("go perft {}", args.get(1).map(String::as_str).unwrap_or("5"))]
-        } else if args[0] == "bench" {
-            vec![args.join(" ")]
-        } else {
-            args
-        };
-        for command in commands {
-            engine.handle(&command, Instant::now());
-            // Let a search started by this command finish on its own.
-            if let Some(worker) = engine.worker.take() {
-                let _ = worker.join();
-            }
+        if let Err(problem) = run_arguments(&mut engine, &args) {
+            eprintln!("tal: {problem}\n{USAGE}");
+            std::process::exit(2);
         }
         return;
     }
@@ -452,8 +662,12 @@ fn main() {
         }
         let received = Instant::now();
         let line = String::from_utf8_lossy(&bytes);
-        if !engine.handle(line.trim(), received) {
-            return;
+        match engine.handle(line.trim(), received) {
+            Outcome::Done => {}
+            Outcome::Quit => return,
+            // UCI says to carry on after a line we do not understand. Saying
+            // so helps whoever is looking for a typing mistake.
+            Outcome::NotUnderstood(problem) => println!("info string {problem}"),
         }
     }
     // The app closed our input without saying "quit": shut down cleanly.
