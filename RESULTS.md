@@ -25,7 +25,7 @@ played. Every game is in `results/<match>/games.pgn`.
 
 ## Matches
 
-All played on 23 December 2026 on an Apple A18 Pro laptop, two games at a
+Played on 23 and 24 December 2026 on an Apple A18 Pro laptop, two games at a
 time, with fastchess 1.8.3 as referee. Times are "seconds + seconds added per
 move" for each side. W / D / L is wins, draws and losses for the first engine.
 Each row's numbers are copied by script from `results/<match>/summary.json`.
@@ -123,9 +123,10 @@ on the same laptop. They took processor time from both engines.
   happened, and level 1600 is replayed with identical settings
   (`matches/ladder-sf1600-fast-replay.conf`) on an otherwise idle laptop. The
   replay is the result that counts, whichever way it comes out.
-- The first 5 games of the 1800 match were also played while helpers were
-  running, before the ladder was paused at 03:10. The full account of that
-  match's pauses is given with its result.
+- The first games of the 1800 match (4 that count, and a fifth that was cut
+  off and played again later) were also played while helpers were running,
+  before the ladder was paused at 03:10. The full account is given with that
+  match's result below.
 - The 20-game trial and the second and third feature checks were also played
   while helper chats were working on the laptop (see the note above about
   the hash-table match). Tal's speed in the trial was about 15% lower than in
@@ -154,3 +155,52 @@ Level 1600, replay: **this is the result that counts for the ladder.**
   matches are played with nothing else going on.
 - The two runs agree: 87.0% here, 87.5% in the quiet first 80 games of
   the first run, 85.2% for the first run as a whole.
+
+Level 1800: **counts for the ladder. Its first 10 games were played the
+evening before, 4 of them on a busy laptop.**
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `v0.1.0-vs-sf19-elo1800-fast` | Stockfish 19, `UCI_Elo` 1800 | 10+0.1 | 200 | 145 / 12 / 43 | 75.5% | +196 (95% interval +145 to +254) |
+
+- Tal scored 75.5% against Stockfish 19 set to 1800 at time control 10+0.1.
+  This measures v0.1.0 as it was built. No code change and no training is
+  being tested here.
+- No crashes, illegal moves or losses on time by either engine. Our count of
+  the saved games agrees with the referee's own count.
+- Score above 70%, so by the rule fixed in advance the ladder goes on to 2000.
+- **Played in three sittings, stated plainly.** The ladder was paused twice:
+  at 03:10 to replay level 1600, and from 04:03 to 11:31 so that helper
+  programs could build Phase 2 (helpers and matches must not share the
+  laptop). Each time the referee carried on from its saved state, with the
+  same seed and the same openings. One game that the first pause cut off was
+  played again, as the referee's rule is. Its first version is still in
+  `games.pgn` and does not count.
+
+  | Games | Played | W / D / L | Score | Tal's speed | Stockfish's speed |
+  |---|---|---|---|---|---|
+  | 1 to 4 | 24 Dec 03:09 to 03:10 | 2 / 1 / 1 | 62.5% | 4.83 | 0.275 |
+  | 5 to 10 | 24 Dec 04:01 to 04:03 | 3 / 0 / 3 | 50.0% | 6.00 | 0.401 |
+  | 11 to 200 | 24 Dec 11:31 to 12:11 | 140 / 11 / 39 | 76.6% | 6.70 | 0.442 |
+  | All 200 |  | 145 / 12 / 43 | 75.5% | 6.64 | 0.437 |
+
+  Speed is millions of positions searched per second, worked out from the
+  saved games by `scripts/match-parts.py`. Games 1 to 4 were played while
+  helpers were still running, and the table shows it: both engines were
+  clearly slower than overnight.
+- Without the first 10 games the score would be 76.6%. With them it is 75.5%.
+  Both are above 70%, so the pauses did not decide the step to 2000. The
+  result that counts is the one for all 200 games: nobody gets to pick the
+  part that looks better.
+- Speed check in blocks of 20 games (`scripts/report-match.py`): none of
+  Tal's ten blocks was more than 10% away from its median. Five of
+  Stockfish's ten were, in both directions (from 11.7% slower to 25.4%
+  faster), while Tal's speed did not move with them. The first block holds
+  the ten evening games; it is Tal's slowest block and one of Stockfish's two
+  slowest. For the rest, our reading, which is not a measurement: both
+  engines play the same games on the same laptop at the same time, so a busy
+  laptop would slow both. Weakened Stockfish searches very little, and much
+  faster when few pieces are left, so its swings most likely come from the
+  positions.
+- `python3 -I scripts/report-match.py v0.1.0-vs-sf19-elo1800-fast` prints the
+  full account: programs, fingerprints, settings and every block's speed.
