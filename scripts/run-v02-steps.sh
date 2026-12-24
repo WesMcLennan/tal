@@ -125,10 +125,12 @@ CONF
     # Commit the settings if they are not committed yet (also covers a run
     # that was interrupted between writing the file and committing it).
     if [ -n "$(git status --porcelain -- "$conf")" ]; then
-        git add "$conf"
         tries=0
-        until git commit -q -m "Settings for $id, saved before the match" \
-            -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
+        # While another git command is at work in this folder, neither of these
+        # two can do anything. So both are tried again.
+        until git add "$conf" &&
+            git commit -q -m "Settings for $id, saved before the match" \
+                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
             tries=$((tries + 1))
             [ "$tries" -lt 5 ] || { say "could not commit $conf"; exit 3; }
             sleep 5

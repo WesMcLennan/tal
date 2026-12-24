@@ -236,6 +236,9 @@ above and change none of its rules.
   then the slow ladder match, then v0.2 steps 3 to 5
   (`scripts/run-night-chain.sh`). The order is not a match setting: every
   match uses its own frozen builds, its own seed and the same test openings.
+  That night ended in the morning of the 24th. What had not been played by
+  then, the slow ladder match and v0.2 steps 3 to 5, has its place in the plan
+  below.
 
 ## The plan for the search steps on top of the network (fixed on 24 December 2026, before any of these games)
 
@@ -262,12 +265,16 @@ again with the network. To spend the laptop's hours once and not twice:
   12 hours. It goes last so that it cannot hold up the others.
 - A test the old plan did not have comes first: the join.
 
-Nothing here tests the network again. Every match has the same kept network
-(attempt 1, `nets/tal-r1-a1.talnet`) in the same frozen program
-(`builds/tal-p2r1`) on both sides. A gain found here is a **code change**.
+Nothing here tests the network again. In the join and the three steps both
+sides have the same kept network (attempt 1, `nets/tal-r1-a1.talnet`) in the
+same frozen program (`builds/tal-p2r1`), so a gain found there is a **code
+change**. In the candidate's ladder only Tal has them. If the join passed, a
+difference between that ladder and the one of v0.1.0 comes from **training**
+and **code change** together, and these matches do not tell the two apart.
 
 **J. The join** (`v0.2-net-join`): null-move pruning and late-move
-reductions both on, against both off. One test for the two together.
+reductions both on, against both off. One test for the two together: a pass
+says that together they help, not that each of them does.
 
 **Step 3, reverse futility pruning** (`v0.2-net-step3-rfp`), then **step 5,
 static exchange evaluation** (`v0.2-net-step5-see`), then **step 4,
@@ -355,8 +362,10 @@ It also refuses
 
 It says why on the screen. The scripts that play several matches in a row
 (`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
-`run-net-experiment.sh`) write into their log why a match could not be played,
-and stop with exit code 4.
+`run-net-experiment.sh`, `run-v02-net.sh`) write into their log why a match
+could not be played, and stop with exit code 4. `run-evening-queue.sh` then
+runs the same script again, twice at most, and the match carries on where it
+was.
 
 ## What each setting means
 

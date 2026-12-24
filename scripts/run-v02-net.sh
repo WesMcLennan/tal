@@ -9,6 +9,8 @@
 #   rfp         step 3: reverse futility pruning
 #   see         step 5: static exchange evaluation
 #   aspiration  step 4: aspiration windows
+#   check       plays nothing. Looks whether all that the other parts need is
+#               there and is the right thing.
 #
 # usage:   scripts/run-v02-net.sh <part> [<part> ...]
 # example: scripts/run-v02-net.sh join ladder rfp see
@@ -17,6 +19,11 @@
 # results/, so the parts may be run by separate commands, and an interrupted
 # part carries on when the same command is run again. A part refuses to start
 # before the parts it depends on have a result.
+#
+# How it ends (the exit code): 0 when everything asked for is finished, 1 when
+# it has a reason not to go on, which is in the log. After 3 (git could not
+# save the settings of a match) and 4 (a match could not be played to the end)
+# the same command can simply be run again.
 #
 # Every match here has the same frozen program and the same kept network on
 # both sides (in the ladder: on Tal's side). Nothing here tests the network
@@ -30,13 +37,13 @@ source scripts/env.sh
 source scripts/play.sh
 
 usage() {
-    echo "usage: scripts/run-v02-net.sh <part> [<part> ...]   parts: join ladder rfp see aspiration" >&2
+    echo "usage: scripts/run-v02-net.sh <part> [<part> ...]   parts: join ladder rfp see aspiration check" >&2
     exit 2
 }
 [ "$#" -ge 1 ] || usage
 for part in "$@"; do
     case "$part" in
-        join | ladder | rfp | see | aspiration) ;;
+        join | ladder | rfp | see | aspiration | check) ;;
         *)
             echo "Unknown part '$part'." >&2
             usage
@@ -55,6 +62,8 @@ stop() {
 }
 field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# Is this file in git, and exactly as it is here?
+in_git() { git ls-files --error-unmatch "$1" >/dev/null 2>&1 && git diff --quiet HEAD -- "$1"; }
 
 # ---- what plays, fixed by the plan
 
@@ -73,7 +82,8 @@ JOIN_SWITCHES="UseNullMove UseLateMoveReductions"
 STEPS="3:rfp:UseReverseFutility:303 5:see:UseSee:305 4:aspiration:UseAspiration:304"
 LADDER_LEVELS="2200 2400 2600 2800 3000"
 CONTINUE_ABOVE="0.70"
-# The v0.1.0 ladder match that the candidate's ladder is put side by side with.
+# The last match of the v0.1.0 ladder. The candidate's ladder is the same match at
+# higher levels, so it needs the same Stockfish and the same openings.
 LADDER_REFERENCE="results/v0.1.0-vs-sf19-elo2000-fast"
 
 # ---- checks before anything is played
@@ -84,9 +94,7 @@ LADDER_REFERENCE="results/v0.1.0-vs-sf19-elo2000-fast"
     stop "Refusing to run: $BUILD is not the frozen program that the plan names (sha256 $BUILD_SHA)."
 [ "$(sha256 "$NET")" = "$NET_SHA" ] ||
     stop "Refusing to run: $NET is not the network of attempt 1 (sha256 $NET_SHA)."
-if ! git ls-files --error-unmatch "$NET" >/dev/null 2>&1 || ! git diff --quiet HEAD -- "$NET"; then
-    stop "Refusing to run: $NET must be in git, unchanged."
-fi
+in_git "$NET" || stop "Refusing to run: $NET must be in git, unchanged."
 # Only a network that its own test kept plays here.
 if ! head -1 results/net-a1-verdict.txt 2>/dev/null | grep -q '^KEPT: '; then
     stop "Refusing to run: results/net-a1-verdict.txt does not say that the network of attempt 1 was kept."
@@ -116,10 +124,18 @@ options_for() { # <switches that are on>
 # Otherwise something changed between two runs of this script, and the results
 # would be mixed up.
 settings() {
-    local conf="$1" tries=0 wanted
+    local conf="$1" tries=0 wanted id
     wanted="$(cat)"
     [ "$(sha256 "$NET")" = "$NET_SHA" ] && [ "$(sha256 "$BUILD")" = "$BUILD_SHA" ] ||
         stop "Stopping before $conf: $NET or $BUILD has changed since this script started."
+    # A match that has begun had its settings in git before its first game. If
+    # they are not there now, they were lost later (another branch, for example).
+    # To write and save them again would put "saved before the match" on record
+    # with a time after it.
+    id="$(sed -n 's/^MATCH_ID=//p' <<<"$wanted")"
+    if [ -f "results/$id/match.conf" ] && ! in_git "$conf"; then
+        stop "Refusing to run: the match $id has begun, but its settings, $conf, are missing from git here, or were changed. Put back the file as it was saved before the match. To find it: git log --all -- $conf"
+    fi
     if [ ! -f "$conf" ]; then
         echo "$wanted" >"$conf.tmp"
         mv "$conf.tmp" "$conf"
@@ -127,46 +143,95 @@ settings() {
         stop "Refusing to run: $conf is there already and does not say what the plan would play now. The lines that differ:
 $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
     fi
-    if [ -n "$(git status --porcelain -- "$conf")" ]; then
-        git add "$conf"
-        until git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-            -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
-            tries=$((tries + 1))
-            [ "$tries" -lt 5 ] || stop "could not commit $conf"
-            sleep 5
-        done
-    fi
+    # While another git command is at work in this folder, neither of these two
+    # can do anything. So both are tried again, a few times.
+    while ! in_git "$conf"; do
+        if git add "$conf" &&
+            git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
+                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; then
+            break
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 5 ]; then
+            say "could not commit $conf"
+            exit 3
+        fi
+        sleep 5
+    done
+}
+
+# Does the record of a match (versions.txt) name this program, and this network
+# for this engine? What follows a fingerprint or the name of a network in its
+# line, for example a size, is for people and makes no difference.
+program_on_record() { # <match id>
+    grep -qE "^  sha256: +$BUILD_SHA([^0-9a-f]|\$)" "results/$1/versions.txt"
+}
+network_on_record() { # <match id> <number of the engine>
+    grep -qE "^  network $2: +${NET//./[.]}([ ,(].*)? sha256 $NET_SHA([^0-9a-f]|\$)" "results/$1/versions.txt"
 }
 
 # Plays a match, and stops unless the record of the match says that this
 # program and this network played it.
 play_ours() { # <settings file> <match id> <both|one: how many sides have the network>
     play "$1"
-    grep -qx "  sha256:     $BUILD_SHA" "results/$2/versions.txt" &&
-        grep -qx "  network 1:  $NET sha256 $NET_SHA" "results/$2/versions.txt" ||
+    program_on_record "$2" && network_on_record "$2" 1 ||
         stop "Stopping: by results/$2/versions.txt, that match was not played by $BUILD (sha256 $BUILD_SHA) with $NET (sha256 $NET_SHA)."
     if [ "$3" = "both" ]; then
-        grep -qx "  network 2:  $NET sha256 $NET_SHA" "results/$2/versions.txt" ||
+        network_on_record "$2" 2 ||
             stop "Stopping: by results/$2/versions.txt, the second engine did not play with $NET (sha256 $NET_SHA)."
     fi
 }
 
-# Counts read from a match summary.
+# Read from the summary of a match.
 crashes() { field "$1" "sum(1 for p in v['problems'] if p['kind'] != 'loss on time')"; }
-timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time')"; }
 agrees() { field "$1" "v['matches_referee_count'] is True"; }
+all_played() { field "$1" "v['games_played'] == v['games_expected']"; }
 games() { field "$1" "'%d of at most %d' % (v['games_played'], v['games_expected'])"; }
 
+# Everything that went wrong in a match, for the log. It says who it was,
+# because a loss on time by one side is a win for the other.
+problems() { # <summary.json>
+    python3 -I - "$1" <<'PYTHON'
+import json
+import sys
+from collections import Counter
+
+summary = json.load(open(sys.argv[1]))
+
+
+def count(on_time):
+    engines = Counter(p["engine"] for p in summary["problems"] if (p["kind"] == "loss on time") == on_time)
+    who = ", ".join(f"{number} by {engine}" for engine, number in sorted(engines.items()))
+    return f"{sum(engines.values())} ({who})" if who else "0"
+
+
+line = (f"crashes or illegal moves: {count(on_time=False)}, losses on time: {count(on_time=True)}, "
+        f"count agrees with referee: {summary['matches_referee_count'] is True}")
+if summary.get("games_replayed_after_interruption"):
+    line += f", games played again after an interruption: {summary['games_replayed_after_interruption']}"
+print(line)
+PYTHON
+}
+
 # How a sequential test ended:
-#   PASS         the evidence says the technique helps, and the match was clean
-#   HELD         the evidence says PASS, but there was a crash or an illegal
-#                move, or our count of the games does not agree with the
-#                referee's. Not accepted until somebody has looked.
-#   FAIL         the evidence says it does not help
-#   NO DECISION  the games ran out
-#   NOT PLAYED   there is no finished match
-# Crashes and illegal moves void a pass. Losses on time are ordinary losses:
-# they are already in the score, and are listed in the summary.
+#   PASS             the evidence says the technique helps, and the match was
+#                    clean
+#   $UNCLEAN         the evidence says PASS, but there was a crash or an illegal
+#                    move. By the plan such a pass switches nothing on.
+#   $MISCOUNTED      the evidence says PASS, but our count of the games does not
+#                    agree with the referee's. The plan has no rule for this, so
+#                    nothing that depends on it is played until somebody has
+#                    looked. (A harmless cause is known: when a match is cut off
+#                    and carries on, the referee can skip an opening and play
+#                    another one twice.)
+#   FAIL             the evidence says it does not help
+#   NO DECISION      the games ran out
+#   ENDED TOO EARLY  neither a decision nor all the games: no answer at all
+#   NOT PLAYED       there is no finished match
+# Losses on time are ordinary losses: they are already in the score, and are
+# listed in the summary.
+UNCLEAN="HELD (crash or illegal move)"
+MISCOUNTED="HELD (count of games disagrees)"
 outcome() { # <match id>
     local s="results/$1/summary.json" verdict
     if [ ! -f "results/$1/DONE" ] || [ ! -f "$s" ]; then
@@ -175,9 +240,13 @@ outcome() { # <match id>
     fi
     verdict="$(field "$s" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")" || verdict="UNREADABLE"
     if [ "$verdict" = "PASS" ]; then
-        if [ "$(crashes "$s")" != "0" ] || [ "$(agrees "$s")" != "True" ]; then
-            verdict="HELD"
+        if [ "$(crashes "$s")" != "0" ]; then
+            verdict="$UNCLEAN"
+        elif [ "$(agrees "$s")" != "True" ]; then
+            verdict="$MISCOUNTED"
         fi
+    elif [ "$verdict" = "NO DECISION" ] && [ "$(all_played "$s")" != "True" ]; then
+        verdict="ENDED TOO EARLY"
     fi
     echo "${verdict:-UNREADABLE}"
 }
@@ -205,11 +274,13 @@ accepted_before() { # <step name>
 report_test() { # <match id> <what it was>
     local s="results/$1/summary.json" verdict
     verdict="$(outcome "$1")"
-    say "$2 finished: $verdict after $(games "$s") games, crashes or illegal moves: $(crashes "$s"), losses on time: $(timeouts "$s"), count agrees with referee: $(agrees "$s")"
+    say "$2 finished: $verdict after $(games "$s") games, $(problems "$s")"
     case "$verdict" in
         PASS) say "$2 is accepted: on for both sides from here on." ;;
-        HELD) say "$2 passed on the evidence score but is HELD, not accepted: the match was not clean. Needs a look." ;;
+        "$UNCLEAN") say "$2 passed on the evidence score but is HELD, not accepted: there was a crash or an illegal move. Needs a look." ;;
+        "$MISCOUNTED") say "$2 passed on the evidence score but is HELD, neither accepted nor off: our count of the games does not agree with the referee's. Needs a look." ;;
         FAIL | "NO DECISION") say "$2 is not accepted and stays off." ;;
+        "ENDED TOO EARLY") stop "$2 ended without a decision, but not all its games were played. That is no result. Needs a look." ;;
         *) stop "Cannot read the result of $1 (it says: $verdict)." ;;
     esac
 }
@@ -250,7 +321,9 @@ run_step() { # <step name>
     case "$(outcome "$JOIN_ID")" in
         PASS) ;;
         "NOT PLAYED") stop "The join has no result yet. Play it first: scripts/run-v02-net.sh join" ;;
-        FAIL | "NO DECISION" | HELD) stop "The join did not pass (it says: $(outcome "$JOIN_ID")). By the plan the steps are not played until that is understood." ;;
+        FAIL | "NO DECISION" | "$UNCLEAN" | "$MISCOUNTED" | "ENDED TOO EARLY")
+            stop "The join did not pass (it says: $(outcome "$JOIN_ID")). By the plan the steps are not played until that is understood."
+            ;;
         *) stop "Cannot read the result of $JOIN_ID." ;;
     esac
     for step in $STEPS; do
@@ -261,8 +334,11 @@ run_step() { # <step name>
         fi
         # The plan's order: a step plays only after the steps before it.
         case "$(outcome "v0.2-net-step$number-$name")" in
-            PASS | FAIL | "NO DECISION" | HELD) ;;
+            PASS | FAIL | "NO DECISION" | "$UNCLEAN") ;;
             "NOT PLAYED") stop "Step $number ($name) comes before '$1' in the plan and has no result yet. Play it first." ;;
+            "$MISCOUNTED" | "ENDED TOO EARLY")
+                stop "Step $number ($name) comes before '$1' in the plan, and it says: $(outcome "v0.2-net-step$number-$name"). Until somebody has looked at that match, nobody knows whether $switch is on in '$1'."
+                ;;
             *) stop "Cannot read the result of v0.2-net-step$number-$name." ;;
         esac
     done
@@ -298,25 +374,33 @@ CONF
 
 # ---- the candidate's ladder
 
-run_ladder() {
-    local cand elo id conf s file sum
-    case "$(outcome "$JOIN_ID")" in
-        PASS) cand="$JOIN_SWITCHES" ;;
-        FAIL | "NO DECISION" | HELD) cand="" ;;
-        "NOT PLAYED") stop "The join has no result yet, so the candidate is not known. Play it first: scripts/run-v02-net.sh join" ;;
-        *) stop "Cannot read the result of $JOIN_ID." ;;
-    esac
-    # Side by side with the v0.1.0 ladder means the same Stockfish and the same openings.
-    # A file that is missing must stop this too: an empty fingerprint would
-    # match any line.
+# Stops unless Stockfish and the openings are those of the v0.1.0 ladder. A file
+# that is missing must stop this too: an empty fingerprint would match any line.
+check_opponent() {
+    local file sum
     [ -f "$LADDER_REFERENCE/versions.txt" ] || stop "Not found: $LADDER_REFERENCE/versions.txt, the record of the v0.1.0 ladder match."
     for file in "$(command -v stockfish || true)" openings/8moves_v3.pgn; do
         [ -n "$file" ] && [ -f "$file" ] || stop "Not found: ${file:-the program stockfish}"
         sum="$(sha256 "$file")"
         [ "${#sum}" -eq 64 ] || stop "Could not work out the sha256 of $file."
         grep -qE "sha256:? +$sum" "$LADDER_REFERENCE/versions.txt" ||
-            stop "$file is not the one that $LADDER_REFERENCE was played with, so the candidate's ladder could not be put side by side with the v0.1.0 ladder."
+            stop "$file is not the one that $LADDER_REFERENCE was played with, so the candidate's ladder would not be the match of the v0.1.0 ladder."
     done
+}
+
+run_ladder() {
+    local cand name elo id conf s
+    # In the join the same two versions of Tal played under these names.
+    case "$(outcome "$JOIN_ID")" in
+        PASS) cand="$JOIN_SWITCHES" name="Tal-net-with-nullmove-lmr" ;;
+        FAIL | "NO DECISION" | "$UNCLEAN") cand="" name="Tal-net-without-nullmove-lmr" ;;
+        "NOT PLAYED") stop "The join has no result yet, so the candidate is not known. Play it first: scripts/run-v02-net.sh join" ;;
+        "$MISCOUNTED" | "ENDED TOO EARLY")
+            stop "The join says: $(outcome "$JOIN_ID"). Until somebody has looked at that match, nobody knows whether the candidate has the two techniques."
+            ;;
+        *) stop "Cannot read the result of $JOIN_ID." ;;
+    esac
+    check_opponent
     for elo in $LADDER_LEVELS; do
         id="v0.2c-vs-sf19-elo$elo-fast"
         conf="matches/v0.2c-ladder-sf$elo-fast.conf"
@@ -331,7 +415,7 @@ run_ladder() {
 # Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=$id
-ENGINE1_NAME=Tal-0.2-candidate
+ENGINE1_NAME=$name
 ENGINE1_CMD=$BUILD
 ENGINE1_OPTIONS="$(options_for "$cand")"
 ENGINE2_NAME=Stockfish19-Elo$elo
@@ -345,11 +429,17 @@ BOOK=openings/8moves_v3.pgn
 CONF
         play_ours "$conf" "$id" one
         s="results/$id/summary.json"
-        say "candidate's ladder, level $elo finished: scored $(field "$s" "round(v['score'], 4)") in $(field "$s" "v['games_played']") games, crashes or illegal moves: $(crashes "$s"), losses on time: $(timeouts "$s"), count agrees with referee: $(agrees "$s")"
-        if [ "$(field "$s" "v['score'] > $CONTINUE_ABOVE")" != "True" ]; then
-            say "Score is not above $CONTINUE_ABOVE, so the candidate's ladder stops at $elo."
-            return 0
-        fi
+        say "candidate's ladder, level $elo finished: scored $(field "$s" "round(v['score'], 4)") in $(field "$s" "v['games_played']") games, $(problems "$s")"
+        [ "$(all_played "$s")" = "True" ] && [ "$(agrees "$s")" = "True" ] ||
+            stop "Stopping: not all games of $id were played, or our count of them does not agree with the referee's. Its score decides nothing until somebody has looked."
+        case "$(field "$s" "v['score'] > $CONTINUE_ABOVE")" in
+            True) ;;
+            False)
+                say "Score is not above $CONTINUE_ABOVE, so the candidate's ladder stops at $elo."
+                return 0
+                ;;
+            *) stop "Cannot read the score of $id." ;;
+        esac
     done
     say "The candidate scored above $CONTINUE_ABOVE at every level. The ladder ends at $elo: the plan has no higher level."
 }
@@ -358,6 +448,10 @@ CONF
 
 for part in "$@"; do
     case "$part" in
+        check)
+            [ -x "$FASTCHESS" ] || stop "Not found: $FASTCHESS, the referee."
+            check_opponent
+            ;;
         join) run_join ;;
         ladder) run_ladder ;;
         *) run_step "$part" ;;

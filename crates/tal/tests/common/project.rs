@@ -151,10 +151,12 @@ impl Project {
         project.write_program("builds/old", OLD_ENGINE.as_bytes());
         project.write_program("builds/odd", ODD_ENGINE.as_bytes());
         project.write_program("tools/fastchess", STAND_IN_REFEREE.as_bytes());
-        // The scripts ask `pgrep` whether another match is running. These
-        // tests must not depend on that, so here the answer is always no.
+        // The scripts ask `pgrep` whether another match is running, and `ps`
+        // what else the computer is busy with. These tests must not depend on
+        // that, so here the answers are always no and nothing.
         project.write_program("tools/bin/pgrep", b"#!/bin/bash\nexit 1\n");
-        project.git(&["init", "-q"]);
+        project.write_program("tools/bin/ps", b"#!/bin/bash\n");
+        project.git(&["init", "-q", "-b", "main"]);
         project.commit("nets");
         project
     }
