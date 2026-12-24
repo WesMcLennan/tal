@@ -195,25 +195,39 @@ still visit exactly 236,965,677 positions (the v0.1.0 fingerprint).
 
 ### 4.2 `NetEval`: fast scoring without touching the search
 
-`NetEval` owns a `Network` and remembers the last position it scored: its 8
-bitboards (one for each colour, one for each kind of piece) and both
-accumulators (White's view and Black's view).
+`NetEval` owns a `Network` and remembers 16 positions it scored: for each, the
+8 bitboards (one for each colour, one for each kind of piece) and both
+accumulators (White's view and Black's view). The place of a position in this
+memory is its number of half-moves modulo 16, that is
+`(2 * move number + (1 if Black is to move)) % 16`. A newly scored position
+takes its place and pushes out the one that was there.
 
 On `evaluate(pos)`:
 
-1. Compare the 8 bitboards with the remembered ones. A square has changed if
-   any of the 8 differs there. The piece that stood on it is an input that
-   switched off, the piece that stands on it now is one that switched on.
-2. If nothing is remembered, or more inputs changed than there are pieces on
-   the board, recount from scratch. Otherwise subtract the rows that switched
-   off and add the rows that switched on, in both views.
-3. Pick "us" and "them" by the side to move and compute the output (3.4).
+1. Compare the 8 bitboards with those in the place before `pos`'s own. A square
+   has changed if any of the 8 differs there. The piece that stood on it is an
+   input that switched off, the piece that stands on it now is one that
+   switched on.
+2. If more than 3 inputs changed, compare with the position in `pos`'s own
+   place too, and go on from there if fewer inputs changed. (One move changes 2
+   inputs, 3 if it captures, 4 if it castles.)
+3. If at least as many inputs changed as there are pieces on the board, start
+   from an empty board instead: every piece is an input that switched on. This
+   is a recount from scratch. A place not used yet counts as an empty board.
+4. Subtract the rows that switched off and add the rows that switched on, in
+   both views.
+5. Pick "us" and "them" by the side to move and compute the output (3.4).
 
 (changed 24 December 2026: this said 12 piece bitboards, but Tal stores a
 position as 8. The inputs found are the same. "Than a full recount would cost"
 is now said exactly: a recount costs one row for each piece on the board)
 
-This works for any two positions, however far apart, so the search needs no
+(changed 24 December 2026, later that day: `NetEval` used to remember only the
+last position it scored. A search tries one move after another, so the last
+position is usually two moves away and the one before both of them only one.
+The scores are the same, with fewer rows to add and subtract)
+
+This works for any positions, however far apart, so the search needs no
 changes and the `Evaluator` trait stays as it is.
 
 **Required test:** on long random walks through legal moves, with random

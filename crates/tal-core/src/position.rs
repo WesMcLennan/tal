@@ -57,7 +57,7 @@ pub struct Position {
 }
 
 impl Position {
-    fn empty() -> Position {
+    pub(crate) fn empty() -> Position {
         Position {
             by_type: [0; 6],
             by_color: [0; 2],
@@ -174,28 +174,39 @@ impl Position {
         self.hash ^= ZOBRIST.pieces[color.idx()][pt.idx()][sq as usize];
     }
 
-    /// Is `sq` attacked by any piece of colour `by`?
+    /// Every piece of either colour that attacks `sq`, given which squares are
+    /// occupied.
     ///
     /// The trick: stand on `sq` and look outwards. If a knight's jump away from
-    /// `sq` there is an enemy knight, that knight attacks `sq`. Same for every
-    /// other piece kind.
-    pub fn is_square_attacked(&self, sq: Square, by: Color) -> bool {
+    /// `sq` there is a knight, that knight attacks `sq`. Same for every other
+    /// piece kind.
+    ///
+    /// `occupied` is asked for separately because the exchange counter in `see`
+    /// takes pieces off the board as it goes.
+    #[inline]
+    pub fn attackers_to(&self, sq: Square, occupied: Bitboard) -> Bitboard {
         let s = sq as usize;
-        if PAWN_ATTACKS[by.flip().idx()][s] & self.pieces(by, PieceType::Pawn) != 0 {
-            return true;
-        }
-        if KNIGHT_ATTACKS[s] & self.pieces(by, PieceType::Knight) != 0 {
-            return true;
-        }
-        if KING_ATTACKS[s] & self.pieces(by, PieceType::King) != 0 {
-            return true;
-        }
-        let occupied = self.occupancy();
-        let queens = self.pieces(by, PieceType::Queen);
-        if bishop_attacks(sq, occupied) & (self.pieces(by, PieceType::Bishop) | queens) != 0 {
-            return true;
-        }
-        rook_attacks(sq, occupied) & (self.pieces(by, PieceType::Rook) | queens) != 0
+        let queens = self.pieces_of_type(PieceType::Queen);
+        let diagonal = self.pieces_of_type(PieceType::Bishop) | queens;
+        let straight = self.pieces_of_type(PieceType::Rook) | queens;
+        // A white pawn attacks `sq` exactly when a black pawn standing on `sq`
+        // would attack the white pawn's square, and the other way round.
+        (PAWN_ATTACKS[Color::Black.idx()][s] & self.pieces(Color::White, PieceType::Pawn))
+            | (PAWN_ATTACKS[Color::White.idx()][s] & self.pieces(Color::Black, PieceType::Pawn))
+            | (KNIGHT_ATTACKS[s] & self.pieces_of_type(PieceType::Knight))
+            | (KING_ATTACKS[s] & self.pieces_of_type(PieceType::King))
+            | (bishop_attacks(sq, occupied) & diagonal)
+            | (rook_attacks(sq, occupied) & straight)
+    }
+
+    /// Is `sq` attacked by any piece of colour `by`?
+    ///
+    /// This looks up all piece kinds every time, and does not stop at the first
+    /// attacker it finds. That sounds wasteful but is faster. The answer is
+    /// nearly always "no", so everything has to be looked up anyway, and every
+    /// "can I stop here?" costs a little extra.
+    pub fn is_square_attacked(&self, sq: Square, by: Color) -> bool {
+        self.attackers_to(sq, self.occupancy()) & self.color_bb(by) != 0
     }
 
     /// Is the side to move in check?
@@ -309,13 +320,39 @@ impl Position {
     /// that turns them into fully legal moves.
     #[inline]
     pub fn play(&self, mv: Move) -> Option<Position> {
+        if self.leaves_own_king_attacked(mv) {
+            return None;
+        }
         let mut next = *self;
         next.make_move(mv);
-        if next.is_square_attacked(next.king_square(self.side), next.side) {
-            None
-        } else {
-            Some(next)
+        Some(next)
+    }
+
+    /// Would this move leave the mover's own king attacked?
+    ///
+    /// The answer needs only three things about the board after the move:
+    /// where the king is, which squares are occupied, and which enemy pieces
+    /// are left. All three are easy to work out from the board as it is now.
+    /// So this is asked before the move is made, and a move that turns out to
+    /// be illegal is never made at all.
+    ///
+    /// Castling moves two pieces, and the rook is ignored here. That is fine:
+    /// the move generator only offers castling onto a safe square.
+    #[inline]
+    fn leaves_own_king_attacked(&self, mv: Move) -> bool {
+        let us = self.side;
+        let to = bit(mv.to());
+        let mut occupied = (self.occupancy() & !bit(mv.from())) | to;
+        let mut enemies = self.color_bb(us.flip()) & !to;
+        if mv.is_en_passant() {
+            // The captured pawn stands one rank behind the square we move to.
+            let captured = if us == Color::White { to >> 8 } else { to << 8 };
+            occupied &= !captured;
+            enemies &= !captured;
         }
+        let king_now = self.king_square(us);
+        let king = if mv.from() == king_now { mv.to() } else { king_now };
+        self.attackers_to(king, occupied) & enemies != 0
     }
 
     /// "Passes": the same position, but with the other side to move.
@@ -329,6 +366,9 @@ impl Position {
         if next.ep != NO_SQUARE {
             next.hash ^= ZOBRIST.ep_file[file_of(next.ep) as usize];
             next.ep = NO_SQUARE;
+        }
+        if next.side == Color::Black {
+            next.fullmove = next.fullmove.saturating_add(1);
         }
         next.side = next.side.flip();
         next.hash ^= ZOBRIST.side;
@@ -659,6 +699,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_counts_as_a_move() {
+        // The move number goes up after a move by Black, and only then.
+        for (fen, number_after_passing) in [
+            ("4k3/8/8/8/8/8/4P3/4K3 w - - 3 20", 20),
+            ("4k3/8/8/8/8/8/4P3/4K3 b - - 3 20", 21),
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            assert_eq!(pos.play_null().fullmove_number(), number_after_passing, "{fen}");
+            assert_eq!(pos.play_null().halfmove_clock(), 4, "{fen}");
+        }
+    }
+
+    #[test]
     fn passing_keeps_the_hash_correct() {
         for fen in [
             START_FEN,
@@ -735,6 +788,100 @@ mod tests {
         let after = before.play(Move::new(e2, e4, FLAG_DOUBLE_PUSH)).unwrap();
         assert_eq!(after.ep_square(), parse_square("e3").unwrap());
         assert_eq!(after.hash(), after.compute_hash());
+    }
+
+    /// The obvious way to see whether a move is legal: make it, then look
+    /// whether the mover's king can be taken.
+    fn is_legal_once_made(pos: &Position, mv: Move) -> bool {
+        let mut next = *pos;
+        next.make_move(mv);
+        !next.is_square_attacked(next.king_square(pos.side), next.side)
+    }
+
+    /// Checks every pseudo-legal move here and up to `depth` moves later.
+    /// Returns how many (legal, illegal) moves there were.
+    fn check_legality(pos: &Position, depth: u32) -> (u32, u32) {
+        let (mut legal, mut illegal) = (0, 0);
+        let mut list = MoveList::new();
+        crate::movegen::generate_pseudo_legal(pos, &mut list, false);
+        for mv in list.iter() {
+            let next = pos.play(mv);
+            assert_eq!(next.is_some(), is_legal_once_made(pos, mv), "{mv} in {}", pos.to_fen());
+            match next {
+                None => illegal += 1,
+                Some(next) if depth > 0 => {
+                    let below = check_legality(&next, depth - 1);
+                    legal += 1 + below.0;
+                    illegal += below.1;
+                }
+                Some(_) => legal += 1,
+            }
+        }
+        (legal, illegal)
+    }
+
+    #[test]
+    fn asking_before_the_move_agrees_with_making_it_and_looking() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", // pins along the ranks
+            "8/8/8/K2pP2r/8/8/8/4k3 w - d6 0 1",         // en passant would open the rank
+            "8/8/8/8/k2Pp2R/8/8/4K3 b - d3 0 1",         // the same for Black
+            "4k3/8/8/8/1b5r/8/8/R3K2R w KQ - 0 1",       // in check from a bishop
+            "R3k2r/8/8/1B6/8/8/8/4K3 b k - 0 1",         // in check twice at once
+        ] {
+            let (legal, illegal) = check_legality(&Position::from_fen(fen).unwrap(), 2);
+            assert!(legal > 0 && illegal > 0, "nothing to learn from {fen}");
+        }
+    }
+
+    /// The slow and obvious way to find the attackers of a square: go to every
+    /// piece in turn and look whether the square is among those it attacks.
+    fn attackers_one_by_one(pos: &Position, target: Square) -> Bitboard {
+        let occupied = pos.occupancy();
+        let mut attackers = 0;
+        for sq in 0..64u8 {
+            let Some((color, pt)) = pos.piece_on(sq) else { continue };
+            let reach = match pt {
+                PieceType::Pawn => PAWN_ATTACKS[color.idx()][sq as usize],
+                PieceType::Knight => KNIGHT_ATTACKS[sq as usize],
+                PieceType::Bishop => bishop_attacks(sq, occupied),
+                PieceType::Rook => rook_attacks(sq, occupied),
+                PieceType::Queen => queen_attacks(sq, occupied),
+                PieceType::King => KING_ATTACKS[sq as usize],
+            };
+            if reach & bit(target) != 0 {
+                attackers |= bit(sq);
+            }
+        }
+        attackers
+    }
+
+    #[test]
+    fn attackers_agree_with_asking_every_piece() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        ] {
+            let start = Position::from_fen(fen).unwrap();
+            // The position itself, and every position one move later.
+            let mut positions = vec![start];
+            positions.extend(crate::movegen::legal_moves(&start).iter().filter_map(|mv| start.play(mv)));
+            for pos in positions {
+                for sq in 0..64u8 {
+                    let expected = attackers_one_by_one(&pos, sq);
+                    assert_eq!(pos.attackers_to(sq, pos.occupancy()), expected, "square {sq} of {}", pos.to_fen());
+                    for color in [Color::White, Color::Black] {
+                        let attacked = expected & pos.color_bb(color) != 0;
+                        assert_eq!(pos.is_square_attacked(sq, color), attacked, "square {sq} of {}", pos.to_fen());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

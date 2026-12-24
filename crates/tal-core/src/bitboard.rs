@@ -10,7 +10,9 @@
 //!
 //! This file also holds the attack tables: for each square, where a knight,
 //! king or pawn standing there attacks. They are worked out once, while the
-//! program is being compiled, and then just looked up.
+//! program is being compiled, and then just looked up. For rooks, bishops and
+//! queens the table holds the lines they slide along, and `slide` works out
+//! how far they get.
 
 use crate::types::Square;
 
@@ -19,6 +21,8 @@ pub type Bitboard = u64;
 pub const FILE_A: Bitboard = 0x0101_0101_0101_0101;
 pub const FILE_H: Bitboard = 0x8080_8080_8080_8080;
 pub const RANK_1: Bitboard = 0x0000_0000_0000_00FF;
+pub const RANK_2: Bitboard = RANK_1 << 8;
+pub const RANK_7: Bitboard = RANK_8 >> 8;
 pub const RANK_8: Bitboard = 0xFF00_0000_0000_0000;
 /// The 32 dark squares (a1 is dark).
 pub const DARK_SQUARES: Bitboard = 0xAA55_AA55_AA55_AA55;
@@ -78,40 +82,54 @@ const fn pawn_attack_table() -> [[Bitboard; 64]; 2] {
     table
 }
 
-/// The eight directions a sliding piece can travel, as (file change, rank change).
-/// The first four move towards higher square numbers, the last four towards lower.
-const DIRECTIONS: [(i8, i8); 8] = [
-    (0, 1),   // 0: north
-    (1, 1),   // 1: north-east
-    (1, 0),   // 2: east
-    (-1, 1),  // 3: north-west
-    (0, -1),  // 4: south
-    (-1, -1), // 5: south-west
-    (-1, 0),  // 6: west
-    (1, -1),  // 7: south-east
+/// The four straight lines through a square, as (file change, rank change) of
+/// one step along the line towards higher square numbers. One step the other
+/// way has both signs turned round.
+const LINE_STEPS: [(i8, i8); 4] = [
+    (0, 1),  // 0: the file, straight up
+    (1, 0),  // 1: the rank, to the right
+    (1, 1),  // 2: the diagonal that climbs to the right, like a1-h8
+    (-1, 1), // 3: the diagonal that climbs to the left, like h1-a8
 ];
 
-const fn ray_table() -> [[Bitboard; 64]; 8] {
-    let mut rays = [[0u64; 64]; 8];
-    let mut dir = 0;
-    while dir < 8 {
-        let (df, dr) = DIRECTIONS[dir];
-        let mut sq = 0usize;
-        while sq < 64 {
-            let mut f = (sq % 8) as i8 + df;
-            let mut r = (sq / 8) as i8 + dr;
-            let mut bb = 0u64;
-            while f >= 0 && f < 8 && r >= 0 && r < 8 {
-                bb |= 1u64 << ((r * 8 + f) as u32);
-                f += df;
-                r += dr;
-            }
-            rays[dir][sq] = bb;
-            sq += 1;
-        }
-        dir += 1;
+/// One line through a square, in two halves. The square itself is in neither.
+#[derive(Copy, Clone)]
+struct Line {
+    /// The squares of the line with lower numbers than our square.
+    below: Bitboard,
+    /// The squares of the line with higher numbers than our square.
+    above: Bitboard,
+}
+
+/// Every square met when walking from `sq` to the edge of the board.
+const fn squares_towards_the_edge(sq: usize, file_step: i8, rank_step: i8) -> Bitboard {
+    let mut file = (sq % 8) as i8 + file_step;
+    let mut rank = (sq / 8) as i8 + rank_step;
+    let mut squares = 0u64;
+    while file >= 0 && file < 8 && rank >= 0 && rank < 8 {
+        squares |= 1u64 << ((rank * 8 + file) as u32);
+        file += file_step;
+        rank += rank_step;
     }
-    rays
+    squares
+}
+
+const fn line_table() -> [[Line; 4]; 64] {
+    let mut table = [[Line { below: 0, above: 0 }; 4]; 64];
+    let mut sq = 0usize;
+    while sq < 64 {
+        let mut i = 0;
+        while i < 4 {
+            let (file_step, rank_step) = LINE_STEPS[i];
+            table[sq][i] = Line {
+                below: squares_towards_the_edge(sq, -file_step, -rank_step),
+                above: squares_towards_the_edge(sq, file_step, rank_step),
+            };
+            i += 1;
+        }
+        sq += 1;
+    }
+    table
 }
 
 /// Squares a knight on each square attacks.
@@ -120,54 +138,47 @@ pub static KNIGHT_ATTACKS: [Bitboard; 64] = step_attacks(KNIGHT_STEPS);
 pub static KING_ATTACKS: [Bitboard; 64] = step_attacks(KING_STEPS);
 /// Squares a pawn attacks: `PAWN_ATTACKS[colour][square]`.
 pub static PAWN_ATTACKS: [[Bitboard; 64]; 2] = pawn_attack_table();
-/// `RAYS[direction][square]`: every square in that direction, up to the board edge.
-static RAYS: [[Bitboard; 64]; 8] = ray_table();
+/// `LINES[square][line]`: the four lines through each square (4,096 bytes).
+static LINES: [[Line; 4]; 64] = line_table();
 
-/// One ray in a direction where square numbers go up. The ray stops at the
-/// first occupied square, and includes it (it might be a capture).
+/// How far a piece can slide along one line, in both directions at once. It
+/// stops at the first occupied square on each side, and includes that square
+/// (it might be a capture).
+///
+/// The trick is a subtraction. Take the occupied squares above us as a number
+/// and subtract the nearest occupied square below us. The subtraction has to
+/// "borrow", as in sums on paper, and the borrowing changes every bit from the
+/// square below up to the first occupied square above, and no bit beyond it.
+/// So the bits that changed are exactly the squares between the two blockers,
+/// blockers included.
+///
+/// This known idea is called "obstruction difference". It needs no loop and no
+/// "is there a blocker at all?" question. Such questions are slow when the
+/// answer keeps changing, because the processor guesses the answer in advance
+/// and loses time whenever it guesses wrong.
 #[inline]
-fn ray_up(dir: usize, sq: Square, occupied: Bitboard) -> Bitboard {
-    let ray = RAYS[dir][sq as usize];
-    let blockers = ray & occupied;
-    if blockers == 0 {
-        ray
-    } else {
-        // The nearest blocker is the lowest-numbered one. Cut off everything behind it.
-        let first = blockers.trailing_zeros() as usize;
-        ray ^ RAYS[dir][first]
-    }
-}
-
-/// One ray in a direction where square numbers go down.
-#[inline]
-fn ray_down(dir: usize, sq: Square, occupied: Bitboard) -> Bitboard {
-    let ray = RAYS[dir][sq as usize];
-    let blockers = ray & occupied;
-    if blockers == 0 {
-        ray
-    } else {
-        // Going down, the nearest blocker is the highest-numbered one.
-        let first = 63 - blockers.leading_zeros() as usize;
-        ray ^ RAYS[dir][first]
-    }
+fn slide(line: Line, occupied: Bitboard) -> Bitboard {
+    let blockers_above = line.above & occupied;
+    let blockers_below = line.below & occupied;
+    // The nearest one below is the highest-numbered one. If there is none, the
+    // `| 1` makes it a1, square 0: low enough to leave our line whole.
+    let nearest_below = (1u64 << 63) >> (blockers_below | 1).leading_zeros();
+    let changed = blockers_above ^ blockers_above.wrapping_sub(nearest_below);
+    (line.below | line.above) & changed
 }
 
 /// Squares a bishop on `sq` attacks, given which squares are occupied.
 #[inline]
 pub fn bishop_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-    ray_up(1, sq, occupied)
-        | ray_up(3, sq, occupied)
-        | ray_down(5, sq, occupied)
-        | ray_down(7, sq, occupied)
+    let lines = &LINES[sq as usize];
+    slide(lines[2], occupied) | slide(lines[3], occupied)
 }
 
 /// Squares a rook on `sq` attacks, given which squares are occupied.
 #[inline]
 pub fn rook_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-    ray_up(0, sq, occupied)
-        | ray_up(2, sq, occupied)
-        | ray_down(4, sq, occupied)
-        | ray_down(6, sq, occupied)
+    let lines = &LINES[sq as usize];
+    slide(lines[0], occupied) | slide(lines[1], occupied)
 }
 
 /// A queen moves like a rook and a bishop combined.
@@ -243,5 +254,67 @@ mod tests {
             expected |= bit(parse_square(name).unwrap());
         }
         assert_eq!(bishop_attacks(d4, occupied), expected);
+    }
+
+    /// The slow and obvious way to slide: one square at a time, stopping at the
+    /// first occupied one. The fast way must always give the same squares.
+    fn walk(sq: Square, ways: [(i8, i8); 4], occupied: Bitboard) -> Bitboard {
+        let mut reached = 0;
+        for (file_step, rank_step) in ways {
+            let mut file = file_of(sq) as i8 + file_step;
+            let mut rank = rank_of(sq) as i8 + rank_step;
+            while (0..8).contains(&file) && (0..8).contains(&rank) {
+                let here = bit(make_square(file as u8, rank as u8));
+                reached |= here;
+                if occupied & here != 0 {
+                    break;
+                }
+                file += file_step;
+                rank += rank_step;
+            }
+        }
+        reached
+    }
+
+    /// Only the squares a piece reaches on an empty board can ever block it. So
+    /// this tries every arrangement of blockers on those squares, for a rook
+    /// and a bishop on each of the 64 squares: that is every case there is.
+    /// The other squares are filled at random, which must make no difference.
+    #[test]
+    fn sliding_agrees_with_walking_for_every_arrangement_of_blockers() {
+        const ROOK_WAYS: [(i8, i8); 4] = [(0, 1), (0, -1), (1, 0), (-1, 0)];
+        const BISHOP_WAYS: [(i8, i8); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+        let mut other_squares = 0x5441_4C21u64; // any number except 0 will do
+        let mut cases = 0;
+        for sq in 0..64 {
+            let rook_lines = walk(sq, ROOK_WAYS, 0);
+            let bishop_lines = walk(sq, BISHOP_WAYS, 0);
+            for (lines, is_rook) in [(rook_lines, true), (bishop_lines, false)] {
+                let mut blockers = 0;
+                loop {
+                    // A simple recipe for scrambled numbers ("xorshift").
+                    other_squares ^= other_squares << 13;
+                    other_squares ^= other_squares >> 7;
+                    other_squares ^= other_squares << 17;
+                    let occupied = blockers | (other_squares & !lines);
+                    let (fast, slow) = if is_rook {
+                        (rook_attacks(sq, occupied), walk(sq, ROOK_WAYS, occupied))
+                    } else {
+                        (bishop_attacks(sq, occupied), walk(sq, BISHOP_WAYS, occupied))
+                    };
+                    assert_eq!(fast, slow, "square {sq}, rook: {is_rook}, occupied {occupied:#018x}");
+                    cases += 1;
+                    // The next arrangement: count up by one, but only with the
+                    // bits that belong to `lines`. After the last one comes 0.
+                    blockers = blockers.wrapping_sub(lines) & lines;
+                    if blockers == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        // 64 squares x 16,384 arrangements for the rook; for the bishop 128 to
+        // 8,192 per square, depending on how close it is to the edge.
+        assert_eq!(cases, 64 * 16_384 + 28 * 128 + 20 * 512 + 12 * 2_048 + 4 * 8_192);
     }
 }

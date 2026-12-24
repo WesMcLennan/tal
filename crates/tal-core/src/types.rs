@@ -329,3 +329,51 @@ impl Default for MoveList {
         MoveList::new()
     }
 }
+
+/// Adds many moves to a `MoveList`, faster than `MoveList::push` would.
+///
+/// It keeps its own count of the moves and hands it to the list at the end,
+/// in `finish`. A number that only this code can see stays inside the
+/// processor. `push` has to store the count in memory and fetch it again for
+/// every single move.
+pub struct MoveWriter<'a> {
+    list: &'a mut MoveList,
+    len: usize,
+}
+
+impl<'a> MoveWriter<'a> {
+    /// Starts after the moves that are already in the list.
+    #[inline]
+    pub fn new(list: &'a mut MoveList) -> MoveWriter<'a> {
+        let len = list.len;
+        MoveWriter { list, len }
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, mv: Move) {
+        self.push_if(true, mv);
+    }
+
+    /// Adds the move only if `real` is true.
+    ///
+    /// It writes the move into the next free slot either way, and moves on to
+    /// the next slot only if the move is real. Otherwise the next move simply
+    /// overwrites it. Writing one move too many costs next to nothing. Asking
+    /// first would cost more, because the processor has to guess the answer.
+    #[inline(always)]
+    pub fn push_if(&mut self, real: bool, mv: Move) {
+        // As in `MoveList::push`: a full list drops moves instead of crashing.
+        debug_assert!(!real || self.len < self.list.moves.len(), "move list overflow");
+        if let Some(slot) = self.list.moves.get_mut(self.len) {
+            *slot = mv;
+            self.len += usize::from(real);
+        }
+    }
+
+    /// Tells the list how many moves it now has. Without this the moves that
+    /// were added do not count.
+    #[inline]
+    pub fn finish(self) {
+        self.list.len = self.len;
+    }
+}
