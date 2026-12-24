@@ -22,20 +22,45 @@ pub struct Retold {
     /// How it ended. "Ongoing" means that it became too long.
     pub status: GameStatus,
     pub half_moves: usize,
+    /// For every opening that was refused after a quick search: did White's
+    /// evaluation find it level, and did Black's?
+    pub refused: Vec<[bool; 2]>,
 }
 
-/// Plays games number 0, 1, 2 and so on.
+/// Plays games number 0, 1, 2 and so on, with one evaluation for both sides.
 pub fn retell<E: Evaluator>(new_eval: impl Fn() -> E, seed: u64, games: u64, nodes: u64) -> Vec<Retold> {
-    (0..games).map(|number| retell_game(&new_eval, seed, number, nodes)).collect()
+    (0..games).map(|number| retell_game(&[&new_eval], seed, number, nodes)).collect()
+}
+
+/// Mixed games: `first` has White in games number 0, 2, 4 and so on, and Black
+/// in the games between them. `second` always plays the other side.
+pub fn retell_mixed<E: Evaluator>(
+    first: impl Fn() -> E,
+    second: impl Fn() -> E,
+    seed: u64,
+    games: u64,
+    nodes: u64,
+) -> Vec<Retold> {
+    let game = |number: u64| match number % 2 {
+        0 => retell_game(&[&first, &second], seed, number, nodes),
+        _ => retell_game(&[&second, &first], seed, number, nodes),
+    };
+    (0..games).map(game).collect()
 }
 
 pub fn all_records(games: &[Retold]) -> Vec<Record> {
     games.iter().flat_map(|game| game.records.iter().copied()).collect()
 }
 
-fn retell_game<E: Evaluator>(new_eval: &impl Fn() -> E, seed: u64, number: u64, nodes: u64) -> Retold {
+/// `evals` is one evaluation that plays both sides, or two: White's and Black's.
+fn retell_game<E: Evaluator>(evals: &[&dyn Fn() -> E], seed: u64, number: u64, nodes: u64) -> Retold {
     // Eight random half-moves, drawn again while the game is over or the
-    // position is more than 300 centipawns from level.
+    // position is more than 300 centipawns from level for either side's evaluation.
+    let level = |new_eval: &dyn Fn() -> E, game: &Game| {
+        let quick = search(&mut Searcher::new(new_eval(), 16), game, nodes);
+        quick.depth > 0 && matches!(quick.score, Score::Centipawns(cp) if cp.abs() <= 300)
+    };
+    let mut refused = Vec::new();
     let mut rng = Rng::new(Rng::new(seed).next_u64() ^ number);
     let mut game = loop {
         let mut game = Game::startpos();
@@ -44,19 +69,24 @@ fn retell_game<E: Evaluator>(new_eval: &impl Fn() -> E, seed: u64, number: u64, 
             assert!(game.play(moves.get(rng.below(moves.len() as u64) as usize)));
         }
         if game.status() == GameStatus::Ongoing {
-            let quick = search(&mut Searcher::new(new_eval(), 16), &game, nodes);
-            if quick.depth > 0 && matches!(quick.score, Score::Centipawns(cp) if cp.abs() <= 300) {
-                break game;
+            match [level(evals[0], &game), level(evals[evals.len() - 1], &game)] {
+                [true, true] => break game,
+                verdicts => refused.push(verdicts),
             }
         }
     };
 
-    // Both sides search, until the game is over or 400 half-moves long.
-    let mut searcher = Searcher::new(new_eval(), 16);
+    // Both sides search, until the game is over or 400 half-moves long. With two
+    // evaluations each side has a searcher of its own. With one they share it.
+    let mut searchers: Vec<Searcher<E>> = evals.iter().map(|new_eval| Searcher::new(new_eval(), 16)).collect();
     let mut quiet = Vec::new();
     while game.status() == GameStatus::Ongoing && game.past_hashes().len() < 400 {
         let pos = *game.position();
-        let found = search(&mut searcher, &game, nodes);
+        let searcher = match pos.side_to_move() {
+            Color::White => searchers.first_mut().unwrap(),
+            Color::Black => searchers.last_mut().unwrap(),
+        };
+        let found = search(searcher, &game, nodes);
         let mv = found.best_move.unwrap();
         if let Score::Centipawns(cp) = found.score {
             let is_quiet = !pos.in_check() && !mv.is_capture() && !mv.is_promotion();
@@ -83,6 +113,7 @@ fn retell_game<E: Evaluator>(new_eval: &impl Fn() -> E, seed: u64, number: u64, 
         fens: quiet.iter().map(|(pos, _, _)| pos.to_fen()).collect(),
         status: game.status(),
         half_moves: game.past_hashes().len(),
+        refused,
     }
 }
 

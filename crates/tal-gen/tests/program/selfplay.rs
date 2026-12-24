@@ -8,9 +8,9 @@ use std::process::{Command, Output, Stdio};
 
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::game::GameStatus;
-use tal_core::nnue::{checksum, Network};
+use tal_core::nnue::{checksum, feature_index, Network, HIDDEN};
 use tal_core::position::Position;
-use tal_core::types::Color;
+use tal_core::types::{Color, PieceType};
 use tal_data::blocklist::{position_key, record_key, BlockList};
 use tal_data::mirror::seen_by_the_network;
 use tal_data::pool;
@@ -18,7 +18,7 @@ use tal_data::record::{Record, RECORD_BYTES};
 use tal_data::rng::Rng;
 
 use crate::common::{fail, fake_engine, succeed, Folder};
-use crate::retell::{all_records, retell};
+use crate::retell::{all_records, retell, retell_mixed};
 
 // ---- What a run produces ----
 
@@ -48,6 +48,8 @@ fn the_output_is_exactly_what_the_rules_say() {
     assert_eq!(number("ended_insufficient_material"), count(|s| *s == GameStatus::DrawInsufficientMaterial));
     assert_eq!(number("ended_length_limit"), count(|s| *s == GameStatus::Ongoing));
     assert_eq!(number("half_moves_total"), expected.iter().map(|game| game.half_moves).sum::<usize>());
+    let refused = number("openings_refused_beyond_limit") + number("openings_refused_search_too_short");
+    assert_eq!(refused, expected.iter().map(|game| game.refused.len()).sum::<usize>());
 
     // ... and add up.
     let bytes = fs::read(folder.path("a.bin")).unwrap();
@@ -214,13 +216,36 @@ fn some_network() -> Network {
     net
 }
 
+/// A network that counts what each side has on the board, so that it can win a
+/// game now and then. Its running totals start at 128. The side's own pieces
+/// push them up and the other side's push them down.
+fn counting_network() -> Network {
+    let mut net = Network::zeroed();
+    net.feature_bias = [128; HIDDEN];
+    for (kind, value) in PieceType::ALL.into_iter().zip([3, 10, 10, 16, 28, 0]) {
+        for square in 0..64 {
+            net.feature_weights[feature_index(Color::White, Color::White, kind, square)] = [value; HIDDEN];
+            net.feature_weights[feature_index(Color::White, Color::Black, kind, square)] = [-value; HIDDEN];
+        }
+    }
+    net.output_weights = [[5; HIDDEN], [-5; HIDDEN]];
+    net
+}
+
 /// Scores with the reference version of the network, whatever `tal-gen` uses.
 /// When the fast evaluator is swapped in, this is what it has to agree with.
-struct Reference(Network);
+/// In mixed games the opponent is the hand-typed evaluation.
+enum Reference {
+    Net(Network),
+    HandTyped(PstEval),
+}
 
 impl Evaluator for Reference {
     fn evaluate(&mut self, pos: &Position) -> i32 {
-        self.0.evaluate(pos)
+        match self {
+            Reference::Net(net) => net.evaluate(pos),
+            Reference::HandTyped(eval) => eval.evaluate(pos),
+        }
     }
     fn name(&self) -> &'static str {
         "reference"
@@ -234,13 +259,54 @@ fn a_network_can_do_the_evaluating() {
     fs::write(folder.path("some.talnet"), net.to_bytes()).unwrap();
     let settings = "--games 3 --seed 4 --nodes 300 --threads 3 --no-blocklist --net some.talnet";
     succeed(folder.tal_gen(&format!("selfplay --out net.bin {settings}")));
-    let expected = retell(|| Reference(net.clone()), 4, 3, 300);
+    let expected = retell(|| Reference::Net(net.clone()), 4, 3, 300);
     assert_eq!(folder.records("net.bin"), all_records(&expected));
 
     let evaluation = folder.manifest("net.bin")["evaluation"].clone();
     assert_eq!(evaluation, format!("network some.talnet, checksum {:016x}", net.file_checksum()));
     // And it really was the network: the hand-typed evaluation plays other games.
     assert_ne!(all_records(&retell(PstEval::new, 4, 3, 300)), all_records(&expected));
+}
+
+#[test]
+fn a_network_can_play_against_the_hand_typed_evaluation() {
+    let folder = Folder::new("mixed");
+    let net = counting_network();
+    fs::write(folder.path("counting.talnet"), net.to_bytes()).unwrap();
+    let settings = "--games 12 --seed 85 --nodes 1000 --threads 3 --no-blocklist";
+    let players = "--net counting.talnet --opponent hand-typed";
+    let summary = succeed(folder.tal_gen(&format!("selfplay --out mixed.bin {settings} {players}")));
+    let (network, hand_typed) = (|| Reference::Net(net.clone()), || Reference::HandTyped(PstEval::new()));
+    let expected = retell_mixed(network, hand_typed, 85, 12, 1_000);
+    assert_eq!(folder.records("mixed.bin"), all_records(&expected));
+
+    // The manifest names both players and says how the network's side did.
+    let manifest = folder.manifest("mixed.bin");
+    let number = |name: &str| manifest[name].parse::<usize>().unwrap();
+    assert_eq!(manifest["evaluation"], format!("network counting.talnet, checksum {:016x}", net.file_checksum()));
+    assert_eq!(manifest["opponent"], "hand-typed (material + piece-square tables)");
+    let (mut won, mut lost, mut refused) = (0, 0, Vec::new());
+    for (game_number, game) in expected.iter().enumerate() {
+        // The network's seat: 0 is White's, 1 is Black's.
+        let seat = game_number % 2;
+        if let GameStatus::Checkmate { winner } = game.status {
+            if winner == [Color::White, Color::Black][seat] {
+                won += 1;
+            } else {
+                lost += 1;
+            }
+        }
+        refused.extend(game.refused.iter().map(|found_level| (found_level[seat], found_level[1 - seat])));
+    }
+    assert_eq!((number("network_wins"), number("network_losses")), (won, lost));
+    assert_eq!(number("network_draws"), 12 - won - lost);
+    assert_eq!(number("openings_refused_beyond_limit"), refused.len());
+    assert!(summary.contains(&format!("the network's side: won {won}, lost {lost}, drawn ")), "{summary}");
+
+    // The test only means something if a mix-up of wins and losses would show,
+    // and if each side refused an opening that the other one found level.
+    assert!(won > 0 && lost > won && won + lost < 12, "choose another seed: {won} won, {lost} lost");
+    assert!(refused.contains(&(true, false)) && refused.contains(&(false, true)), "choose another seed: {refused:?}");
 }
 
 /// What git answers when it is asked in the project's folder. `None` if there

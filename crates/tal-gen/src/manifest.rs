@@ -26,7 +26,9 @@ pub struct Manifest<'a> {
     pub program: Program,
     pub settings: &'a Settings,
     /// Which evaluation was used (see `EvalChoice::description`).
-    pub evaluation: String,
+    pub evaluation: &'a str,
+    /// Mixed games only: the evaluation that the network played against.
+    pub opponent: Option<&'a str>,
     pub blocklist: &'a BlockList,
     /// The line in which the label engine gave its name, if one was used.
     pub label_name_line: Option<String>,
@@ -55,7 +57,12 @@ impl Manifest<'_> {
         page.line("seed", settings.seed);
         page.line("nodes", settings.nodes);
         page.line("hash_mb", settings.hash_mb);
-        page.line("evaluation", &self.evaluation);
+        page.line("evaluation", self.evaluation);
+        if let Some(opponent) = self.opponent {
+            page.remark("Mixed games: the network played only one side, White in the first game, Black");
+            page.remark("in the second, White in the third and so on. This played the other side.");
+            page.line("opponent", opponent);
+        }
         page.line("search_switches", format!("{:?}", search_switches()));
         page.remark("The number of threads does not change the data.");
         page.line("threads", settings.threads);
@@ -98,6 +105,14 @@ impl Manifest<'_> {
         page.line("white_wins", totals.white_wins);
         page.line("black_wins", totals.black_wins);
         page.line("draws", totals.draws);
+        if self.opponent.is_some() {
+            page.remark("The same results as the network's side saw them. They measure no strength:");
+            page.remark("every move had the same number of positions and no clock, and the openings");
+            page.remark("are random. Only a proper match (matches/README.md) measures strength.");
+            page.line("network_wins", totals.network_wins);
+            page.line("network_draws", totals.network_draws);
+            page.line("network_losses", totals.network_losses);
+        }
         for reason in EndReason::ALL {
             page.line(&format!("ended_{}", reason.name()), count(&totals.endings, reason));
         }
@@ -105,6 +120,9 @@ impl Manifest<'_> {
         page.line("half_moves_total", totals.half_moves);
         page.line("half_moves_per_game", format!("{:.1}", totals.average_half_moves()));
         page.remark("Random openings thrown away and drawn again.");
+        if self.opponent.is_some() {
+            page.remark("Both evaluations judged every opening, and one refusal was enough.");
+        }
         for reason in Refusal::ALL {
             page.line(&format!("openings_refused_{}", reason.name()), count(&totals.refused_openings, reason));
         }
@@ -172,6 +190,7 @@ mod tests {
             threads: 3,
             hash_mb: 8,
             net: None,
+            mixed: false,
             label: None,
         }
     }
@@ -182,6 +201,9 @@ mod tests {
             white_wins: 1,
             black_wins: 0,
             draws: 1,
+            network_wins: 0,
+            network_draws: 1,
+            network_losses: 1,
             half_moves: 101,
             saved: 60,
             endings: BTreeMap::from([(EndReason::Checkmate, 1), (EndReason::Stalemate, 1)]),
@@ -197,7 +219,8 @@ mod tests {
         let manifest = Manifest {
             program: PROGRAM,
             settings,
-            evaluation: String::from("some evaluation"),
+            evaluation: "some evaluation",
+            opponent: settings.mixed.then_some("another evaluation"),
             blocklist,
             label_name_line: settings.label.as_ref().map(|_| String::from("id name Teacher 3")),
             totals,
@@ -269,6 +292,22 @@ mod tests {
     }
 
     #[test]
+    fn mixed_games_are_written_down_and_only_they() {
+        let list = BlockList::from_keys(vec![1]);
+        let ordinary = values(&settings(), &totals(), &list);
+        let mut mixed = values(&Settings { mixed: true, ..settings() }, &totals(), &list);
+        for (name, value) in [
+            ("opponent", "another evaluation"),
+            ("network_wins", "0"),
+            ("network_draws", "1"),
+            ("network_losses", "1"),
+        ] {
+            assert_eq!(mixed.remove(name).as_deref(), Some(value), "{name}");
+        }
+        assert_eq!(mixed, ordinary);
+    }
+
+    #[test]
     fn the_label_engine_is_named() {
         let list = BlockList::from_keys(vec![1]);
         assert!(values(&settings(), &totals(), &list)["label_engine"].starts_with("none"));
@@ -306,7 +345,8 @@ mod tests {
         let manifest = Manifest {
             program: PROGRAM,
             settings: &without,
-            evaluation: String::new(),
+            evaluation: "",
+            opponent: None,
             blocklist: &BlockList::empty(),
             label_name_line: None,
             totals: &totals(),
