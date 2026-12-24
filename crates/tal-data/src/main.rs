@@ -134,11 +134,15 @@ tal-data shuffle --in FOLDER --seed N --out FILE
 ";
 
 const STATS_HELP: &str = "\
-tal-data stats <records.bin>
+tal-data stats <records.bin> [--blocklist FILE]
 
   Describes a file of 32-byte training examples: how many there are, and how
   their scores, numbers of pieces, depths, sides to move, sources and results
   are spread. Works on buckets, pools and self-play files.
+
+  --blocklist FILE   the list made by 'tal-data blocklist'. Fails if a position
+                     in the file is on it. Such a file must not be used for
+                     training
 ";
 
 const DUMP_HELP: &str = "\
@@ -184,7 +188,7 @@ const COMMANDS: [Command; 6] = [
         run: filter_lichess,
     },
     Command { name: "shuffle", options: &["--in", "--seed", "--out"], help: SHUFFLE_HELP, run: shuffle },
-    Command { name: "stats", options: &[], help: STATS_HELP, run: stats },
+    Command { name: "stats", options: &["--blocklist"], help: STATS_HELP, run: stats },
     Command { name: "dump", options: &["--count"], help: DUMP_HELP, run: dump },
 ];
 
@@ -213,10 +217,7 @@ fn survey_lichess(args: &Args) -> Result<(), Failure> {
         Some(text) => Some(number("--stop-after", text).map_err(usage)?),
         None => None,
     };
-    let blocklist = match args.optional("--blocklist") {
-        Some(path) => Some(BlockList::load(Path::new(path)).map_err(Failure::Job)?),
-        None => None,
-    };
+    let blocklist = optional_blocklist(args)?;
     let report = survey::run(piped_input()?, stop_after, blocklist.as_ref()).map_err(Failure::Job)?;
     conclude(report)
 }
@@ -244,13 +245,19 @@ fn shuffle(args: &Args) -> Result<(), Failure> {
 
 fn stats(args: &Args) -> Result<(), Failure> {
     let file = args.one_word("a file of training examples").map_err(usage)?;
-    show(&stats::stats(Path::new(file)).map_err(Failure::Job)?)
+    let blocklist = optional_blocklist(args)?;
+    conclude(stats::stats(Path::new(file), blocklist.as_ref()).map_err(Failure::Job)?)
 }
 
 fn dump(args: &Args) -> Result<(), Failure> {
     let file = args.one_word("a file of training examples").map_err(usage)?;
     let count = number("--count", args.optional("--count").unwrap_or("10")).map_err(usage)?;
     stats::dump(Path::new(file), count, print).map_err(Failure::Job)
+}
+
+/// The block-list, for the commands that can do without one.
+fn optional_blocklist(args: &Args) -> Result<Option<BlockList>, Failure> {
+    args.optional("--blocklist").map(|path| BlockList::load(Path::new(path))).transpose().map_err(Failure::Job)
 }
 
 /// The text another program pipes in. If nobody does, waiting for it would

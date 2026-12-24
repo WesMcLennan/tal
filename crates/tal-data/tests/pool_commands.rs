@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 
 use tal_core::position::Position;
+use tal_data::blocklist::{position_key, BlockList};
 use tal_data::buckets::{bucket_path, BucketWriter};
 use tal_data::manifest::{Manifest, Program, VALID};
 use tal_data::mirror::mirror;
@@ -382,6 +383,28 @@ fn stats_counts_everything() {
 
     folder.write("none.bin", "");
     assert_eq!(tal_data(&["stats", &folder.arg("none.bin")], b"").ok().out, "Records: 0\n");
+}
+
+#[test]
+fn stats_finds_positions_that_are_on_the_block_list() {
+    let folder = Folder::new("stats-blocked");
+    folder.write("four.bin", four_records());
+    let run = |list: &str| tal_data(&["stats", &folder.arg("four.bin"), "--blocklist", &folder.arg(list)], b"");
+    // The samples' list holds the starting position, which is one of the four.
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let answer = run("list.bin").failed(1, "1 of 4 records (25.00%) hold a position that is on the block-list");
+    assert!(answer.out.starts_with("Records: 4\nOn the block-list: 1\n"), "{}", answer.out);
+    // Without that position on the list there is nothing wrong with the file.
+    let start = position_key(&Position::startpos()).unwrap();
+    let others = blocklist().keys().iter().copied().filter(|key| *key != start).collect();
+    BlockList::from_keys(others).save(&folder.path("others.bin")).unwrap();
+    let answer = run("others.bin").ok();
+    assert!(answer.out.starts_with("Records: 4\nOn the block-list: 0\n"), "{}", answer.out);
+    // The filter's own work passes this check.
+    fill_buckets(&folder, 5_000);
+    shuffle(&folder, "3", "pool.bin").ok();
+    tal_data(&["stats", &folder.arg("pool.bin"), "--blocklist", &folder.arg("list.bin")], b"").ok();
+    run("missing.bin").failed(1, "cannot read");
 }
 
 #[test]

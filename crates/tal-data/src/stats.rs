@@ -6,17 +6,24 @@
 //! a strange shape. `dump` prints the first few examples one by one, to be
 //! compared with a chess board by eye.
 //!
+//! `stats` can also compare a file with the block-list. The tools that make
+//! the data have done that already. But data can be older than the list, and
+//! that no test position is in the training data matters enough to be checked
+//! on the finished file.
+//!
 //! Both work on every file of records: a bucket, a pool, or games Tal played
 //! against itself.
 
 use std::path::Path;
 
+use crate::blocklist::BlockList;
 use crate::pretty::{percent, with_commas};
 use crate::record::{
     RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS, SOURCE_STOCKFISH_LABELLED,
     SOURCE_TAL_SELFPLAY,
 };
 use crate::record_file::RecordFile;
+use crate::stream::Report;
 
 /// How wide the steps in the table of scores are, in centipawns, and how many
 /// there are on each side of 0 before everything else is lumped together.
@@ -66,8 +73,9 @@ fn table(title: &str, counts: &[u64], name: impl Fn(usize) -> String) -> String 
     text
 }
 
-/// Describes a whole file.
-pub fn stats(path: &Path) -> Result<String, String> {
+/// Describes a whole file. With a block-list, positions that are on it are a
+/// problem.
+pub fn stats(path: &Path, blocklist: Option<&BlockList>) -> Result<Report, String> {
     let mut scores = [0u64; 2 * SCORE_STEPS + 3];
     let mut pieces = [0u64; 33];
     let mut depths = [0u64; 256];
@@ -76,6 +84,7 @@ pub fn stats(path: &Path) -> Result<String, String> {
     let mut sources = [0u64; 256];
     let mut sum = 0i64;
     let mut sum_of_sizes = 0u64;
+    let mut blocked = 0u64;
 
     let mut records = RecordFile::open(path)?;
     while let Some(record) = records.next_record()? {
@@ -87,12 +96,26 @@ pub fn stats(path: &Path) -> Result<String, String> {
         sources[usize::from(record.source)] += 1;
         sum += i64::from(record.score);
         sum_of_sizes += u64::from(record.score.unsigned_abs());
+        blocked += u64::from(blocklist.is_some_and(|list| list.contains_record(&record)));
     }
 
     let total = records.total();
     let mut text = format!("Records: {}\n", with_commas(total));
+    let mut problems = Vec::new();
+    if blocklist.is_some() {
+        text.push_str(&format!("On the block-list: {}\n", with_commas(blocked)));
+    }
+    if blocked > 0 {
+        problems.push(format!(
+            "{} of {} records ({}) hold a position that is on the block-list. This file must not be used for \
+             training",
+            with_commas(blocked),
+            with_commas(total),
+            percent(blocked, total)
+        ));
+    }
     if total == 0 {
-        return Ok(text);
+        return Ok(Report { text, problems });
     }
     text.push_str(&table(
         "Score in hundredths of a pawn. Above 0 is good for the side to move.",
@@ -128,7 +151,7 @@ pub fn stats(path: &Path) -> Result<String, String> {
         }
         .to_string()
     }));
-    Ok(text)
+    Ok(Report { text, problems })
 }
 
 /// Prints the first `count` records. `print` answers `false` when nobody is
