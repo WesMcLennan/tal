@@ -3,7 +3,7 @@
 //!
 //! tal-gen is another program, with tests of its own. What matters here is
 //! what its manifests look like. So this one is not made up. It is what
-//! tal-gen wrote on 24 December 2026 for the first batch of training data
+//! tal-gen wrote on 23 December 2026 for the first batch of training data
 //! (seed 1001), word for word. Only the numbers that depend on the data have
 //! become blanks to fill in.
 

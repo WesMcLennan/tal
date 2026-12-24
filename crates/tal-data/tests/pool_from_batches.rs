@@ -543,37 +543,32 @@ fn damaged_batches_are_refused() {
 
 #[test]
 fn records_that_make_no_sense_are_refused() {
-    // Here the manifest fits. So it is the program that made the data that
-    // was wrong.
-    let unknown_piece = whole_batch(|data| data[32 * 2 + 8] |= 7);
-    refused("batches-piece", unknown_piece, &ALL, "b.bin, record 3: record has an unknown piece kind");
-    let with_board = |fen: &str| {
-        let record = scored(fen, 0).to_bytes();
-        whole_batch(move |data| data[32..64].copy_from_slice(&record))
+    // Here the manifest fits. So the program that made the data did something
+    // wrong.
+    let with_second_record = |change: fn(&mut [u8])| {
+        whole_batch(move |data| {
+            let record = &mut data[32..64];
+            record.copy_from_slice(&scored("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", 480).to_bytes());
+            change(record);
+        })
     };
-    // Boards like these cannot even be set up, so a piece is changed later.
-    let two_kings = whole_batch(|data| {
-        let mut record = scored("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", 0).to_bytes();
-        // The first piece is the rook on a1. King is kind 5.
-        record[8] = record[8] & 0xf0 | 5;
-        data[32..64].copy_from_slice(&record);
-    });
+    // The pieces are half-bytes, from byte 8 on: White's rook and king, then
+    // Black's king. A king is 5, and 8 more if it is Black's.
+    let unknown_piece = with_second_record(|record| record[8] |= 7);
+    refused("batches-piece", unknown_piece, &ALL, "b.bin, record 2: record has an unknown piece kind");
+    let two_kings = with_second_record(|record| record[8] = 5 | 5 << 4);
     refused("batches-kings", two_kings, &ALL, "b.bin: record 2: White has 2 kings and Black has 1");
-    let no_king = whole_batch(|data| {
-        let mut record = scored("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", 0).to_bytes();
-        // The third piece is Black's king. Make it a black queen: 4 plus 8.
-        record[9] = record[9] & 0xf0 | 12;
-        data[32..64].copy_from_slice(&record);
-    });
-    refused("batches-no-king", no_king, &ALL, "White has 1 kings and Black has 0");
-    let source = whole_batch(|data| data[32 * 4 + 31] = SOURCE_TAL_SELFPLAY);
-    refused("batches-source", source, &ALL, "record 5: its source is 2, but the manifest means source 3");
-    let result = whole_batch(|data| data[32 * 299 + 26] = RESULT_UNKNOWN);
-    refused("batches-result", result, &ALL, "record 300: the result of the game is missing");
-    // The same with a board that is fine: nothing is wrong with the method.
-    let folder = Folder::new("batches-fine");
+    let black_queen = with_second_record(|record| record[9] = 4 | 8);
+    refused("batches-no-king", black_queen, &ALL, "b.bin: record 2: White has 1 kings and Black has 0");
+    let source = with_second_record(|record| record[31] = SOURCE_TAL_SELFPLAY);
+    refused("batches-source", source, &ALL, "record 2: its source is 2, but the manifest means source 3");
+    let result = with_second_record(|record| record[26] = RESULT_UNKNOWN);
+    refused("batches-result", result, &ALL, "record 2: the result of the game is missing");
+
+    // Without a change, there is nothing wrong with this record.
+    let folder = Folder::new("batches-sense");
     three_batches(&folder, 300);
-    with_board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1")(&folder);
+    with_second_record(|_| {})(&folder);
     pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok();
 }
 
