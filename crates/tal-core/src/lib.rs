@@ -17,6 +17,7 @@
 //! * `game`     - a whole game: history, checkmate, stalemate and draws
 //! * `eval`     - scoring a position without looking ahead
 //! * `nnue`     - a small neural network that can do the scoring instead
+//! * `net_eval` - the same network, made fast enough to play with
 //! * `tt`       - the transposition table (memory of positions already searched)
 //! * `timeman`  - deciding how long to think
 //! * `see`      - working out who wins a series of captures on one square
@@ -28,6 +29,7 @@ pub mod bitboard;
 pub mod eval;
 pub mod game;
 pub mod movegen;
+pub mod net_eval;
 pub mod nnue;
 pub mod perft;
 pub mod position;

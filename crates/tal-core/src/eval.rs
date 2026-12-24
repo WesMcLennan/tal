@@ -6,11 +6,17 @@
 //!
 //! Everything the search needs from an evaluation is the `Evaluator` trait
 //! below (a trait is Rust's word for an interface: a list of functions that
-//! anything claiming to be an evaluator must provide). The hand-written
-//! `PstEval` is the first one. A small neural network can later be dropped in
-//! as a second one without touching the search.
+//! anything claiming to be an evaluator must provide). There are two:
+//!
+//! * `PstEval`, in this file: numbers a person typed in. This is the default.
+//! * `NetEval`, in `net_eval.rs`: a small neural network, whose numbers come
+//!   from training.
+//!
+//! `AnyEval` holds whichever of the two is in use, so the program can switch
+//! between them while it runs, without touching the search.
 
 use crate::bitboard::pop_lsb;
+use crate::net_eval::NetEval;
 use crate::position::Position;
 use crate::types::{Color, PieceType};
 
@@ -213,9 +219,59 @@ impl Evaluator for PstEval {
     }
 }
 
+/// Whichever evaluation is in use, chosen while the program runs.
+///
+/// The search is compiled for one kind of evaluator, so that asking for a
+/// score is as fast as it can be. `AnyEval` is that one kind for the Tal
+/// program: a thin wrapper that hands every request to the evaluation inside.
+#[derive(Clone, Debug)]
+pub enum AnyEval {
+    /// The hand-typed numbers in this file.
+    Pst(PstEval),
+    /// A trained network. `Box` means it lives in its own piece of memory and
+    /// only its address is kept here, because it is so much bigger than the
+    /// other choice.
+    Net(Box<NetEval>),
+}
+
+impl AnyEval {
+    /// The same evaluation, remembering nothing about positions scored so far.
+    pub fn fresh(&self) -> AnyEval {
+        match self {
+            AnyEval::Pst(eval) => AnyEval::Pst(*eval),
+            AnyEval::Net(eval) => AnyEval::Net(Box::new(eval.fresh())),
+        }
+    }
+}
+
+/// The hand-typed evaluation, so nothing changes unless a network is asked for.
+impl Default for AnyEval {
+    fn default() -> AnyEval {
+        AnyEval::Pst(PstEval::new())
+    }
+}
+
+impl Evaluator for AnyEval {
+    #[inline]
+    fn evaluate(&mut self, pos: &Position) -> i32 {
+        match self {
+            AnyEval::Pst(eval) => eval.evaluate(pos),
+            AnyEval::Net(eval) => eval.evaluate(pos),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            AnyEval::Pst(eval) => eval.name(),
+            AnyEval::Net(eval) => eval.name(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nnue::{Network, EVAL_LIMIT};
 
     fn eval(fen: &str) -> i32 {
         PstEval::new().evaluate(&Position::from_fen(fen).unwrap())
@@ -257,5 +313,47 @@ mod tests {
         let castled = eval("r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQ1RK1 w - - 0 1");
         let uncastled = eval("r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQ - 0 1");
         assert!(castled > uncastled);
+    }
+
+    #[test]
+    fn any_eval_is_the_hand_typed_evaluation_unless_told_otherwise() {
+        let mut any = AnyEval::default();
+        assert!(matches!(any, AnyEval::Pst(_)));
+        assert_eq!(any.name(), PstEval::new().name());
+        for fen in [
+            crate::position::START_FEN,
+            "4k3/8/8/8/8/8/8/3QK3 b - - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        ] {
+            assert_eq!(any.evaluate(&Position::from_fen(fen).unwrap()), eval(fen), "{fen}");
+        }
+    }
+
+    #[test]
+    fn any_eval_with_a_network_gives_the_network_s_score() {
+        // Two networks that cannot be mistaken for the hand-typed evaluation
+        // or for each other: whatever the position, one says +123 centipawns
+        // and the other hits the limit. (123 centipawns = 123 x 255 x 64 / 400
+        // = 5018.4 in the network's own units; 5019 is the first whole number
+        // that comes out as 123.)
+        for (output_bias, expected) in [(5_019, 123), (i32::MIN, -EVAL_LIMIT)] {
+            let mut net = Network::zeroed();
+            net.output_bias = output_bias;
+            let mut any = AnyEval::Net(Box::new(NetEval::new(net).unwrap()));
+            assert_eq!(any.name(), "neural network");
+            assert_eq!(any.evaluate(&Position::startpos()), expected);
+            assert_eq!(any.fresh().evaluate(&Position::startpos()), expected);
+        }
+    }
+
+    #[test]
+    fn a_fresh_evaluation_starts_with_an_empty_memory() {
+        let mut any = AnyEval::Net(Box::new(NetEval::new(Network::zeroed()).unwrap()));
+        any.evaluate(&Position::startpos());
+        let AnyEval::Net(used) = &any else { panic!("this is a network") };
+        assert_eq!(used.workload().recounts, 1);
+        let AnyEval::Net(fresh) = any.fresh() else { panic!("still a network") };
+        assert_eq!(fresh.workload(), Default::default());
+        assert_eq!(fresh.network(), used.network());
     }
 }
