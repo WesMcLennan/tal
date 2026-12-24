@@ -68,3 +68,26 @@ setting.
   counts as a Tal win in the table. The other 19 ended normally.
 - Twenty wins out of twenty says Tal is clearly stronger than this setting
   at this speed. It cannot say by how much.
+
+### Tal v0.1.0 against Stockfish 19: the ladder
+
+The Phase 1 measurement. Rules fixed before the first game (see
+`matches/README.md`): 200 games at each level; move up a level only if Tal
+scores over 70%; stop at the first level where it does not. Stockfish runs
+with `UCI_LimitStrength` on, one thread, 32 MB hash. Elo difference is Tal
+relative to that Stockfish setting at this time control, nothing more.
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `v0.1.0-vs-sf19-elo1320-fast` | Stockfish 19, `UCI_Elo` 1320 | 10+0.1 | 200 | 198 / 0 / 2 | 99.0% | +798 (95% interval +645 to beyond measuring) |
+
+Level 1320:
+
+- Tal: no crashes, no illegal moves, no losses on time. Its two losses were
+  checkmates.
+- Stockfish lost two games on time (5 and 13 milliseconds over). Both count
+  as Tal wins in the table.
+- At 99% the gap is too large for this match to measure well: the interval
+  has a lower end but no upper end. All it shows is that Tal 0.1.0 is far
+  stronger than this setting at this speed. Over 70%, so the ladder moves to
+  1600.
