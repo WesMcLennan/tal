@@ -401,7 +401,7 @@ fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
             grouped(unused)
         ));
     }
-    notes.push(format!("Validation on {} examples from the end of it.", grouped(state.validation.examples)));
+    notes.push(format!("Validation on {} examples from the end of the data file.", grouped(state.validation.examples)));
     notes.push(format!(
         "Examples that do not say how the game ended: {} of {} for training, {} of {} for validation. \
          They use the score alone, whatever lambda is.",

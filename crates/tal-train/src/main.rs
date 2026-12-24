@@ -20,6 +20,7 @@ use tal_train::flags::Flags;
 use tal_train::log::grouped;
 use tal_train::manifest::Manifests;
 use tal_train::settings::Given;
+use tal_train::sha256::Sha256;
 use tal_train::train::{self, Options};
 use tal_train::validation::{how_to_compare, Baselines};
 
@@ -213,7 +214,12 @@ fn export_command(words: &[String]) -> Result<(), Trouble> {
         let state = source.load()?;
         let network = write_network(&state, &out)?;
         println!("Wrote {} ({} bytes)", out.display(), grouped(FILE_BYTES as u64));
+        // The engine shows the first of these when it loads the file. The list
+        // of networks and the match script go by the second.
         println!("  checksum         {:016x}", network.file_checksum());
+        let mut sum = Sha256::new();
+        sum.add(&network.to_bytes());
+        println!("  sha256           {}", sum.finish());
         let settings = &state.settings;
         println!("  trained          {} of {} passes, seed {}", state.passes_done, settings.passes, settings.seed);
         println!("  validation loss  {:.8} before rounding (lambda {})", state.validation_loss, settings.lambda);

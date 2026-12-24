@@ -211,6 +211,9 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     let bytes = fs::read(folder.path("ARTIFICIAL-run.talnet")).unwrap();
     let network = Network::from_bytes(&bytes).unwrap();
     assert!(export.contains(&format!("{:016x}", network.file_checksum())), "{export}");
+    let mut sum = Sha256::new();
+    sum.add(&bytes);
+    assert!(export.contains(&sum.finish()), "{export}");
 
     // The three-way check: the numbers it prints must be plausible.
     let check = succeeds(&folder, "check-net --run run --net ARTIFICIAL-run.talnet --data data.bin --threads 2");
@@ -692,6 +695,13 @@ fn a_run_does_not_go_on_if_its_records_are_damaged() {
     let config = fs::read_to_string(&config_path).unwrap();
     let log = fs::read_to_string(&log_path).unwrap();
 
+    // A checkpoint under the name of another pass.
+    let [second, fourth] = [2, 4].map(|pass| folder.path("run").join(checkpoint::file_name(pass)));
+    fs::copy(&second, &fourth).unwrap();
+    let error = fails(&folder, 1, resume);
+    assert!(error.contains("checkpoint-004.bin holds the state after pass 2"), "{error}");
+    fs::remove_file(&fourth).unwrap();
+
     // config.txt emptied (what a flat battery can leave behind), cut off half
     // way, or saying something that is not true of this run.
     let cut = &config[..config.find("validation_checksum").unwrap()];
@@ -794,7 +804,7 @@ fn unchanging_records(count: usize) -> Vec<Record> {
 
 /// The version number of checkpoints, and the checksum of what a certain
 /// small training run gives with that version.
-const PINNED: ([u8; 8], u64) = (*b"TALTRN03", 0xab53_cb11_eaaa_7e17);
+const PINNED: ([u8; 8], u64) = (*b"TALTRN03", 0x24e7_edac_856d_2413);
 
 #[test]
 fn a_run_gives_the_same_bytes_as_it_did_when_this_version_was_made() {
@@ -806,7 +816,10 @@ fn a_run_gives_the_same_bytes_as_it_did_when_this_version_was_made() {
     let _turn = one_at_a_time();
     let folder = TempFolder::new("pinned");
     write_records(&folder, "data.bin", &unchanging_records(2800));
-    succeeds(&folder, &format!("train --run run {QUICK} --lambda 0.75"));
+    // Batches of 767 or 766 examples. That makes three pieces for the threads
+    // (see `trainer::PIECE`), so the order in which they are added up counts.
+    let settings = QUICK.replace("--batch 300", "--batch 900");
+    succeeds(&folder, &format!("train --run run {settings} --lambda 0.75"));
     let bytes = fs::read(folder.path("run").join(checkpoint::file_name(4))).unwrap();
     let found = (checkpoint::MAGIC, checksum(&bytes));
     assert!(found == PINNED, "the run gave ({:?}, {:#018x})", String::from_utf8_lossy(&found.0), found.1);

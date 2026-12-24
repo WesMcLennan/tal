@@ -463,29 +463,38 @@ mod tests {
         for half in &mut weights.w2 {
             *half = half.map(|x| x * 6.0);
         }
-        let mut data = data_file(&folder, 2300, &weights);
+        let mut data = data_file(&folder, 3000, &weights);
         let network = round_weights(&weights).unwrap();
-        let mut raw = Vec::new();
-        data.read(0..2300, &mut raw).unwrap();
-        let (mut largest, mut sum, mut position, mut at_the_limit) = (0.0, 0.0, String::new(), 0);
-        for bytes in &raw {
-            let record = Record::from_bytes(bytes).unwrap();
-            let a = weights.centipawns(&Inputs::from_record(&record)).clamp(-20_000.0, 20_000.0);
-            let c = f64::from(network.evaluate(&record.to_position().unwrap()));
-            at_the_limit += u64::from(c == 20_000.0 || c == -20_000.0);
-            sum += (a - c).abs();
-            if (a - c).abs() > largest {
-                largest = (a - c).abs();
-                position = record.to_fen();
+        // Different parts of the file, so that the largest difference is not
+        // always in the first of the pieces that the threads work on.
+        let mut pieces = [0; 3];
+        for start in [0, 300, 600, 900] {
+            let examples = 3000 - start;
+            let mut raw = Vec::new();
+            data.read(start..3000, &mut raw).unwrap();
+            let (mut largest, mut sum, mut position, mut at_the_limit) = ((0.0, 0), 0.0, String::new(), 0);
+            for (i, bytes) in raw.iter().enumerate() {
+                let record = Record::from_bytes(bytes).unwrap();
+                let a = weights.centipawns(&Inputs::from_record(&record)).clamp(-20_000.0, 20_000.0);
+                let c = f64::from(network.evaluate(&record.to_position().unwrap()));
+                at_the_limit += u64::from(c == 20_000.0 || c == -20_000.0);
+                sum += (a - c).abs();
+                if (a - c).abs() > largest.0 {
+                    largest = ((a - c).abs(), i);
+                    position = record.to_fen();
+                }
             }
+            pieces[largest.1 / PIECE] += 1;
+            let report = compare(&weights, &network.to_bytes(), &mut data, start..3000, 1.0, 2).unwrap();
+            let found = &report.trained_against_engine;
+            assert_eq!(found.position, position);
+            assert!((found.largest - largest.0).abs() < 1e-9);
+            assert!((found.average - sum / examples as f64).abs() < 1e-9);
+            assert!((100..examples - 100).contains(&at_the_limit), "{at_the_limit} of {examples} is a poor example");
+            assert_eq!(report.at_the_limit, at_the_limit);
+            assert!(report.verdict().unwrap_err().contains("20000 centipawns"));
         }
-        let report = compare(&weights, &network.to_bytes(), &mut data, 0..2300, 1.0, 2).unwrap();
-        let found = &report.trained_against_engine;
-        assert_eq!(found.position, position);
-        assert!((found.largest - largest).abs() < 1e-9 && (found.average - sum / 2300.0).abs() < 1e-9);
-        assert!((100..2200).contains(&at_the_limit), "{at_the_limit} of 2300 is a poor example");
-        assert_eq!(report.at_the_limit, at_the_limit);
-        assert!(report.verdict().unwrap_err().contains("20000 centipawns"));
+        assert!(pieces.iter().filter(|count| **count > 0).count() >= 2, "always the same piece: {pieces:?}");
     }
 
     #[test]
