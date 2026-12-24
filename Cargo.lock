@@ -44,3 +44,10 @@ dependencies = [
  "tal-core",
  "tal-data",
 ]
+
+[[package]]
+name = "tal-web"
+version = "0.2.0-dev"
+dependencies = [
+ "tal-core",
+]

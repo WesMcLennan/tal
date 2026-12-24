@@ -1,0 +1,170 @@
+//! The five levels a person can choose from.
+//!
+//! Only the last one is Tal as it really is. The other four are weakened on
+//! purpose, so that people have a chance, and the page says so. All four work in
+//! the same way, and only three numbers differ from one level to the next:
+//!
+//! 1. Tal gives every legal move a score, looking only a few half-moves ahead.
+//! 2. On some of its moves it does not even look at your reply. That is how
+//!    people lose pieces, too: they see what they want to do and forget to ask
+//!    what the other side will do about it.
+//! 3. Every score is then changed by a random amount, up or down, and Tal plays
+//!    the move that looks best afterwards.
+//!
+//! The page supplies a fresh random number for every move. The same number in
+//! the same position always gives the same move, so the levels can be tested.
+//!
+//! How strong a level is in Elo has not been measured, so nothing here claims
+//! it. What the tests do check is that each level gives away less than the one
+//! before it.
+
+use tal_core::search::Score;
+use tal_core::types::Move;
+
+use crate::session::{as_number, Session};
+
+pub struct Level {
+    pub name: &'static str,
+    /// How many half-moves ahead it looks, its own move included. 0 stands for
+    /// full strength: as deep as the budget of positions allows.
+    pub depth: u32,
+    /// On how many of 100 moves it does not look at your reply.
+    pub overlooks: u32,
+    /// The most by which a score is changed at random, in centipawns.
+    pub error: i32,
+}
+
+/// Weakest first.
+pub const LEVELS: [Level; 5] = [
+    Level { name: "Beginner", depth: 2, overlooks: 40, error: 200 },
+    Level { name: "Easy", depth: 2, overlooks: 15, error: 120 },
+    Level { name: "Medium", depth: 3, overlooks: 5, error: 60 },
+    Level { name: "Hard", depth: 4, overlooks: 0, error: 20 },
+    Level { name: "Full strength", depth: 0, overlooks: 0, error: 0 },
+];
+
+/// The move a level decided on, and what it believed at that moment.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub mv: Move,
+    pub score: Score,
+    pub depth: u32,
+    pub positions: u64,
+}
+
+impl Level {
+    /// Picks a move in the current position of `session`. `positions` is the
+    /// budget for full strength; the weaker levels need far less and ignore it.
+    pub fn choose(&self, session: &mut Session, positions: u64, seed: u64) -> Result<Choice, String> {
+        if self.depth == 0 {
+            let (mv, result) = session.search(positions, 0)?;
+            return Ok(Choice { mv, score: result.score, depth: result.depth, positions: result.nodes });
+        }
+
+        let mut dice = Dice(seed);
+        let depth = if dice.below(100) < self.overlooks { 1 } else { self.depth };
+        let scored = session.score_moves(depth)?;
+        let looks_best = scored
+            .moves
+            .iter()
+            .max_by_key(|(_, score)| as_number(*score) + dice.up_or_down(self.error))
+            .ok_or("there is no legal move")?;
+        Ok(Choice { mv: looks_best.0, score: looks_best.1, depth, positions: scored.positions })
+    }
+
+    /// What the page tells the player about this level. It is put together from
+    /// the numbers above, so it cannot say anything else than what Tal does.
+    pub fn in_words(&self) -> String {
+        if self.depth == 0 {
+            return String::from("Nothing held back: the whole search, as deep as it gets in the time.");
+        }
+        let looks = match self.depth {
+            2 => String::from("looks only at its move and your reply"),
+            3 => String::from("looks only at its move, your reply and its next move"),
+            depth => format!("looks only {depth} half-moves ahead"),
+        };
+        let overlooks = match self.overlooks {
+            0 => String::new(),
+            share => format!(", forgets to check your reply on {share} of 100 moves"),
+        };
+        let error = f64::from(self.error) / 100.0;
+        format!("Deliberately weakened: {looks}{overlooks}, and misjudges every move by up to {error} points at random.")
+    }
+}
+
+/// A small random-number generator (splitmix64, published by Sebastiano Vigna).
+/// It has to be good enough to vary a chess game, not to keep secrets.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A whole number from 0 up to, but not including, `limit`.
+    fn below(&mut self, limit: u32) -> u32 {
+        (self.roll() % u64::from(limit)) as u32
+    }
+
+    /// A whole number from `-most` to `most`.
+    fn up_or_down(&mut self, most: i32) -> i32 {
+        self.below(2 * most as u32 + 1) as i32 - most
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dice_stay_inside_their_limits_and_reach_them() {
+        let mut dice = Dice(1);
+        let rolls: Vec<i32> = (0..10_000).map(|_| dice.up_or_down(3)).collect();
+        assert_eq!((rolls.iter().min(), rolls.iter().max()), (Some(&-3), Some(&3)));
+        assert_eq!(dice.up_or_down(0), 0);
+        let share = (0..10_000).filter(|_| dice.below(100) < 40).count();
+        assert!((3_800..4_200).contains(&share), "{share} of 10,000 instead of about 4,000");
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_move_and_other_seeds_give_others() {
+        let mut session = Session::new();
+        let beginner = &LEVELS[0];
+        let mut different = Vec::new();
+        for seed in 0..40 {
+            let choice = beginner.choose(&mut session, 0, seed).unwrap();
+            assert_eq!(choice, beginner.choose(&mut session, 0, seed).unwrap());
+            if !different.contains(&choice.mv) {
+                different.push(choice.mv);
+            }
+        }
+        assert!(different.len() >= 8, "only {different:?}");
+    }
+
+    #[test]
+    fn full_strength_leaves_nothing_to_chance() {
+        let full = LEVELS.last().unwrap();
+        assert_eq!((full.name, full.depth, full.overlooks, full.error), ("Full strength", 0, 0, 0));
+        let choices: Vec<Choice> = (0..3)
+            .map(|seed| {
+                let mut session = Session::new();
+                full.choose(&mut session, 20_000, seed).unwrap()
+            })
+            .collect();
+        assert_eq!(choices[0], choices[1]);
+        assert_eq!(choices[0], choices[2]);
+        assert!(choices[0].positions >= 20_000 && choices[0].depth >= 4, "{:?}", choices[0]);
+    }
+
+    #[test]
+    fn every_weakened_level_says_that_it_is_weakened() {
+        for level in &LEVELS[..4] {
+            assert!(level.in_words().starts_with("Deliberately weakened"), "{}", level.in_words());
+        }
+        assert!(!LEVELS[4].in_words().contains("weakened"));
+    }
+}
