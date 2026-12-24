@@ -77,9 +77,10 @@ pub trait SearchControl {
     fn stop_requested(&self) -> bool;
 }
 
-/// Switches for the main search techniques. All are on by default. Turning
-/// one off makes Tal weaker; they exist so anyone can measure how much each
-/// technique is worth.
+/// Switches for the search techniques, so anyone can measure how much each
+/// one is worth. The first three are part of Tal and on by default; turning
+/// one off makes Tal weaker. The rest are candidates, off by default until a
+/// match has shown that they help.
 #[derive(Copy, Clone, Debug)]
 pub struct Features {
     pub quiescence: bool,
@@ -549,12 +550,12 @@ impl<E: Evaluator> Searcher<E> {
 
             // Reverse futility pruning: close to the end of the search and
             // already well above beta without making a move.
-            if self.features.reverse_futility
-                && yes_no_node
-                && depth <= RFP_MAX_DEPTH
-                && static_eval - RFP_MARGIN * depth >= beta
-            {
-                return static_eval;
+            // Only the margin-reduced value is claimed, never the raw
+            // evaluation, so nothing stronger than what was tested is
+            // passed up to be remembered in the hash table.
+            let floor = static_eval - RFP_MARGIN * depth;
+            if self.features.reverse_futility && yes_no_node && depth <= RFP_MAX_DEPTH && floor >= beta {
+                return floor;
             }
 
             // Null-move pruning: give the opponent a free move and search a

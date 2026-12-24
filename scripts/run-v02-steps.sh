@@ -25,7 +25,7 @@ source scripts/env.sh
 
 # Keep the Mac awake for as long as this script runs.
 if [ -z "${TAL_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
-    TAL_AWAKE=1 exec caffeinate -i "$0" "$@"
+    TAL_AWAKE=1 exec caffeinate -i "$PWD/scripts/run-v02-steps.sh" "$@"
 fi
 
 BUILD="builds/tal-v0.2-dev"
@@ -84,7 +84,7 @@ for step in $STEPS; do
     id="v0.2-step$number-$name"
     conf="matches/$id.conf"
     if [ ! -f "$conf" ]; then
-        cat >"$conf" <<CONF
+        cat >"$conf.tmp" <<CONF
 # v0.2 step $number: does $switch make Tal stronger? Sequential test (SPRT).
 # Written by scripts/run-v02-steps.sh by the rules in matches/README.md.
 # Switches that passed earlier steps are on for both sides:${accepted:- none}
@@ -103,6 +103,7 @@ SEED=$((300 + number))
 BOOK=openings/8moves_v3.pgn
 SPRT="$SPRT_SETTINGS"
 CONF
+        mv "$conf.tmp" "$conf"
     fi
     # Commit the settings if they are not committed yet (also covers a run
     # that was interrupted between writing the file and committing it).
@@ -126,10 +127,14 @@ CONF
     timeouts="$(field "$summary" "len(v['problems']) - sum(1 for p in v['problems'] if p['kind'] != 'loss on time')")"
     say "step $number ($name) finished: $verdict, games $(field "$summary" "v['games_played']"), crashes or illegal moves: $problems, losses on time: $timeouts"
 
-    if [ "$verdict" = "PASS" ] && [ "$problems" = "0" ]; then
+    agrees="$(field "$summary" "v['matches_referee_count']")"
+    if [ "$verdict" = "PASS" ] && [ "$problems" = "0" ] && [ "$agrees" = "True" ]; then
         accepted="$accepted $switch"
-    elif [ "$number" = "2" ]; then
-        say "Step 2 did not pass cleanly. Step 3 builds on it, so stopping here to look for a bug."
+    elif [ "$verdict" = "PASS" ]; then
+        say "step $number passed on the evidence score but is HELD, not accepted: crashes or illegal moves $problems, count agrees with referee: $agrees. Needs a look."
+    fi
+    if [ "$number" = "2" ] && [ "${accepted%"$switch"}" = "$accepted" ]; then
+        say "Step 2 was not accepted. Step 3 builds on it, so stopping here to look for a bug."
         break
     fi
 done

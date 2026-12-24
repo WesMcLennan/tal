@@ -19,6 +19,12 @@ if [ -n "$(git status --porcelain -- crates Cargo.toml Cargo.lock)" ]; then
     exit 1
 fi
 
+# A label names one exact program for ever. Results refer to it.
+if [ -e "builds/tal-$LABEL" ]; then
+    echo "builds/tal-$LABEL already exists. Pick a new label; frozen builds are never replaced."
+    exit 1
+fi
+
 cargo build --release --quiet
 mkdir -p builds
 cp target/release/tal "builds/tal-$LABEL"

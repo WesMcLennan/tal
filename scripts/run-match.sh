@@ -70,9 +70,22 @@ if [ ! -f "$BOOK" ]; then
     exit 1
 fi
 
+# One match at a time: two at once would share the processor and spoil both.
+if pgrep -x fastchess >/dev/null; then
+    echo "Refusing to run: another match (fastchess) is already running."
+    exit 1
+fi
+
 engine_id() { printf 'uci\nquit\n' | "$1" 2>/dev/null | grep '^id name' | head -1; }
 
 if [ -f "$STATE" ]; then
+    # The engines must be exactly the ones the match started with.
+    for engine in "$E1" "$E2"; do
+        if ! grep -q "sha256: *$(shasum -a 256 "$engine" | cut -d' ' -f1)" "$OUT/versions.txt"; then
+            echo "Refusing to resume $MATCH_ID: $engine is not the program this match started with."
+            exit 1
+        fi
+    done
     echo "=== resuming $MATCH_ID at $(date '+%Y-%m-%d %H:%M:%S')" | tee -a "$OUT/log.txt"
     "$FASTCHESS" -config file="$STATE" outname="$STATE" >>"$OUT/log.txt" 2>&1
 else

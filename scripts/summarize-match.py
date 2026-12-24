@@ -168,7 +168,8 @@ def main():
     rival = conf["ENGINE2_NAME"]
     expected_games = int(conf["ROUNDS"]) * 2
 
-    games, replayed = drop_replayed_games(read_games(folder / "games.pgn"))
+    every_game = read_games(folder / "games.pgn")
+    games, replayed = drop_replayed_games(every_game)
 
     # A sequential test stops the moment the evidence is strong enough. An
     # opening pair that was only half played at that moment is in the saved
@@ -213,6 +214,28 @@ def main():
                     "kind": kind,
                     "engine": loser or "unknown",
                     "detail": ending_comment(game["_body"]) or game.get("Termination", ""),
+                    "counted": True,
+                }
+            )
+
+    # Games left out of the count above (replayed after an interruption, or
+    # half of an unfinished pair) are still checked for crashes, illegal moves
+    # and losses on time. A crash is a crash whether or not the game counted.
+    counted_ids = {id(game) for game in games}
+    for game in every_game:
+        result = game.get("Result", "*")
+        if id(game) in counted_ids or result not in ("1-0", "0-1"):
+            continue
+        kind = classify(game)
+        if kind in ("loss on time", "illegal move", "crash or disconnect"):
+            problems.append(
+                {
+                    "game": "not counted",
+                    "round": game.get("Round", "?"),
+                    "kind": kind,
+                    "engine": game.get("Black") if result == "1-0" else game.get("White"),
+                    "detail": ending_comment(game["_body"]) or game.get("Termination", ""),
+                    "counted": False,
                 }
             )
 
