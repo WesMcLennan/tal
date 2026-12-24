@@ -126,6 +126,15 @@ pub fn newer(manifest: &str) -> String {
     text
 }
 
+/// The same manifest as tal-gen writes it since the evening of 24 December 2026.
+/// Since then Stockfish is always told that the 50-move counter is 0.
+pub fn told_0(manifest: &str) -> String {
+    let old = "label_hash_mb = 16\n";
+    assert_eq!(manifest.matches(old).count(), 1);
+    let rule = "label_half_move_counter = always 0 (the 50-move counter that the label engine was told)";
+    manifest.replace(old, &format!("{old}{rule}\n"))
+}
+
 /// Writes a batch: the records, and a manifest that fits them.
 pub fn write_batch(path: &Path, seed: u64, records: &[Record]) {
     let data: Vec<u8> = records.iter().flat_map(|record| record.to_bytes()).collect();

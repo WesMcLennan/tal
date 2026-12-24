@@ -23,6 +23,7 @@
 //! * `buckets`   - the 64 files between filtering and shuffling
 //! * `shuffle`   - from the buckets to one file in random order
 //! * `batch`     - one file of positions from Tal's games against itself
+//! * `counter`   - how close to the 50-move rule each position of a batch was
 //! * `pool`      - from many such batches to one file in random order
 //! * `record_file` - reading a file of examples, one after the other
 //! * `overlap`   - how many validation positions also occur in the training data
@@ -42,6 +43,7 @@ pub mod batch;
 pub mod blocklist;
 pub mod buckets;
 pub mod console;
+pub mod counter;
 pub mod filter;
 pub mod input;
 pub mod json;

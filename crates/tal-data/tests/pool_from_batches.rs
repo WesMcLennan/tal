@@ -1,19 +1,20 @@
 //! From tal-gen's batches to the finished pool: `pool`, run as a program.
 
 mod common;
-use common::batches::{manifest, newer, write_batch};
+use common::batches::{manifest, newer, told_0, write_batch};
 use common::samples::{blocked_positions, blocklist, Samples};
 use common::{as_the_mover_sees_it, check_random_order, mirrored, records, sorted, tal_data, Answer, Folder};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 
+use tal_core::movegen::legal_moves;
 use tal_core::position::Position;
 use tal_data::blocklist::{position_key, BlockList};
 use tal_data::manifest::Manifest;
 use tal_data::mirror::mirror;
 use tal_data::point_of_view::ScoresFrom;
-use tal_data::pool::{self, Settings, PILE_SIZE};
+use tal_data::pool::{self, Settings, COUNTER_LIMIT, PILE_SIZE};
 use tal_data::record::{
     Record, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY,
 };
@@ -82,7 +83,8 @@ fn pool(folder: &Folder, out: &str, more: &[&str], batches: &[&str]) -> Answer {
 /// line. So the piles can have any size.
 fn pool_with_piles_of(pile_size: u64, folder: &Folder, out: &str, validation_files: usize) {
     let (out, blocklist) = (folder.path(out), folder.path("list.bin"));
-    let settings = Settings { out, seed: 3, blocklist, validation_files, pile_size };
+    let settings =
+        Settings { out, seed: 3, blocklist, validation_files, counter_limit: Some(COUNTER_LIMIT), pile_size };
     pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
 }
 
@@ -204,9 +206,9 @@ fn what_counts_as_a_repeat() {
     let report = pool(&folder, "pool.bin", &["--seed", "3"], &["2.bin", "1.bin"]).ok().out;
     let kept = [first[0], first[1], second[2]].map(|record| record.to_bytes()).to_vec();
     assert_eq!(sorted(records(&folder.read("pool.bin"))), sorted(kept));
-    // The columns: records, blocked, repeats, far apart, kept.
+    // The columns: records, blocked, late, repeats, far apart, kept.
     let rows: Vec<String> = report.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-    for row in ["1.bin 2 0 0 0 2", "2.bin 8 0 7 3 1", "all 10 0 7 3 3"] {
+    for row in ["1.bin 2 0 0 0 0 2", "2.bin 8 0 0 7 3 1", "all 10 0 0 7 3 3"] {
         assert!(rows.iter().any(|other| other == row), "no row '{row}' in:\n{report}");
     }
     assert!(report.contains("70.00% of all records") && report.contains("42.86% of the repeats"), "{report}");
@@ -327,6 +329,97 @@ fn the_validation_set_does_not_depend_on_the_other_batches() {
     assert_eq!(hashes.len(), 3);
 }
 
+/// Random games from an endgame in which no pawn can move at first, so that many
+/// half-moves go by without a capture or a pawn move. Three of four positions
+/// are saved. Answers with their records, and with the number that the pool
+/// should go by: the half-moves since the first saved position after the last
+/// capture or pawn move. Here it is found with the real 50-move counter.
+fn long_games(seed: u64) -> (Vec<Record>, Vec<u32>) {
+    let mut rng = Rng::new(seed);
+    let (mut records, mut counts) = (Vec::new(), Vec::new());
+    for _ in 0..12 {
+        let mut pos = Position::from_fen("4k2r/8/8/p1p1p2p/P1P1P2P/8/8/R3K3 w Qk - 0 30").unwrap();
+        // How far the game has come, and where it was when the count began.
+        let (mut half_moves, mut began) = (0, 0);
+        while !legal_moves(&pos).is_empty() && pos.halfmove_clock() < 100 {
+            let real = u32::from(pos.halfmove_clock());
+            // The count began before `began` only if positions were not saved.
+            began = began.max(half_moves - real);
+            if rng.below(4) > 0 {
+                let score = rng.below(501) as i32 - 250;
+                records.push(Record::from_position(&pos, score, 1, 8, SOURCE_STOCKFISH_LABELLED).unwrap());
+                counts.push(half_moves - began);
+            } else if began == half_moves {
+                began += 1;
+            }
+            let moves = legal_moves(&pos);
+            pos = pos.play(moves.get(rng.below(moves.len() as u64) as usize)).unwrap();
+            half_moves += 1;
+        }
+    }
+    (records, counts)
+}
+
+#[test]
+fn positions_close_to_the_50_move_rule_are_left_out_of_old_batches() {
+    let folder = Folder::new("batches-late");
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    // Stockfish was told the real counter in a, b and d, but not in c.
+    let games: Vec<(Vec<Record>, Vec<u32>)> = (1..=4).map(long_games).collect();
+    let names = ["a.bin", "b.bin", "c.bin", "d.bin"];
+    for (i, name) in names.iter().enumerate() {
+        write_batch(&folder.path(name), i as u64, &games[i].0);
+    }
+    let new = told_0(&folder.read_text("c.bin.manifest.txt"));
+    folder.write("c.bin.manifest.txt", new);
+
+    // d is the last one by name, so it is kept apart and stays as it is.
+    let make = |out: &str, more: &[&str]| {
+        let options = [&["--seed", "3", "--validation-files", "1"], more].concat();
+        pool(&folder, out, &options, &names).ok().out
+    };
+    let check = |out: &str, limit: Option<u32>| {
+        let is_late = |i: usize, count: u32| i < 2 && limit.is_some_and(|limit| count >= limit);
+        let left = [3, 0, 1, 2].map(|i| {
+            let (records, counts) = &games[i];
+            let left = records.iter().zip(counts).filter(|(_, count)| !is_late(i, **count));
+            left.map(|(record, _)| *record).collect::<Vec<Record>>()
+        });
+        // Late positions go first, and repeats are looked for in the rest.
+        let expected = work_out(&left, 1);
+        let all = records(&folder.read(out));
+        let (training, validation) = all.split_at(expected.training.len());
+        assert!(sorted(training.to_vec()) == sorted(expected.training), "{out}");
+        assert!(sorted(validation.to_vec()) == sorted(expected.validation), "{out}");
+        let manifest = Manifest::load(&folder.path(&format!("{out}.manifest.txt"))).unwrap();
+        let mut late = 0;
+        for (number, i) in [3, 0, 1, 2].into_iter().enumerate().map(|(at, i)| (at + 1, i)) {
+            let dropped = games[i].0.len() - left[number - 1].len();
+            late += dropped as u64;
+            assert_eq!(manifest.get(&format!("input {number}")), Ok(names[i]));
+            let told = if i == 2 { "always 0" } else { "the real one" };
+            assert_eq!(manifest.get(&format!("input {number} 50-move counter that the teacher was told")), Ok(told));
+            let line = format!("input {number} dropped, too close to the 50-move rule");
+            assert_eq!(manifest.number(&line), Ok(dropped as u64), "{out}: {}", names[i]);
+        }
+        assert_eq!(manifest.number("dropped in all, too close to the 50-move rule"), Ok(late));
+        late
+    };
+
+    let report = make("usual.bin", &[]);
+    let late = check("usual.bin", Some(40));
+    assert!(report.contains("40 half-moves or more, and the teacher was told so"), "{report}");
+    make("forty.bin", &["--counter-limit", "40"]);
+    assert!(folder.read("usual.bin") == folder.read("forty.bin"));
+    make("twenty.bin", &["--counter-limit", "20"]);
+    let late_from_20 = check("twenty.bin", Some(20));
+    assert!(late > 100 && late_from_20 > late + 100, "{late} and {late_from_20}");
+    // Old pools were made without a limit.
+    let report = make("none.bin", &["--counter-limit", "none"]);
+    assert_eq!(check("none.bin", None), 0);
+    assert!(report.contains("late       not looked for, because of --counter-limit none"), "{report}");
+}
+
 /// Board number `number`: the two kings, and pawns that show the number. A
 /// white pawn on a2 stands for 1, one on b2 for 2, and so on up to 128 on h2.
 /// A black pawn on a7 stands for 256, one on b7 for 512, and so on.
@@ -372,6 +465,8 @@ fn a_small_pool_from_batches_comes_out_as_worked_out_elsewhere() {
         seed: 5,
         blocklist: folder.path("list.bin"),
         validation_files: 1,
+        // This pool is older than the limit.
+        counter_limit: None,
         pile_size: 150,
     };
     let report = pool::run(&ALL.map(|name| folder.path(name)), &settings).unwrap();
@@ -430,6 +525,7 @@ fn the_manifest_says_where_everything_came_from() {
         ("block-list file", "list.bin"),
         ("block-list keys", &blocklist().len().to_string()),
         ("block-list sha256", &hash_of("list.bin")),
+        ("limit for the 50-move counter", "40 half-moves, where the teacher was told the real counter"),
         ("input files", "4"),
         ("input 1", "a.bin"),
         ("input 1 made by", "tal-gen 0.2.0-dev selfplay, seed 1"),
@@ -437,6 +533,7 @@ fn the_manifest_says_where_everything_came_from() {
         ("input 1 evaluation", "hand-typed (material + piece-square tables)"),
         ("input 1 block-list checksum", "6e2a463b2220b146"),
         ("input 1 scored by", stockfish),
+        ("input 1 50-move counter that the teacher was told", "the real one"),
         ("input 1 bytes", "64000"),
         ("input 1 sha256", &hash_of("a.bin")),
         ("input 1 manifest sha256", &hash_of("a.bin.manifest.txt")),
@@ -463,6 +560,7 @@ fn the_manifest_says_where_everything_came_from() {
     let number = |name: &str| manifest.number(name).unwrap();
     for (what, in_all) in [
         ("dropped, on the block-list", "dropped in all, on the block-list"),
+        ("dropped, too close to the 50-move rule", "dropped in all, too close to the 50-move rule"),
         ("dropped, repeats", "dropped in all, repeats"),
         ("repeats with a score over 100 centipawns away", "repeats in all with a score over 100 centipawns away"),
     ] {
@@ -749,6 +847,8 @@ fn a_wrong_command_line_for_a_pool_is_refused() {
     let good = ["--out", &out, "--blocklist", &list, "--seed", "3"];
     run(&good).failed(2, "missing: the batch files made by tal-gen");
     run(&[&good[..], &["--validation-files", "some", &batch]].concat()).failed(2, "--validation-files needs a whole");
+    run(&[&good[..], &["--counter-limit", "some", &batch]].concat()).failed(2, "--counter-limit needs a whole");
+    run(&[&good[..], &["--counter-limit", "0", &batch]].concat()).failed(2, "To drop none, say 'none'");
     run(&[&good[..], &["--pile-size", "5", &batch]].concat()).failed(2, "unknown option --pile-size");
     run(&["--out", &out, "--blocklist", &list, "--seed", "x", &batch]).failed(2, "--seed needs a whole number");
     assert!(!folder.path("pool.bin").exists());

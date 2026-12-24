@@ -1,18 +1,22 @@
 //! The `pool` command: turns batches of self-play games into one file in
 //! random order, the pool that the trainer reads.
 //!
-//! Four things happen on the way:
+//! Five things happen on the way:
 //!
 //! 1. Every batch must fit the manifest tal-gen wrote for it, and its scores
 //!    must make sense (`batch.rs`).
 //! 2. Positions on the block-list are dropped. tal-gen skips them too, but a
 //!    batch may be older than today's list.
-//! 3. Repeats are dropped: of all records that show the network the same
+//! 3. Positions that came late in the count towards the 50-move rule are dropped,
+//!    if the teacher was told that count. It moves its scores towards 0 as the
+//!    draw comes nearer, for a reason that the network cannot see (`counter.rs`).
+//!    Batches made since the evening of 24 December 2026 do not have this fault.
+//! 4. Repeats are dropped: of all records that show the network the same
 //!    position, only the first one stays. A position and its mirror image
 //!    count as the same (`mirror.rs`). Often the repeat has another score than
 //!    the record that stays. How often the two are far apart is counted,
 //!    because it shows how much the scores can be trusted.
-//! 4. The rest is shuffled.
+//! 5. The rest is shuffled.
 //!
 //! # Shuffling and finding repeats with little memory
 //!
@@ -47,6 +51,12 @@
 //! pools that keep the same batches apart, with the same block-list and seed,
 //! end with exactly the same bytes. Then it is fair to compare the networks
 //! trained on the two by their validation loss.
+//!
+//! For the same reason nothing is dropped from these batches because of the
+//! 50-move rule. Otherwise a new pool would end with other positions than the
+//! old ones, and no new network could be compared with an old one. The price: a
+//! few of the positions by which a network is judged have scores too close to 0.
+//! To judge by better ones, keep newer batches apart.
 
 use std::collections::hash_map::{Entry, HashMap};
 use std::fs::{self, File};
@@ -56,6 +66,7 @@ use std::path::{Path, PathBuf};
 use crate::batch::Batch;
 use crate::blocklist::BlockList;
 use crate::buckets::{rng_for, Fingerprint};
+use crate::counter::HalfMoveCounter;
 use crate::manifest::{
     bare_name, beside, prepare_output, with_ending, Manifest, Program, VALID, VALIDATION_LINE,
     VALIDATION_SHA256_LINE,
@@ -76,9 +87,21 @@ use crate::sha256::{sha256, Sha256};
 /// change here, old pools can no longer be made again from their seeds.
 pub const PILE_SIZE: u64 = 2_000_000;
 
-/// Noted in place of a pile: the record is dropped, because its position is
-/// on the block-list. All smaller numbers are piles.
-const BLOCKED: u8 = u8::MAX;
+/// Noted in place of a pile: the record is dropped before anybody looks for
+/// repeats, because its position is on the block-list or came too late in the
+/// count towards the 50-move rule. All smaller numbers are piles.
+const LEFT_OUT: u8 = u8::MAX;
+
+/// From this 50-move counter on, positions are left out of the batches in which
+/// it moved the scores, unless another limit is asked for.
+///
+/// How far the counter alone moves the scores was measured on 421 positions
+/// (`docs/research/network-exam.md`, section 7), on the same scale as the error
+/// of Tal's networks, which is 5 to 8. From 20 to 39 half-moves it is 0.5, from 40
+/// to 59 it is 1.8, from 60 to 79 it is 3.8, and after that 15.5. By these numbers
+/// a limit of 40 takes away about nine tenths of the harm, for 4% of the positions
+/// in the old batches. A limit of 20 would cost 7% of them.
+pub const COUNTER_LIMIT: u32 = 40;
 
 /// Two scores of the same position are far apart if they differ by more than
 /// this many centipawns.
@@ -92,6 +115,9 @@ pub struct Settings {
     /// How many batches to keep apart as the validation set, the last ones by
     /// name.
     pub validation_files: usize,
+    /// Leave out the positions with this 50-move counter or a higher one, if the
+    /// teacher was told the counter. `None`: leave out none of them.
+    pub counter_limit: Option<u32>,
     /// Always `PILE_SIZE`, except in tests.
     pub pile_size: u64,
 }
@@ -101,6 +127,8 @@ struct Input {
     batch: Batch,
     sha256: String,
     blocked: u64,
+    /// Late in the count towards the 50-move rule.
+    late: u64,
     repeats: u64,
     /// This many of the repeats have a score far away from the one that stays.
     far_apart: u64,
@@ -109,7 +137,7 @@ struct Input {
 
 impl Input {
     fn new(batch: Batch) -> Input {
-        Input { batch, sha256: String::new(), blocked: 0, repeats: 0, far_apart: 0, kept: 0 }
+        Input { batch, sha256: String::new(), blocked: 0, late: 0, repeats: 0, far_apart: 0, kept: 0 }
     }
 }
 
@@ -171,7 +199,7 @@ fn open_all<P: AsRef<Path>>(files: &[P], validation_files: usize) -> Result<Vec<
 /// Which pile every record belongs to.
 struct Piles {
     count: u8,
-    /// The pile of every record, or `BLOCKED`. In the order of the batches,
+    /// The pile of every record, or `LEFT_OUT`. In the order of the batches,
     /// and of the records in each batch.
     noted: Vec<u8>,
     /// Of all records that are on a pile.
@@ -181,16 +209,25 @@ struct Piles {
 /// Reads and checks all batches, and deals their records onto piles.
 fn deal(inputs: &mut [Input], blocklist: &BlockList, settings: &Settings) -> Result<Piles, String> {
     let records: u64 = inputs.iter().map(|input| input.batch.claims.records).sum();
-    let count = records.div_ceil(settings.pile_size).clamp(1, u64::from(BLOCKED));
+    let count = records.div_ceil(settings.pile_size).clamp(1, u64::from(LEFT_OUT));
     let mut noted = Vec::with_capacity(records as usize);
     let mut fingerprint = Fingerprint::default();
     let secret = rng_for(settings.seed, "choose a pile").next_u64();
-    for input in inputs.iter_mut() {
-        let blocked = &mut input.blocked;
+    for (i, input) in inputs.iter_mut().enumerate() {
+        let is_for_training = i >= settings.validation_files;
+        let applies = is_for_training && !input.batch.claims.counter_at_0;
+        let limit = settings.counter_limit.filter(|_| applies);
+        let mut counter = HalfMoveCounter::default();
+        let (blocked, late) = (&mut input.blocked, &mut input.late);
         input.sha256 = input.batch.read(|record, bytes| {
+            // The counter follows the whole batch, whatever becomes of a record.
+            let half_moves = counter.next(record);
             if blocklist.contains_record(record) {
                 *blocked += 1;
-                noted.push(BLOCKED);
+                noted.push(LEFT_OUT);
+            } else if limit.is_some_and(|limit| half_moves >= limit) {
+                *late += 1;
+                noted.push(LEFT_OUT);
             } else {
                 // Every position has random numbers of its own. The first of
                 // them says which pile it is.
@@ -384,6 +421,13 @@ fn describe(
     manifest.add("block-list file", bare_name(&settings.blocklist));
     manifest.add("block-list keys", blocklist.len());
     manifest.add("block-list sha256", sha256(&blocklist.to_bytes()));
+    manifest.add(
+        "limit for the 50-move counter",
+        match settings.counter_limit {
+            Some(limit) => format!("{limit} half-moves, where the teacher was told the real counter"),
+            None => "none".to_string(),
+        },
+    );
     manifest.add("input files", inputs.len());
     for (i, input) in inputs.iter().enumerate() {
         let number = i + 1;
@@ -394,17 +438,21 @@ fn describe(
         manifest.add(&format!("input {number} evaluation"), &claims.evaluation);
         manifest.add(&format!("input {number} block-list checksum"), &claims.blocklist);
         manifest.add(&format!("input {number} scored by"), claims.scored_by());
+        let told = if claims.counter_at_0 { "always 0" } else { "the real one" };
+        manifest.add(&format!("input {number} 50-move counter that the teacher was told"), told);
         manifest.add(&format!("input {number} bytes"), claims.records * RECORD_BYTES as u64);
         manifest.add(&format!("input {number} sha256"), &input.sha256);
         manifest.add(&format!("input {number} manifest sha256"), &input.batch.manifest_sha256);
         manifest.add(&format!("input {number} records"), claims.records);
         manifest.add(&format!("input {number} dropped, on the block-list"), input.blocked);
+        manifest.add(&format!("input {number} dropped, too close to the 50-move rule"), input.late);
         manifest.add(&format!("input {number} dropped, repeats"), input.repeats);
         manifest.add(&format!("input {number} repeats with a score over {FAR_APART} centipawns away"), input.far_apart);
     }
     let sum = |count: fn(&Input) -> u64| inputs.iter().map(count).sum::<u64>();
     manifest.add("records in all inputs", sum(|input| input.batch.claims.records));
     manifest.add("dropped in all, on the block-list", sum(|input| input.blocked));
+    manifest.add("dropped in all, too close to the 50-move rule", sum(|input| input.late));
     manifest.add("dropped in all, repeats", sum(|input| input.repeats));
     manifest.add(
         &format!("repeats in all with a score over {FAR_APART} centipawns away"),
@@ -441,24 +489,37 @@ fn names(inputs: &[Input]) -> String {
 /// What the person who made the pool should know.
 fn report(inputs: &[Input], pool: &Pool, settings: &Settings) -> String {
     let width = inputs.iter().map(|input| input.batch.name.chars().count()).max().unwrap_or(0).max(5);
-    let row = |name: &str, cells: [String; 5]| {
+    let row = |name: &str, cells: [String; 6]| {
         let cells: String = cells.iter().map(|cell| format!("  {cell:>10}")).collect();
         format!("  {name:<width$}{cells}\n")
     };
-    let mut text = row("batch", ["records", "blocked", "repeats", "far apart", "kept"].map(String::from));
-    let mut all = [0; 5];
+    let mut text = row("batch", ["records", "blocked", "late", "repeats", "far apart", "kept"].map(String::from));
+    let mut all = [0; 6];
     for input in inputs {
-        let numbers = [input.batch.claims.records, input.blocked, input.repeats, input.far_apart, input.kept];
+        let numbers =
+            [input.batch.claims.records, input.blocked, input.late, input.repeats, input.far_apart, input.kept];
         for (sum, number) in all.iter_mut().zip(numbers) {
             *sum += number;
         }
         text.push_str(&row(&input.batch.name, numbers.map(with_commas)));
     }
     text.push_str(&row("all", all.map(with_commas)));
-    let [records, _, repeats, far_apart, _] = all;
+    let [records, _, late, repeats, far_apart, _] = all;
+    let which_are_late = match settings.counter_limit {
+        Some(limit) => format!(
+            "dropped, because no pawn had moved and nothing was captured for\n\
+             \x20            {limit} half-moves or more, and the teacher was told so: {} of\n\
+             \x20            all records. As the 50-move rule comes near, it moves its\n\
+             \x20            scores towards 0, a draw. Nothing is dropped for this reason\n\
+             \x20            from batches that are kept apart, or whose teacher was not told",
+            percent(late, records)
+        ),
+        None => "not looked for, because of --counter-limit none".to_string(),
+    };
     text.push_str(&format!(
         "\n\
          \x20 blocked    dropped, because the position is on the block-list\n\
+         \x20 late       {which_are_late}\n\
          \x20 repeats    dropped, because an earlier record (in the order of this table)\n\
          \x20            shows the network the same position: {} of all records\n\
          \x20 far apart  repeats whose score is more than {FAR_APART} centipawns ({} pawn) away\n\
@@ -544,14 +605,21 @@ mod tests {
             blocklist: String::new(),
             teacher: String::new(),
             depth: None,
+            counter_at_0: false,
             score_limit: 2_000,
             source: SOURCE_TAL_SELFPLAY,
         };
         let batch = Batch { path: path.clone(), name: String::new(), claims, manifest_sha256: String::new() };
         let mut inputs = [Input::new(batch)];
         // Three piles.
-        let settings =
-            Settings { out: PathBuf::new(), seed: 1, blocklist: PathBuf::new(), validation_files: 0, pile_size: 3 };
+        let settings = Settings {
+            out: PathBuf::new(),
+            seed: 1,
+            blocklist: PathBuf::new(),
+            validation_files: 0,
+            counter_limit: Some(COUNTER_LIMIT),
+            pile_size: 3,
+        };
         let piles = deal(&mut inputs, &BlockList::empty(), &settings)?;
         change(&mut records);
         fs::write(&path, records.as_flattened()).unwrap();

@@ -12,6 +12,7 @@ use tal_core::nnue::{checksum, feature_index, Network, HIDDEN};
 use tal_core::position::Position;
 use tal_core::types::{Color, PieceType};
 use tal_data::blocklist::{position_key, record_key, BlockList};
+use tal_data::manifest::Manifest;
 use tal_data::mirror::seen_by_the_network;
 use tal_data::pool;
 use tal_data::record::{Record, RECORD_BYTES};
@@ -219,7 +220,7 @@ fn some_network() -> Network {
 /// A network that counts what each side has on the board, so that it can win a
 /// game now and then. Its running totals start at 128. The side's own pieces
 /// push them up and the other side's push them down.
-fn counting_network() -> Network {
+pub fn counting_network() -> Network {
     let mut net = Network::zeroed();
     net.feature_bias = [128; HIDDEN];
     for (kind, value) in PieceType::ALL.into_iter().zip([3, 10, 10, 16, 28, 0]) {
@@ -235,7 +236,7 @@ fn counting_network() -> Network {
 /// Scores with the reference version of the network, whatever `tal-gen` uses.
 /// When the fast evaluator is swapped in, this is what it has to agree with.
 /// In mixed games the opponent is the hand-typed evaluation.
-enum Reference {
+pub enum Reference {
     Net(Network),
     HandTyped(PstEval),
 }
@@ -324,12 +325,23 @@ fn a_pool_can_be_made_of_the_batches() {
     let folder = Folder::new("pool");
     let start = START_AND_IMAGE.map(|fen| position_key(&Position::from_fen(fen).unwrap()).unwrap());
     BlockList::from_keys(start.to_vec()).save(&folder.path("list.bin")).unwrap();
-    for (kind, scored_by) in [("own", "Tal itself"), ("labelled", "id name Fake Engine 1")] {
+    let net = counting_network();
+    fs::write(folder.path("counting.talnet"), net.to_bytes()).unwrap();
+    let hand_typed = "hand-typed (material + piece-square tables)";
+    let mixed = format!("network counting.talnet, checksum {:016x} against {hand_typed}", net.file_checksum());
+    for (kind, played_by, scored_by, counter_told) in [
+        ("own", hand_typed, "Tal itself", "the real one"),
+        ("labelled", hand_typed, "id name Fake Engine 1", "always 0"),
+        ("mixed", &mixed, "id name Fake Engine 1", "always 0"),
+    ] {
         let names = ["1", "2", "3"].map(|number| format!("{kind}{number}.bin"));
         for (name, seed) in names.iter().zip(61..) {
             let settings = format!("--games 4 --seed {seed} --nodes 300 --blocklist list.bin");
             let mut batch = folder.tal_gen(&format!("selfplay --out {name} {settings}"));
-            if kind == "labelled" {
+            if kind == "mixed" {
+                batch.args(["--net", "counting.talnet", "--opponent", "hand-typed"]);
+            }
+            if kind != "own" {
                 batch.args(["--label-depth", "6", "--label-engine"]).arg(fake_engine());
                 batch.env("FAKE_ENGINE", "counts-half-moves");
             }
@@ -341,10 +353,14 @@ fn a_pool_can_be_made_of_the_batches() {
             seed: 1,
             blocklist: folder.path("list.bin"),
             validation_files: 1,
+            counter_limit: None,
             pile_size: pool::PILE_SIZE,
         };
         let report = pool::run(&names.each_ref().map(|name| folder.path(name)), &settings).unwrap();
         assert!(report.contains(scored_by), "{report}");
+        let manifest = Manifest::load(&folder.path(&format!("{out}.manifest.txt"))).unwrap();
+        assert_eq!(manifest.get("input 2 evaluation"), Ok(played_by));
+        assert_eq!(manifest.get("input 2 50-move counter that the teacher was told"), Ok(counter_told));
 
         // What the network is shown by the last batch, which was kept apart, and
         // by the two others.

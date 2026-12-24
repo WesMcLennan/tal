@@ -139,7 +139,7 @@ tal-data shuffle --in FOLDER --seed N --out FILE
 
 const POOL_HELP: &str = "\
 tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
-              BATCH...
+              [--counter-limit N] BATCH...
 
   Turns batches of Tal's games against itself, as written by tal-gen, into one
   file in random order, the pool that tal-train reads. All batches have to be
@@ -150,12 +150,19 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
     sense: from another depth than the manifest says, beyond its limit, or not in
     line with how the games ended.
   * Positions on the block-list are dropped. A batch may be older than the list.
+  * Positions close to the 50-move rule are dropped from old batches. A game is
+    drawn when both sides have made 50 moves without a capture or a pawn move.
+    Stockfish moves its scores towards 0 as that comes nearer. The network does
+    not see the count, so to it these scores are simply wrong. Since the evening
+    of 24 December 2026 tal-gen always tells Stockfish that the count is 0, and
+    says so in the manifest. Nothing is dropped from batches with that line, nor
+    from the batches that are kept apart (see below).
   * Repeated positions are dropped, all but the first. A position and its
     mirror image count as the same, because the network cannot tell them apart.
     The report says how many repeats had a score more than 100 centipawns (one
     pawn) away from the one that was kept. This shows how much the scores can
     be trusted.
-  * The rest is shuffled. The same batches, block-list and seed always give
+  * The rest is shuffled. The same batches, options and block-list always give
     the same pool, byte for byte.
 
   The trainer judges the network by the last records of the pool, which it does
@@ -176,6 +183,12 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
   --validation-files N   keep this many batches apart, the last ones by name
                          (default: 0). Names are compared letter by letter, so
                          sf10-seed1.bin comes before sf8-seed1.bin
+  --counter-limit N      where the count matters, drop positions that came N or
+                         more half-moves after the last capture or pawn move
+                         (default: 40). A half-move is one turn of one player.
+                         The count is worked out from the order of the batch.
+                         With 'none' nothing is dropped. That is how pools were
+                         made before the evening of 24 December 2026
 ";
 
 const STATS_HELP: &str = "\
@@ -235,7 +248,7 @@ const COMMANDS: [Command; 7] = [
     Command { name: "shuffle", options: &["--in", "--seed", "--out"], help: SHUFFLE_HELP, run: shuffle },
     Command {
         name: "pool",
-        options: &["--out", "--seed", "--blocklist", "--validation-files"],
+        options: &["--out", "--seed", "--blocklist", "--validation-files", "--counter-limit"],
         help: POOL_HELP,
         run: pool,
     },
@@ -297,11 +310,24 @@ fn shuffle(args: &Args) -> Result<(), Failure> {
 fn pool(args: &Args) -> Result<(), Failure> {
     let batches = args.one_or_more_words("the batch files made by tal-gen").map_err(usage)?;
     let validation_files = args.optional("--validation-files").unwrap_or("0");
+    let counter_limit = match args.optional("--counter-limit") {
+        None => Some(pool::COUNTER_LIMIT),
+        Some("none") => None,
+        // Somebody who writes 0 may well mean "no limit", and would get the
+        // opposite.
+        Some("0") => {
+            return Err(usage(
+                "--counter-limit 0 would drop every position of the old batches. To drop none, say 'none'".to_string(),
+            ))
+        }
+        Some(text) => Some(number("--counter-limit", text).map_err(usage)?),
+    };
     let settings = pool::Settings {
         out: args.required("--out").map_err(usage)?.into(),
         seed: number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?,
         blocklist: args.required("--blocklist").map_err(usage)?.into(),
         validation_files: number("--validation-files", validation_files).map_err(usage)?,
+        counter_limit,
         pile_size: pool::PILE_SIZE,
     };
     show(&pool::run(batches, &settings).map_err(Failure::Job)?)
