@@ -17,9 +17,11 @@
 //! * `maths`    - `exp` and a cosine curve that give the same digits everywhere
 //! * `parallel` - using several threads without changing the answer
 //! * `network`  - the network in decimals: its answer, its error, its slopes
+//! * `optimizer` - turning slopes into changes to the weights
 
 #![forbid(unsafe_code)]
 
 pub mod maths;
 pub mod network;
+pub mod optimizer;
 pub mod parallel;
