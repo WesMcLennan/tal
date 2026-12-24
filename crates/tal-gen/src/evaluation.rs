@@ -7,36 +7,36 @@
 //!
 //! `docs/phase2-design.md`, sections 4.1 and 4.2, describes a fast network
 //! evaluator (`NetEval`) and a type that can hold either kind (`AnyEval`).
-//! They are being written separately, in `tal-core`. Until they are merged,
-//! this file has stand-ins with the same names. The stand-in scores positions
-//! with `Network::evaluate`, the reference version: slow, but correct.
+//! They are being written separately, in `tal-core`. Until the two are merged,
+//! this file has stand-ins with the same names that are used in the same way.
+//! The stand-in scores positions with `Network::evaluate`, the reference
+//! version: slow, but correct.
 //!
-//! To swap in the fast one:
+//! To swap in the fast one, in this file and nowhere else:
 //!
-//! 1. delete everything between the two "STAND-IN" lines below;
-//! 2. import `AnyEval` and `NetEval` from `tal_core` instead;
-//! 3. adjust the one line in `EvalChoice::evaluator` that builds a `NetEval`.
+//! 1. delete everything between the two "STAND-IN" lines, and the lines;
+//! 2. take away the `//` in front of the two "WHEN MERGING" lines.
 //!
-//! No other file in this crate names an evaluator. Both versions must give
-//! the same score for every position, so the swap must not change the data:
-//! run `tal-gen` with `--net` and the same seed before and after, and the two
+//! Both versions must give the same score for every position, so the swap
+//! must not change the data. A test in `tests/program/selfplay.rs` compares
+//! whichever version is in use with the reference. To see it on real data,
+//! run `tal-gen` with `--net` and the same seed before and after: the two
 //! output files must be identical, byte for byte.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use tal_core::eval::{Evaluator, PstEval};
 use tal_core::nnue::Network;
-use tal_core::position::Position;
 
-/// The evaluation asked for on the command line. Loaded once, then shared by
-/// every game.
-pub enum EvalChoice {
-    HandTyped,
-    /// A network, and the file it came from. `Arc` lets several threads read
-    /// the same network without copying it.
-    Network { file: PathBuf, net: Arc<Network> },
+//pub use tal_core::eval::AnyEval; // WHEN MERGING
+//use tal_core::net_eval::NetEval; // WHEN MERGING
+
+/// The evaluation asked for on the command line. Loaded once for all games.
+pub struct EvalChoice {
+    /// Never used for scoring. Every game gets a fresh copy of it.
+    original: AnyEval,
+    description: String,
 }
 
 impl EvalChoice {
@@ -44,38 +44,46 @@ impl EvalChoice {
     /// an error: falling back to the hand-typed evaluation would make data
     /// that is not what was asked for.
     pub fn load(net_file: Option<&Path>) -> Result<EvalChoice, String> {
-        let Some(file) = net_file else { return Ok(EvalChoice::HandTyped) };
+        let Some(file) = net_file else {
+            let eval = PstEval::new();
+            let description = format!("hand-typed ({})", eval.name());
+            return Ok(EvalChoice { original: AnyEval::Pst(eval), description });
+        };
+        let unusable = |problem| format!("cannot use the network {}: {problem}", file.display());
         let bytes = fs::read(file).map_err(|e| format!("cannot read the network {}: {e}", file.display()))?;
-        let net = Network::from_bytes(&bytes)
-            .map_err(|e| format!("cannot use the network {}: {e}", file.display()))?;
-        Ok(EvalChoice::Network { file: file.to_path_buf(), net: Arc::new(net) })
+        let net = Network::from_bytes(&bytes).map_err(unusable)?;
+        let description = format!("network {}, checksum {:016x}", file.display(), net.file_checksum());
+        let eval = NetEval::new(net).map_err(unusable)?;
+        Ok(EvalChoice { original: AnyEval::Net(Box::new(eval)), description })
     }
 
-    /// A fresh evaluator. Every game gets its own.
+    /// An evaluator that remembers nothing. Every game gets its own.
     pub fn evaluator(&self) -> AnyEval {
-        match self {
-            EvalChoice::HandTyped => AnyEval::Pst(PstEval::new()),
-            EvalChoice::Network { net, .. } => AnyEval::Net(Box::new(NetEval::new(Arc::clone(net)))),
-        }
+        self.original.fresh()
     }
 
     /// One line for the manifest that says exactly which evaluation was used.
-    pub fn description(&self) -> String {
-        match self {
-            EvalChoice::HandTyped => format!("hand-typed ({})", PstEval::new().name()),
-            EvalChoice::Network { file, net } => {
-                format!("network {}, checksum {:016x}", file.display(), net.file_checksum())
-            }
-        }
+    pub fn description(&self) -> &str {
+        &self.description
     }
 }
 
 // ---------------- STAND-IN: delete from here when merging ----------------
 
+use tal_core::position::Position;
+
 /// Either kind of evaluation, chosen when the program runs.
+#[derive(Clone, Debug)]
 pub enum AnyEval {
     Pst(PstEval),
     Net(Box<NetEval>),
+}
+
+impl AnyEval {
+    /// The same evaluation with an empty memory. (The stand-ins have none.)
+    pub fn fresh(&self) -> AnyEval {
+        self.clone()
+    }
 }
 
 impl Evaluator for AnyEval {
@@ -95,13 +103,15 @@ impl Evaluator for AnyEval {
 }
 
 /// Scores positions with the network's slow reference version.
+#[derive(Clone, Debug)]
 pub struct NetEval {
-    net: Arc<Network>,
+    net: Network,
 }
 
 impl NetEval {
-    pub fn new(net: Arc<Network>) -> NetEval {
-        NetEval { net }
+    pub fn new(net: Network) -> Result<NetEval, String> {
+        net.check_ranges()?;
+        Ok(NetEval { net })
     }
 }
 
@@ -120,7 +130,9 @@ impl Evaluator for NetEval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::tests::Folder;
     use tal_core::nnue::feature_index;
+    use tal_core::position::Position;
     use tal_core::types::{Color, PieceType};
 
     /// The network worked out by hand in `tal_core::nnue`: the side to move's
@@ -139,15 +151,17 @@ mod tests {
 
     #[test]
     fn a_network_evaluator_gives_the_networks_scores() {
-        let choice =
-            EvalChoice::Network { file: PathBuf::from("pawn.talnet"), net: Arc::new(pawn_network()) };
+        let folder = Folder::new("network");
+        let file = folder.paths().data;
+        fs::write(&file, pawn_network().to_bytes()).unwrap();
+        let choice = EvalChoice::load(Some(&file)).unwrap();
         let mut eval = choice.evaluator();
         assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")), 400);
         // Black to move: White's pawn is not Black's own, so it counts 0.
         assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1")), 0);
         // Black's own pawn on e7 is the mirror image of White's on e2.
         assert_eq!(eval.evaluate(&pos("4k3/4p3/8/8/8/8/8/4K3 b - - 0 1")), 400);
-        assert!(choice.description().contains("pawn.talnet"));
+        assert!(choice.description().contains(&file.display().to_string()));
     }
 
     #[test]

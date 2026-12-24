@@ -72,7 +72,7 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let manifest = Manifest {
         program,
         settings,
-        evaluation: plan.evaluation.description(),
+        evaluation: plan.evaluation.description().to_string(),
         blocklist: &plan.blocklist,
         label_name_line,
         totals: &totals,
