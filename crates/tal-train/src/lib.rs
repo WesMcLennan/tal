@@ -18,15 +18,19 @@
 //! * `parallel` - using several threads without changing the answer
 //! * `network`  - the network in decimals: its answer, its error, its slopes
 //! * `optimizer` - turning slopes into changes to the weights
+//! * `trainer`  - one training step, spread over several threads
 //! * `data`     - the data file: splitting, checking, reading in random order
+//! * `artificial` - made-up data for testing the trainer, never for real use
 
 #![forbid(unsafe_code)]
 
+pub mod artificial;
 pub mod data;
 pub mod maths;
 pub mod network;
 pub mod optimizer;
 pub mod parallel;
+pub mod trainer;
 
 #[cfg(test)]
 mod testing;
