@@ -25,13 +25,13 @@ use crate::artificial::ARTIFICIAL_WARNING;
 use crate::checkpoint::{self, Checkpoint};
 use crate::config::{check_config, config_text, Start};
 use crate::data::{Batches, Checked, DataFile, Split};
-use crate::log::{check_log, grouped, table_line, Log, Training, TABLE_HEADER};
+use crate::log::{check_log, grouped, table_header, table_line, Log, Training};
 use crate::manifest::Manifests;
 use crate::optimizer::{learning_rate, AdamW};
 use crate::recipe::{self, Program};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
-use crate::validation::{average_loss, decimal_answer, Baselines};
+use crate::validation::{decimal_answer, how_to_compare, Baselines, Losses};
 
 /// Everything about a run that does not change its result.
 #[derive(Clone, Debug)]
@@ -82,7 +82,8 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     // Worked out before the folder is made, so that data the evaluations
     // cannot handle does not leave a half-started run behind.
     let baselines = Baselines::measure(&mut data, split.validation.clone(), settings.lambda, options.threads)?;
-    state.validation_loss = validation_loss(&mut data, &split, &state, options.threads)?;
+    let losses = losses(&mut data, &split, &state, options.threads)?;
+    state.validation_loss = losses.validation;
 
     let cannot_make = |e| format!("cannot make the run folder {}: {e}", options.run.display());
     fs::create_dir_all(&options.run).map_err(cannot_make)?;
@@ -109,8 +110,12 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     log.line("# The loss says how far the answers are from the teacher's: 0 is perfect, lower is better.")?;
     log.line("#   training_loss    average over the pass, taken while the weights were changing")?;
     log.line("#   validation_loss  after the pass, on the examples set aside at the end of the data file")?;
+    if losses.score_only.is_some() {
+        log.line("#   score_only_loss  the same, but against the teacher's score alone, as if lambda were 1")?;
+    }
     log.line("#   examples/s and seconds are for the training only, without the validation")?;
     log.line("#   learning_rate    at the last step of the pass")?;
+    log.line(&format!("# {}", how_to_compare(settings.lambda)))?;
     log.line(&format!("# {}", program.line()))?;
     if let Some(warning) = program.warning() {
         log.warning(&warning)?;
@@ -149,8 +154,8 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     if let Some(warning) = baselines.warning() {
         log.warning(warning)?;
     }
-    log.line(TABLE_HEADER)?;
-    log.line(&table_line(0, None, state.validation_loss))?;
+    log.line(&table_header(settings.lambda))?;
+    log.line(&table_line(0, None, &losses))?;
     log.settle()?;
     state.save(&options.run)?;
     run_passes(options, &mut data, &split, state, &mut log)
@@ -309,10 +314,11 @@ fn run_passes(
         state.weights = trainer.weights.clone();
         state.optimizer = trainer.optimizer.clone();
         state.rng = rng.state();
-        state.validation_loss = validation_loss(data, split, &state, options.threads)?;
+        let losses = losses(data, split, &state, options.threads)?;
+        state.validation_loss = losses.validation;
         // First the log, then the checkpoint (`log` explains why).
         let training = Training { loss: loss / examples as f64, examples, seconds, last_rate: rate };
-        log.line(&table_line(pass, Some(&training), state.validation_loss))?;
+        log.line(&table_line(pass, Some(&training), &losses))?;
         log.settle()?;
         let saved = state.save(&options.run)?;
 
@@ -328,9 +334,9 @@ fn run_passes(
     Ok(())
 }
 
-/// The loss of the network in `state` on the validation examples.
-fn validation_loss(data: &mut DataFile, split: &Split, state: &Checkpoint, threads: usize) -> Result<f64, String> {
-    average_loss(data, split.validation.clone(), state.settings.lambda, threads, |record| {
+/// How the network in `state` does on the validation examples.
+fn losses(data: &mut DataFile, split: &Split, state: &Checkpoint, threads: usize) -> Result<Losses, String> {
+    Losses::measure(data, split.validation.clone(), state.settings.lambda, threads, |record| {
         Ok(decimal_answer(&state.weights, record))
     })
 }

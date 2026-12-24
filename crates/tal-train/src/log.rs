@@ -11,10 +11,15 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::checkpoint::{self, Checkpoint};
+use crate::validation::Losses;
 
 /// The names of the columns in the log. The columns line up, and are also
-/// easy for a program to take apart at the spaces.
-pub const TABLE_HEADER: &str = "pass  training_loss  validation_loss  examples/s   seconds  learning_rate";
+/// easy for a program to take apart at the spaces. Runs with a lambda below 1
+/// have one more (see `Losses`).
+pub fn table_header(lambda: f64) -> String {
+    let score_only = if lambda < 1.0 { "  score_only_loss" } else { "" };
+    format!("pass  training_loss  validation_loss  examples/s   seconds  learning_rate{score_only}")
+}
 
 /// What the log says about the training in one pass.
 pub struct Training {
@@ -24,9 +29,9 @@ pub struct Training {
     pub last_rate: f64,
 }
 
-/// One line of the table. The starting weights have a validation loss but no
-/// training to report.
-pub fn table_line(pass: u32, training: Option<&Training>, validation_loss: f64) -> String {
+/// One line of the table. `losses` are the ones after the pass. The starting
+/// weights have losses too, but no training to report.
+pub fn table_line(pass: u32, training: Option<&Training>, losses: &Losses) -> String {
     let (loss, speed, seconds, rate) = match training {
         Some(t) => (
             loss_text(t.loss),
@@ -36,8 +41,9 @@ pub fn table_line(pass: u32, training: Option<&Training>, validation_loss: f64) 
         ),
         None => ("-".into(), "-".into(), "-".into(), "-".into()),
     };
-    let validation_loss = loss_text(validation_loss);
-    format!("{pass:>4}  {loss:>13}  {validation_loss:>15}  {speed:>10}  {seconds:>8}  {rate:>13}")
+    let validation = loss_text(losses.validation);
+    let score_only = losses.score_only.map_or(String::new(), |loss| format!("  {:>15}", loss_text(loss)));
+    format!("{pass:>4}  {loss:>13}  {validation:>15}  {speed:>10}  {seconds:>8}  {rate:>13}{score_only}")
 }
 
 /// A loss the way the log writes it.
@@ -50,7 +56,7 @@ fn loss_text(loss: f64) -> String {
 pub fn check_log(run: &Path, state: &Checkpoint) -> Result<(), String> {
     let path = run.join("log.txt");
     let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let columns = TABLE_HEADER.split_whitespace().count();
+    let columns = table_header(state.settings.lambda).split_whitespace().count();
     let mut lines: Vec<Vec<&str>> = text.lines().map(|line| line.split_whitespace().collect()).collect();
     lines.retain(|line| line.len() == columns);
     for pass in 0..=state.passes_done {
@@ -167,13 +173,28 @@ mod tests {
     #[test]
     fn the_table_lines_up_with_its_header() {
         let training = Training { loss: 0.012345678, examples: 50_000_000, seconds: 40.0, last_rate: 0.000993910 };
-        let line = table_line(3, Some(&training), 0.01);
-        assert_eq!(line, "   3     0.01234568       0.01000000     1250000      40.0    0.000993910");
-        let start = table_line(0, None, 0.25);
-        assert_eq!(start, "   0              -       0.25000000           -         -              -");
-        for text in [&line, &start] {
-            assert_eq!(text.len(), TABLE_HEADER.len());
-            assert_eq!(text.split_whitespace().count(), TABLE_HEADER.split_whitespace().count());
+        let losses = |validation, score_only| Losses { validation, score_only };
+        for (lambda, line, expected) in [
+            (
+                1.0,
+                table_line(3, Some(&training), &losses(0.01, None)),
+                "   3     0.01234568       0.01000000     1250000      40.0    0.000993910",
+            ),
+            (
+                1.0,
+                table_line(0, None, &losses(0.25, None)),
+                "   0              -       0.25000000           -         -              -",
+            ),
+            (
+                0.9,
+                table_line(3, Some(&training), &losses(0.01, Some(0.002))),
+                "   3     0.01234568       0.01000000     1250000      40.0    0.000993910       0.00200000",
+            ),
+        ] {
+            assert_eq!(line, expected);
+            let header = table_header(lambda);
+            assert_eq!(line.len(), header.len());
+            assert_eq!(line.split_whitespace().count(), header.split_whitespace().count());
         }
     }
 

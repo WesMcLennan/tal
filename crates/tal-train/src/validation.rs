@@ -7,6 +7,12 @@
 //! lower the loss, the closer to the teacher.
 //!
 //! A low loss does not prove that Tal plays better. Only games can show that.
+//!
+//! **Compare like with like.** What counts as the right answer depends on
+//! `lambda`, which mixes the teacher's score with the result of the game. A
+//! result is much harder to predict than a score. So a run with more of it in
+//! the mix has a higher loss, even if its network is just as good. That is why
+//! `Losses` holds a second number for such runs.
 
 use std::ops::Range;
 
@@ -63,15 +69,47 @@ pub fn average_loss(
     Ok(sum / examples)
 }
 
+/// How far one way of scoring is from the right answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Losses {
+    /// The validation loss: against the mix that lambda asks for.
+    pub validation: f64,
+    /// Against the teacher's score alone, as if lambda were 1. This one can be
+    /// compared between runs with different lambdas. `None` if lambda is 1,
+    /// because it would be the same number again.
+    pub score_only: Option<f64>,
+}
+
+impl Losses {
+    pub fn measure(
+        data: &mut DataFile,
+        range: Range<u64>,
+        lambda: f64,
+        threads: usize,
+        scorer: impl Fn(&Record) -> Result<f64, String> + Sync,
+    ) -> Result<Losses, String> {
+        let mut loss = |lambda| average_loss(data, range.clone(), lambda, threads, &scorer);
+        Ok(Losses { validation: loss(lambda)?, score_only: if lambda < 1.0 { Some(loss(1.0)?) } else { None } })
+    }
+}
+
+/// Belongs next to every loss that somebody might compare with another one.
+pub fn how_to_compare(lambda: f64) -> String {
+    format!(
+        "Compare losses only with losses for the same examples and the same lambda ({lambda}). Lambda decides \
+         what counts as the right answer"
+    )
+}
+
 /// The loss of two simple ways of scoring. They give a network's loss a
 /// meaning: it has to be well below the first number to be of any use, and
 /// the second one shows how much the old evaluation already knows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Baselines {
     /// Somebody who knows nothing about chess and always answers "equal".
-    pub always_equal: f64,
+    pub always_equal: Losses,
     /// The hand-typed evaluation that Tal has used so far.
-    pub hand_typed: f64,
+    pub hand_typed: Losses,
 }
 
 /// Shown if the hand-typed evaluation does worse than knowing nothing.
@@ -82,17 +120,25 @@ pub const DATA_WARNING: &str = "WARNING: the hand-typed evaluation predicts this
 impl Baselines {
     pub fn measure(data: &mut DataFile, range: Range<u64>, lambda: f64, threads: usize) -> Result<Baselines, String> {
         Ok(Baselines {
-            always_equal: average_loss(data, range.clone(), lambda, threads, |_| Ok(0.0))?,
-            hand_typed: average_loss(data, range, lambda, threads, hand_typed_answer)?,
+            always_equal: Losses::measure(data, range.clone(), lambda, threads, |_| Ok(0.0))?,
+            hand_typed: Losses::measure(data, range, lambda, threads, hand_typed_answer)?,
         })
     }
 
-    /// Both numbers as text.
-    pub fn lines(&self) -> [String; 2] {
-        [
-            format!("  always answering \"equal\"    {:.8}", self.always_equal),
-            format!("  the hand-typed evaluation   {:.8}", self.hand_typed),
-        ]
+    /// The numbers as a small table.
+    pub fn lines(&self) -> Vec<String> {
+        let line = |name: &str, losses: &Losses| {
+            let score_only = losses.score_only.map_or(String::new(), |loss| format!("{loss:>17.8}"));
+            format!("  {name:<26}{:>17.8}{score_only}", losses.validation)
+        };
+        let mut lines = vec![
+            line("always answering \"equal\"", &self.always_equal),
+            line("the hand-typed evaluation", &self.hand_typed),
+        ];
+        if self.hand_typed.score_only.is_some() {
+            lines.insert(0, format!("  {:<26}{:>17}{:>17}", "", "validation_loss", "score_only_loss"));
+        }
+        lines
     }
 
     /// `DATA_WARNING` if the numbers say that something is wrong.
@@ -101,7 +147,10 @@ impl Baselines {
     /// If counting material makes the predictions worse, then the scores do
     /// not mean what the trainer thinks they mean.
     pub fn warning(&self) -> Option<&'static str> {
-        (self.hand_typed >= self.always_equal).then_some(DATA_WARNING)
+        let (mine, equal) = (&self.hand_typed, &self.always_equal);
+        let useless = mine.validation >= equal.validation
+            || mine.score_only.zip(equal.score_only).is_some_and(|(mine, equal)| mine >= equal);
+        useless.then_some(DATA_WARNING)
     }
 }
 
@@ -205,8 +254,8 @@ mod tests {
             Baselines::measure(&mut file_of(&folder, records), 0..3000, 1.0, 2).unwrap()
         };
         let good = measure(&records);
-        assert_eq!((good.hand_typed, good.warning()), (0.0, None));
-        assert!(good.always_equal > 0.05 && good.always_equal < 0.25);
+        assert_eq!((good.hand_typed.validation, good.warning()), (0.0, None));
+        assert!(good.always_equal.validation > 0.05 && good.always_equal.validation < 0.25);
 
         // Scores from White's point of view instead of the side to move's:
         // the mistake that is easiest to make when reading other people's

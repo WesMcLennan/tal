@@ -20,7 +20,7 @@ use tal_train::flags::Flags;
 use tal_train::log::grouped;
 use tal_train::settings::Given;
 use tal_train::train::{self, Options};
-use tal_train::validation::Baselines;
+use tal_train::validation::{how_to_compare, Baselines};
 
 const HELP: &str = "\
 tal-train: trains Tal's neural network (see docs/phase2-design.md, section 6)
@@ -52,7 +52,10 @@ tal-train train --data <file> --run <folder> --seed <number>
       --decay <number>     weight decay (default 0.01)
       --lambda <number>    1 = the teacher's score only, 0 = the game result
                            only, in between = a mix (default 1). An example
-                           without a known result always uses the score
+                           without a known result always uses the score. The
+                           losses of runs with different lambdas cannot be
+                           compared: a result is harder to predict than a
+                           score. The log gives a second loss for that
       --block <count>      examples held in memory at a time (default 1048576,
                            which is 32 megabytes)
       --threads <count>    default: one for every processor core. Changes the
@@ -82,7 +85,8 @@ tal-train baseline --data <file>
     network with, and that of always answering \"equal\".
       --val <count>        validation examples, from the end of the file
                            (default 1000000)
-      --lambda <number>    as for train (default 1)
+      --lambda <number>    as for train (default 1). Must be the one of the
+                           run that is compared with
       --threads <count>    default: one for every processor core
 
 tal-train make-test-data --out <file> --count <count> --seed <number>
@@ -204,7 +208,7 @@ fn export_command(words: &[String]) -> Result<(), Trouble> {
         println!("  checksum         {:016x}", network.file_checksum());
         let settings = &state.settings;
         println!("  trained          {} of {} passes, seed {}", state.passes_done, settings.passes, settings.seed);
-        println!("  validation loss  {:.8} before rounding", state.validation_loss);
+        println!("  validation loss  {:.8} before rounding (lambda {})", state.validation_loss, settings.lambda);
         println!("It was read back from the disk and the engine's own reader accepts it.");
         println!("Next: tal-train check-net, which shows what the rounding costs.");
         warn_about_artificial_data(&state);
@@ -252,7 +256,7 @@ fn check_net(source: &Source, net: &Path, data: &Path, threads: usize) -> Result
     line("(a) against (c), price of rounding", &report.trained_against_engine);
     println!("  largest price of rounding at: {}", report.trained_against_engine.position);
     println!();
-    println!("validation loss");
+    println!("validation loss (lambda {lambda})");
     println!("  (a) {:.8}", report.loss_trained);
     println!("  (b) {:.8}", report.loss_rounded);
     println!("  (c) {:.8}   <- this is what will play", report.loss_engine);
@@ -297,6 +301,7 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
         for line in baselines.lines() {
             println!("{line}");
         }
+        println!("{}", how_to_compare(settings.lambda));
         if let Some(warning) = baselines.warning() {
             eprintln!("{warning}");
         }

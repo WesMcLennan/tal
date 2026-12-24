@@ -19,8 +19,10 @@ use tal_data::blocklist::{record_key, BlockList};
 use tal_data::record::{Record, RECORD_BYTES, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
 use tal_data::rng::Rng;
 use tal_train::checkpoint::{self, Checkpoint};
+use tal_train::data::DataFile;
 use tal_train::recipe;
 use tal_train::sha256::Sha256;
+use tal_train::validation::{average_loss, decimal_answer};
 
 #[path = "../src/testing.rs"]
 mod testing;
@@ -115,7 +117,7 @@ fn table(folder: &TempFolder, run: &str) -> Vec<Vec<String>> {
 fn hand_typed_loss(folder: &TempFolder, line: &str) -> f64 {
     let out = succeeds(folder, line);
     let line = out.lines().find(|line| line.contains("the hand-typed evaluation")).expect(&out);
-    line.split_whitespace().last().unwrap().parse().unwrap()
+    line.split_whitespace().nth(3).unwrap().parse().unwrap()
 }
 
 /// Compares the checkpoints of two runs byte for byte, pass by pass.
@@ -610,15 +612,16 @@ fn the_run_folder_says_exactly_what_was_done() {
     assert!(log.contains("1,900 of 2,000 for training, 499 of 500 for validation"), "{log}");
     assert!(log.contains("500 examples between the training and the validation part are not used"), "{log}");
     let hand_typed = log.lines().find(|line| line.starts_with("#   the hand-typed evaluation ")).unwrap();
-    let hand_typed: f64 = hand_typed.split_whitespace().last().unwrap().parse().unwrap();
+    let hand_typed: f64 = hand_typed.split_whitespace().nth(4).unwrap().parse().unwrap();
     // 499 of its 500 answers are the teacher's own. The last example has a
     // result too, so its target is not the score alone.
-    assert!(hand_typed < 0.001, "{log}");
+    assert!(hand_typed > 0.0 && hand_typed < 0.001, "{log}");
     assert!(log.contains("#   always answering \"equal\" "), "{log}");
     let table = table(&folder, "records");
     assert_eq!(table.len(), 3);
     for (pass, line) in table.iter().enumerate() {
-        assert_eq!((line.len(), line[0].clone()), (6, pass.to_string()));
+        // The seventh column is there because lambda is below 1.
+        assert_eq!((line.len(), line[0].clone()), (7, pass.to_string()));
     }
     // The learning rate slides down once over the whole run, not once in
     // every pass. The first pass ends with step 6 of 0 to 13. The value comes
@@ -862,6 +865,67 @@ fn lambda_mixes_in_the_game_results() {
     records[8999].result = if records[8999].score > 0 { RESULT_LOSS } else { RESULT_WIN };
     write_records(&folder, "data.bin", &records);
     assert!(hand_typed_loss(&folder, baseline) > 0.0);
+}
+
+#[test]
+fn losses_with_different_lambdas_are_not_mixed_up() {
+    // Lambda decides what counts as the right answer. So the validation
+    // losses of runs with different lambdas measure different things.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("lambda-losses");
+    make_data(&folder, 2800);
+    let mut records = read_records(&folder, "data.bin");
+    for (i, record) in records.iter_mut().enumerate() {
+        record.result = (i % 3) as u8;
+    }
+    write_records(&folder, "data.bin", &records);
+    succeeds(&folder, &format!("train --run mix {QUICK} --lambda 0.5"));
+    succeeds(&folder, &format!("train --run score {QUICK}"));
+
+    // A run with a mix also gets the loss against the score alone. Both
+    // numbers are worked out here again from the checkpoints.
+    let mut data = DataFile::open(&folder.path("data.bin")).unwrap();
+    let mut loss = |run: &str, pass: u32, lambda: f64| {
+        let weights = load(&folder, run, pass).weights;
+        format!("{:.8}", average_loss(&mut data, 2300..2800, lambda, 1, |r| Ok(decimal_answer(&weights, r))).unwrap())
+    };
+    let (mix, score) = (table(&folder, "mix"), table(&folder, "score"));
+    for pass in 0..=4 {
+        let (mix, score) = (&mix[pass as usize], &score[pass as usize]);
+        assert_eq!((mix.len(), score.len()), (7, 6));
+        assert_eq!((&mix[2], &mix[6]), (&loss("mix", pass, 0.5), &loss("mix", pass, 1.0)));
+        assert_eq!(score[2], loss("score", pass, 1.0));
+        assert_ne!(mix[2], mix[6]);
+    }
+    let log = |run: &str| fs::read_to_string(folder.path(run).join("log.txt")).unwrap();
+    let header = |run: &str| log(run).lines().find(|line| line.starts_with("pass ")).unwrap().to_string();
+    assert!(header("mix").ends_with("  score_only_loss") && header("score").ends_with("  learning_rate"));
+    // The hand-typed evaluation is the teacher here, so against the score
+    // alone it is perfect, and only against the mix it is not.
+    let hand_typed = |text: &str| -> Vec<f64> {
+        let line = text.lines().find(|line| line.contains("the hand-typed evaluation ")).unwrap();
+        line.split_whitespace().filter_map(|word| word.parse().ok()).collect()
+    };
+    let numbers = hand_typed(&log("mix"));
+    assert!(numbers.len() == 2 && numbers[0] > 0.01 && numbers[1] == 0.0, "{numbers:?}");
+    assert_eq!(hand_typed(&log("score")), [0.0]);
+
+    // Every loss that is printed says which lambda it belongs to.
+    let warning = |lambda: &str| format!("only with losses for the same examples and the same lambda ({lambda})");
+    assert!(log("mix").contains(&warning("0.5")) && log("score").contains(&warning("1")), "{}", log("mix"));
+    let out = succeeds(&folder, "baseline --data data.bin --val 500 --lambda 0.5 --threads 1");
+    assert!(out.contains(&warning("0.5")), "{out}");
+    assert_eq!(hand_typed(&out), numbers, "the same examples and lambda as in the run");
+    assert_eq!(hand_typed(&succeeds(&folder, "baseline --data data.bin --val 500 --threads 1")), [0.0]);
+    let out = succeeds(&folder, "export --run mix --out mix.talnet");
+    assert!(out.contains(&format!("{} before rounding (lambda 0.5)", mix[4][2])), "{out}");
+    let out = succeeds(&folder, "check-net --run mix --net mix.talnet --data data.bin --threads 1");
+    assert!(out.contains("\nvalidation loss (lambda 0.5)\n"), "{out}");
+
+    // The extra column does not get in the way of going on with a run.
+    succeeds(&folder, &format!("train --run parts {QUICK} --lambda 0.5 --stop-after 3"));
+    succeeds(&folder, "train --run parts --data data.bin --threads 1 --resume");
+    assert_same_checkpoints(&folder, "mix", "parts", 4);
 }
 
 #[test]
