@@ -254,14 +254,15 @@ fn a_run_stopped_on_purpose_ends_like_one_without_a_break() {
     assert_same_checkpoints(&folder, "whole", "parts", 4);
 
     // Both logs tell the same story, apart from the timing.
-    let losses = |run: &str| -> Vec<Vec<String>> {
-        table(&folder, run).into_iter().map(|line| vec![line[0].clone(), line[1].clone(), line[2].clone(), line[5].clone()]).collect()
+    let losses = |run: &str| -> Vec<[String; 4]> {
+        table(&folder, run).iter().map(|line| [0, 1, 2, 5].map(|column| line[column].clone())).collect()
     };
     assert_eq!(losses("whole"), losses("parts"));
     assert_eq!(losses("whole").len(), 5);
     let log = fs::read_to_string(folder.path("parts/log.txt")).unwrap();
     assert_eq!(log.matches("# Stopped after pass").count(), 2);
-    assert!(log.contains("# Going on after pass 1 with 2 threads") && log.contains("# Going on after pass 3 with 1 threads"));
+    assert!(log.contains("# Going on after pass 1 with 2 threads"), "{log}");
+    assert!(log.contains("# Going on after pass 3 with 1 threads"), "{log}");
 
     // Nothing is left to do, and nothing is done.
     let out = succeeds(&folder, "train --run parts --data data.bin --resume --threads 1");
@@ -373,7 +374,9 @@ fn a_run_can_only_go_on_as_it_began() {
     bytes[5000] ^= 1;
     fs::write(&newest, bytes).unwrap();
     let error = fails(&folder, 1, resume);
-    assert!(error.contains("checkpoint-002.bin") && error.contains("damaged") && error.contains("delete that file"), "{error}");
+    for part in ["checkpoint-002.bin", "damaged", "delete that file"] {
+        assert!(error.contains(part), "{error}");
+    }
     fs::remove_file(&newest).unwrap();
     succeeds(&folder, resume);
     assert_same_checkpoints(&folder, "whole", "run", 4);
@@ -424,10 +427,12 @@ fn the_run_folder_says_exactly_what_was_done() {
     }
     records[2999].result = RESULT_LOSS;
     write_records(&folder, "data.bin", &records);
-    fs::write(folder.path("MANIFEST.txt"), "source file: /Users/somebody/data/lichess.zst\nminimum depth: 20\n").unwrap();
+    let manifest = "source file: /Users/somebody/data/lichess.zst\nminimum depth: 20\n";
+    fs::write(folder.path("MANIFEST.txt"), manifest).unwrap();
 
-    let line = format!("train --run records {QUICK} --train 2000 --lambda 0.75 --passes 2").replace("--passes 4 ", "");
-    let output = command(&folder, &line).env("HOME", "/Users/somebody").output().unwrap();
+    let line = "train --data data.bin --run records --seed 7 --train 2000 --val 500 --batch 300 --block 1000 \
+                --passes 2 --lambda 0.75 --threads 2";
+    let output = command(&folder, line).env("HOME", "/Users/somebody").output().unwrap();
     assert!(output.status.success());
     let warning = String::from_utf8(output.stderr).unwrap();
     assert!(warning.contains("ARTIFICIAL TEST DATA"), "{warning}");
@@ -599,7 +604,8 @@ fn damaged_data_and_blocked_positions_stop_a_run_before_it_starts() {
     BlockList::from_keys(vec![record_key(&elsewhere)]).save(&folder.path("fine.bin")).unwrap();
     succeeds(&folder, &format!("train --run fine {QUICK} --blocklist fine.bin"));
     let config = fs::read_to_string(folder.path("fine/config.txt")).unwrap();
-    assert!(config.contains("block_list = checked against fine.bin: none of its 1 positions is in the data"), "{config}");
+    let checked = "block_list = checked against fine.bin: none of its 1 positions is in the data";
+    assert!(config.contains(checked), "{config}");
     // An empty list, or a file that is not one, is not a check.
     BlockList::empty().save(&folder.path("empty.bin")).unwrap();
     assert!(fails(&folder, 1, &format!("train --run run {QUICK} --blocklist empty.bin")).contains("empty"));
@@ -654,9 +660,10 @@ fn export_and_check_refuse_what_does_not_belong_together() {
     let mut bytes = fs::read(folder.path("half.talnet")).unwrap();
     bytes[1000] ^= 1;
     fs::write(folder.path("damaged.talnet"), bytes).unwrap();
-    let error = fails(&folder, 1, "check-net --checkpoint half/checkpoint-002.bin --net damaged.talnet --data data.bin");
+    let check = "check-net --checkpoint half/checkpoint-002.bin";
+    let error = fails(&folder, 1, &format!("{check} --net damaged.talnet --data data.bin"));
     assert!(error.contains("damaged"), "{error}");
     succeeds(&folder, "make-test-data --out other.bin --count 2800 --seed 2");
-    let error = fails(&folder, 1, "check-net --checkpoint half/checkpoint-002.bin --net half.talnet --data other.bin");
+    let error = fails(&folder, 1, &format!("{check} --net half.talnet --data other.bin"));
     assert!(error.contains("not the data this network was trained with"), "{error}");
 }

@@ -201,7 +201,9 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let measure = |records: &[Record]| Baselines::measure(&mut file_of(&folder, records), 0..3000, 1.0, 2).unwrap();
+        let measure = |records: &[Record]| {
+            Baselines::measure(&mut file_of(&folder, records), 0..3000, 1.0, 2).unwrap()
+        };
         let good = measure(&records);
         assert_eq!((good.hand_typed, good.warning()), (0.0, None));
         assert!(good.always_equal > 0.05 && good.always_equal < 0.25);
@@ -234,7 +236,8 @@ mod tests {
         })
         .unwrap();
         let mut data = file_of(&folder, &records);
-        let mut run = |threads| average_loss(&mut data, 100..4900, 1.0, threads, |r| Ok(f64::from(r.fullmove) / 100.0)).unwrap();
+        let scorer = |r: &Record| Ok(f64::from(r.fullmove) / 100.0);
+        let mut run = |threads| average_loss(&mut data, 100..4900, 1.0, threads, scorer).unwrap();
         let one = run(1);
         assert!(one > 0.0);
         assert_eq!(one.to_bits(), run(2).to_bits());

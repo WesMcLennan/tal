@@ -119,7 +119,11 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
         format!("{e}\nTo go on from the pass before it, delete that file. Everything after it is then done again")
     })?;
     if path.file_name().is_none_or(|name| name != checkpoint::file_name(state.passes_done).as_str()) {
-        return Err(format!("{} holds the state after pass {}, so it has the wrong name", path.display(), state.passes_done));
+        return Err(format!(
+            "{} holds the state after pass {}, so it has the wrong name",
+            path.display(),
+            state.passes_done
+        ));
     }
     given.must_agree_with(&state.settings)?;
     if state.is_finished() {
@@ -202,7 +206,9 @@ fn run_passes(
         })?;
         let seconds = started.elapsed().as_secs_f64();
         if !trainer.weights.all_finite() {
-            return Err(format!("some weights are no longer normal numbers after pass {pass}, so the training has gone wrong"));
+            return Err(format!(
+                "some weights are no longer normal numbers after pass {pass}, so the training has gone wrong"
+            ));
         }
 
         state.passes_done = pass;
@@ -248,7 +254,10 @@ fn check_data(
         Some(path) => {
             let list = BlockList::load(path)?;
             if list.is_empty() {
-                return Err(format!("the block-list {} is empty, so checking against it proves nothing", path.display()));
+                return Err(format!(
+                    "the block-list {} is empty, so checking against it proves nothing",
+                    path.display()
+                ));
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let note = format!("checked against {name}: none of its {} positions is in the data", list.len());
@@ -287,7 +296,10 @@ fn notes_about_the_data(state: &Checkpoint, split: &Split) -> Vec<String> {
     notes.push(training);
     let unused = split.validation.start - split.train.end;
     if unused > 0 {
-        notes.push(format!("{} examples between the training and the validation part are not used.", grouped(unused)));
+        notes.push(format!(
+            "{} examples between the training and the validation part are not used.",
+            grouped(unused)
+        ));
     }
     notes.push(format!("Validation on {} examples from the end of it.", grouped(state.validation.examples)));
     notes.push(format!(
@@ -512,7 +524,7 @@ pub fn grouped(number: u64) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
@@ -530,9 +542,14 @@ mod tests {
 
     #[test]
     fn long_numbers_get_commas() {
-        for (number, text) in
-            [(0, "0"), (999, "999"), (1000, "1,000"), (16_384, "16,384"), (123_456, "123,456"), (50_000_000, "50,000,000")]
-        {
+        for (number, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1,000"),
+            (16_384, "16,384"),
+            (123_456, "123,456"),
+            (50_000_000, "50,000,000"),
+        ] {
             assert_eq!(grouped(number), text);
         }
     }

@@ -89,6 +89,13 @@ struct Sums {
     at: [usize; 3],
 }
 
+/// Whether a difference beats the largest one so far. "Not a number", the
+/// result of a broken sum, counts as the worst of all. An ordinary comparison
+/// would pass over it in silence.
+fn is_worse(difference: f64, largest: f64) -> bool {
+    difference > largest || difference.is_nan()
+}
+
 /// Compares the three ways of scoring on a part of the data file.
 ///
 /// `weights` are the trained ones, `network` is the exported file. It must be
@@ -132,9 +139,7 @@ pub fn compare(
                 for (pair, (x, y)) in PAIRS.into_iter().enumerate() {
                     let difference = (scores[x] - scores[y]).abs();
                     sums.difference[pair] += difference;
-                    // "Not a number" compares as neither larger nor smaller,
-                    // so ask the question in a way that lets it through.
-                    if !(difference <= sums.largest[pair]) {
+                    if is_worse(difference, sums.largest[pair]) {
                         sums.largest[pair] = difference;
                         sums.at[pair] = i;
                     }
@@ -147,7 +152,7 @@ pub fn compare(
             for k in 0..3 {
                 total.losses[k] += sums.losses[k];
                 total.difference[k] += sums.difference[k];
-                if !(sums.largest[k] <= total.largest[k]) {
+                if is_worse(sums.largest[k], total.largest[k]) {
                     total.largest[k] = sums.largest[k];
                     positions[k] = Record::from_bytes(&records[piece * PIECE + sums.at[k]])?.to_fen();
                 }
@@ -286,6 +291,12 @@ mod tests {
         network.output_weights[THEM][100] += 1;
         let error = compare(&weights, &network, &mut data, 0..100, 1.0, 1).unwrap_err();
         assert!(error.contains("not made from this checkpoint"), "{error}");
+    }
+
+    #[test]
+    fn a_broken_number_is_never_passed_over() {
+        assert!(is_worse(2.0, 1.0) && !is_worse(1.0, 2.0) && !is_worse(1.0, 1.0));
+        assert!(is_worse(f64::NAN, 1e9) && !is_worse(1e9, f64::INFINITY));
     }
 
     #[test]

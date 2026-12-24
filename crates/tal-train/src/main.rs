@@ -116,7 +116,8 @@ fn run(words: &[String]) -> Result<(), Trouble> {
     let Some((command, rest)) = words.split_first() else {
         return Err(Trouble::Usage("no command was given".to_string()));
     };
-    if ["help", "--help", "-h"].contains(&command.as_str()) || rest.iter().any(|word| word == "--help" || word == "-h") {
+    let wants_help = |word: &String| word == "--help" || word == "-h";
+    if command == "help" || words.iter().any(wants_help) {
         print!("{HELP}");
         return Ok(());
     }
@@ -181,7 +182,8 @@ fn export_command(words: &[String]) -> Result<(), Trouble> {
         let network = write_network(&state, &out)?;
         println!("Wrote {} ({} bytes)", out.display(), grouped(FILE_BYTES as u64));
         println!("  checksum         {:016x}", network.file_checksum());
-        println!("  trained          {} of {} passes, seed {}", state.passes_done, state.settings.passes, state.settings.seed);
+        let settings = &state.settings;
+        println!("  trained          {} of {} passes, seed {}", state.passes_done, settings.passes, settings.seed);
         println!("  validation loss  {:.8} before rounding", state.validation_loss);
         println!("It was read back from the disk and the engine's own reader accepts it.");
         println!("Next: tal-train check-net, which shows what the rounding costs.");
