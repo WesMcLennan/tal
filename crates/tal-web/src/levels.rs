@@ -15,8 +15,23 @@
 //! the same position always gives the same move, so the levels can be tested.
 //!
 //! How strong a level is in Elo has not been measured, so nothing here claims
-//! it. What the tests do check is that each level gives away less than the one
-//! before it.
+//! it. What was measured, to choose the numbers, is how much a level gives away:
+//! on 296 positions from sample games in which neither side was winning yet,
+//! every legal move was scored by looking 5 half-moves ahead, and the move a level
+//! picked was compared with the best one (200 picks for each position; a loss of
+//! more than 10 pawns was counted as 10).
+//!
+//! | Level    | Gives away per move | Loses 4 pawns or more (a piece) |
+//! |----------|---------------------|---------------------------------|
+//! | Beginner | 1.8 pawns           | on 1 move in 6                  |
+//! | Easy     | 1.0 pawns           | on 1 move in 11                 |
+//! | Medium   | 0.5 pawns           | on 1 move in 32                 |
+//! | Hard     | 0.1 pawns           | on 1 move in 280                |
+//!
+//! For comparison: picking any legal move with no thought at all gives away 3.1
+//! pawns per move, and a piece on 1 move in 3. These are figures for this
+//! judge and these positions only. A test in `tests/interface.rs` repeats the
+//! measurement on a smaller scale and checks the order.
 
 use tal_core::search::Score;
 use tal_core::types::Move;
@@ -36,9 +51,9 @@ pub struct Level {
 
 /// Weakest first.
 pub const LEVELS: [Level; 5] = [
-    Level { name: "Beginner", depth: 2, overlooks: 40, error: 200 },
-    Level { name: "Easy", depth: 2, overlooks: 15, error: 120 },
-    Level { name: "Medium", depth: 3, overlooks: 5, error: 60 },
+    Level { name: "Beginner", depth: 2, overlooks: 75, error: 350 },
+    Level { name: "Easy", depth: 2, overlooks: 30, error: 150 },
+    Level { name: "Medium", depth: 3, overlooks: 10, error: 80 },
     Level { name: "Hard", depth: 4, overlooks: 0, error: 20 },
     Level { name: "Full strength", depth: 0, overlooks: 0, error: 0 },
 ];
@@ -81,14 +96,16 @@ impl Level {
         let looks = match self.depth {
             2 => String::from("looks only at its move and your reply"),
             3 => String::from("looks only at its move, your reply and its next move"),
-            depth => format!("looks only {depth} half-moves ahead"),
+            depth => format!("looks only {depth} half-moves ahead (two by each side)"),
         };
         let overlooks = match self.overlooks {
             0 => String::new(),
             share => format!(", forgets to check your reply on {share} of 100 moves"),
         };
-        let error = f64::from(self.error) / 100.0;
-        format!("Deliberately weakened: {looks}{overlooks}, and misjudges every move by up to {error} points at random.")
+        let pawns = f64::from(self.error) / 100.0;
+        format!(
+            "Deliberately weakened: {looks}{overlooks}, and misjudges every move by up to {pawns} pawns at random."
+        )
     }
 }
 

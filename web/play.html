@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<!--
+  Play Tal in a web browser.
+
+  THIS FILE IS A TEMPLATE. It becomes a page you can play on when
+  scripts/build-web.sh puts two files into it: the engine (crates/tal-web,
+  compiled to WebAssembly) and its neural network (nets/). The finished page is
+  web/dist/tal-play.html. It is one single file and needs nothing else, not even
+  the internet.
+
+  The page knows no chess rules. It draws the board and asks the engine for
+  everything else: which moves are legal, whether it is checkmate, what Tal plays.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser itself enforces this list: nothing may be loaded from anywhere.
+     What is allowed is only what is in this file (and "blob:", which is how a
+     page starts a second thread from its own text). -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>Play Tal</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23a87d58'/%3E%3Cpath fill='%23fdfaf3' stroke='%232a2420' stroke-width='3' stroke-linejoin='round' d='M21 57c-1-9 2-14.500 7.500-19.500 2.600-2.400 3.500-4.700 3.400-7.200-3.700 3.700-8.200 3.600-11.600 5.900-1.900 1.300-2.500 3.800-5 3.900-3.600.2-6-3.300-4.700-6.900 1.700-4.600 5.200-8.200 6.600-12.300.9-2.600 2.300-4.500 4.700-6.200L20.500 8l7.300 4.300C41 12.600 51.500 24 51.500 41.500 51.500 47 51 52 50 57z'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --page: #f5f0e6;
+    --card: #fffdf8;
+    --text: #2a241d;
+    --quiet: #6b6052;
+    --line: #dccfba;
+    --button: #efe5d3;
+    --button-over: #e5d8c0;
+    --strong: #7a4a26;
+    --on-strong: #fffaf0;
+    --light-square: #ecdcc0;
+    --dark-square: #a87d58;
+    --last-move: rgba(226, 178, 48, .55);
+    --selected: rgba(86, 140, 70, .75);
+    --dot: rgba(35, 25, 15, .32);
+    --win: #dcebd0;
+    --loss: #f3dccf;
+    --draw: #e8e1d3;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #1c1815;
+      --card: #27221d;
+      --text: #f0e8da;
+      --quiet: #b0a390;
+      --line: #443b31;
+      --button: #3a322a;
+      --button-over: #4a4036;
+      --strong: #d8a070;
+      --on-strong: #221a12;
+      --light-square: #d9c6a5;
+      --dark-square: #93694a;
+      --win: #2f4326;
+      --loss: #512f22;
+      --draw: #3f382e;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  [hidden] { display: none !important; }
+
+  .layout {
+    max-width: 1020px;
+    margin: 0 auto;
+    padding: 14px 14px 24px;
+    display: grid;
+    gap: 14px 26px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+  h1 { margin: 0; font: 700 28px/1.1 Georgia, "Times New Roman", serif; }
+  header p { margin: 0; color: var(--quiet); font-size: 14px; }
+
+  /* On a wide window the board is on the left and everything else beside it. */
+  @media (min-width: 820px) {
+    .layout { grid-template-columns: minmax(0, 1fr) 310px; }
+    header, footer { grid-column: 1 / -1; }
+    .play { justify-self: end; width: 100%; max-width: max(320px, calc(100vh - 250px)); }
+  }
+
+  /* ---- The line above the board: whose turn it is, or how the game ended ---- */
+  .status {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 44px; margin-bottom: 8px; padding: 6px 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    font-weight: 600;
+  }
+  .status.win { background: var(--win); }
+  .status.loss { background: var(--loss); }
+  .status.draw { background: var(--draw); }
+  .status.over { font-size: 18px; padding: 10px 14px; }
+  .status small { display: block; font-size: 14px; font-weight: 400; }
+  .thinking-sign { display: inline-flex; gap: 4px; }
+  .thinking-sign i {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--strong);
+    animation: blink 1.1s infinite ease-in-out;
+  }
+  .thinking-sign i:nth-child(2) { animation-delay: .18s; }
+  .thinking-sign i:nth-child(3) { animation-delay: .36s; }
+  @keyframes blink { 0%, 70%, 100% { opacity: .2; } 35% { opacity: 1; } }
+
+  /* ---- The board ---- */
+  .board-frame { position: relative; }
+  .board {
+    display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1;
+    border-radius: 6px; overflow: hidden;
+    -webkit-user-select: none; user-select: none; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .square {
+    appearance: none; -webkit-appearance: none;
+    position: relative; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0;
+    font: inherit; color: inherit; cursor: default; aspect-ratio: 1;
+  }
+  .square.light { background-color: var(--light-square); }
+  .square.dark { background-color: var(--dark-square); }
+  .square.last { background-image: linear-gradient(var(--last-move), var(--last-move)); }
+  .square.selected { background-image: linear-gradient(var(--selected), var(--selected)); }
+  .square.check { background-image: radial-gradient(circle, #e8321f 15%, rgba(232, 50, 31, .55) 50%, rgba(232, 50, 31, 0) 78%); }
+  .square.mine, .square.target { cursor: pointer; }
+  .square.target::after {
+    content: ""; position: absolute; inset: 35%; border-radius: 50%; background: var(--dot); pointer-events: none;
+  }
+  .square.target.taken::after {
+    inset: 3%; background: none; border: 5px solid var(--dot);
+    border-width: clamp(4px, .7vw, 6px);
+  }
+  @media (hover: hover) {
+    .square.target:hover { background-image: linear-gradient(rgba(86, 140, 70, .45), rgba(86, 140, 70, .45)); }
+  }
+  .square:focus-visible { outline: 3px solid #1f6fd6; outline-offset: -3px; z-index: 1; }
+
+  .piece { position: absolute; inset: 4%; width: 92%; height: 92%; pointer-events: none; }
+  .piece { stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+  .piece.white { fill: #fdfaf3; stroke: #2a2420; --mark: #2a2420; }
+  .piece.black { fill: #40382f; stroke: #14100d; --mark: #eadfcb; }
+  .piece.held { z-index: 5; filter: drop-shadow(0 6px 6px rgba(0, 0, 0, .4)); }
+  .mark { fill: none; stroke: var(--mark); stroke-width: 2.3; }
+  .eye { fill: var(--mark); stroke: none; }
+
+  .name { position: absolute; font-size: clamp(9px, 1.5vw, 12px); font-weight: 700; line-height: 1; pointer-events: none; }
+  .name.file { right: 4%; bottom: 4%; }
+  .name.rank { left: 4%; top: 4%; }
+  .square.light .name { color: #8d6442; }
+  .square.dark .name { color: #f3e6cd; }
+
+  /* ---- Choosing what a pawn becomes ---- */
+  .promotion {
+    position: absolute; inset: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(20, 14, 8, .45); border-radius: 6px;
+  }
+  .promotion-box { padding: 14px; background: var(--card); border-radius: 12px; text-align: center; max-width: 96%; }
+  .promotion-box p { margin: 0 0 10px; font-weight: 600; }
+  .promotion-choices { display: flex; gap: 8px; justify-content: center; }
+  .promotion-choices button {
+    position: relative; width: clamp(58px, 17vw, 84px); padding: clamp(50px, 14vw, 72px) 0 6px;
+    background: var(--dark-square); color: #fff8ea; border: 0; border-radius: 8px; font: 600 13px/1.2 inherit; cursor: pointer;
+  }
+  .promotion-choices .piece { inset: 0 8% auto; width: 84%; height: auto; aspect-ratio: 1; }
+
+  /* ---- Everything beside or below the board ---- */
+  .tal-says { margin: 8px 2px 0; min-height: 40px; color: var(--quiet); font-size: 13.5px; }
+  .panel { display: flex; flex-direction: column; gap: 14px; }
+  .card { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .card h2 { margin: 0 0 8px; font-size: 15px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .buttons button {
+    min-height: 44px; padding: 6px 8px; font: 600 15px/1.2 inherit; font-family: inherit;
+    color: var(--text); background: var(--button); border: 1px solid var(--line); border-radius: 8px; cursor: pointer;
+  }
+  .buttons button:hover:not(:disabled) { background: var(--button-over); }
+  .buttons button:disabled { opacity: .45; cursor: default; }
+  .buttons button.sure { background: var(--strong); color: var(--on-strong); }
+
+  .levels { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+  .levels legend { padding: 0; margin: 0 0 8px; font-weight: 700; font-size: 15px; }
+  .levels label { position: relative; flex: 1 1 auto; }
+  .levels input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; width: 100%; height: 100%; }
+  .levels span {
+    display: block; padding: 9px 10px; text-align: center; font-size: 14px; font-weight: 600;
+    background: var(--button); border: 1px solid var(--line); border-radius: 8px;
+  }
+  .levels input:checked + span { background: var(--strong); border-color: var(--strong); color: var(--on-strong); }
+  .levels input:focus-visible + span { outline: 3px solid #1f6fd6; outline-offset: 2px; }
+  .level-words { margin: 10px 0 0; font-size: 13.5px; color: var(--quiet); }
+
+  .moves { max-height: 260px; min-height: 48px; overflow-y: auto; margin: 0; padding: 0; list-style: none; font-size: 15px; }
+  .moves li { display: grid; grid-template-columns: 40px 1fr 1fr; padding: 2px 4px; border-radius: 4px; }
+  .moves li:nth-child(odd) { background: color-mix(in srgb, var(--line) 28%, transparent); }
+  .moves .number { color: var(--quiet); }
+  .moves .latest { font-weight: 700; }
+  .no-moves { margin: 0; color: var(--quiet); font-size: 14px; }
+
+  footer { border-top: 1px solid var(--line); padding-top: 12px; color: var(--quiet); font-size: 13.5px; }
+  footer p { margin: 0 0 6px; }
+
+  @media (prefers-reduced-motion: reduce) { .thinking-sign i { animation: none; opacity: .7; } }
+</style>
+</head>
+<body>
+
+<!-- The six kinds of piece, drawn for Tal. Every square with a piece on it shows
+     one of these, in white or in black. -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+  <symbol id="piece-p" viewBox="0 0 64 64">
+    <path d="M32 11a9 9 0 0 1 6.2 15.500c3 1.800 5 4.300 5 7.200h-5.600c.6 6.300 3.400 10 7.800 13.600 2.200 1.800 3.600 4.700 3.600 9.700H15c0-5 1.400-7.900 3.600-9.700 4.400-3.600 7.200-7.300 7.800-13.600h-5.600c0-2.900 2-5.400 5-7.200A9 9 0 0 1 32 11z"/>
+  </symbol>
+  <symbol id="piece-r" viewBox="0 0 64 64">
+    <path d="M15 11h8v5.500h5.500V11h7v5.500H41V11h8v14l-5.500 5 1.500 16 5 4.500V57H14v-6.500l5-4.500 1.500-16-5.500-5z"/>
+    <path class="mark" d="M22 30h20M20.500 46h23"/>
+  </symbol>
+  <symbol id="piece-n" viewBox="0 0 64 64">
+    <path d="M21 57c-1-9 2-14.500 7.500-19.500 2.600-2.400 3.500-4.700 3.400-7.200-3.700 3.700-8.200 3.600-11.600 5.900-1.900 1.300-2.500 3.800-5 3.900-3.600.2-6-3.300-4.700-6.900 1.700-4.600 5.200-8.200 6.600-12.300.9-2.600 2.300-4.500 4.700-6.200L20.500 8l7.300 4.300C41 12.600 51.500 24 51.500 41.500 51.500 47 51 52 50 57z"/>
+    <circle class="eye" cx="24.300" cy="22.300" r="2.200"/>
+    <path class="mark" d="M35.500 18.500c6.600 4.500 9.700 12 9.500 22.500"/>
+  </symbol>
+  <symbol id="piece-b" viewBox="0 0 64 64">
+    <circle cx="32" cy="10.500" r="3.800"/>
+    <path d="M32 14.500c7.500 5.200 12.500 11.700 12.500 19 0 4.300-1.900 7.700-5 10.200l1.500 5H23l1.500-5c-3.100-2.500-5-5.900-5-10.200 0-7.300 5-13.800 12.500-19z"/>
+    <path d="M14 57c0-4.800 4-8.300 9-8.300h18c5 0 9 3.500 9 8.300z"/>
+    <path class="mark" d="M32 24v12M26 30h12M26.500 43.700h11"/>
+  </symbol>
+  <symbol id="piece-q" viewBox="0 0 64 64">
+    <path d="M18.500 46 11 20.500l10.500 11L24 14.500l8 15.500 8-15.500 2.500 17 10.500-11L45.500 46z"/>
+    <circle cx="10.500" cy="18.500" r="3.400"/><circle cx="24" cy="12.500" r="3.400"/>
+    <circle cx="40" cy="12.500" r="3.400"/><circle cx="53.500" cy="18.500" r="3.400"/>
+    <path d="M15 57c0-5 1.500-8.500 3.500-11h27c2 2.500 3.500 6 3.500 11z"/>
+    <path class="mark" d="M20 51.500h24"/>
+  </symbol>
+  <symbol id="piece-k" viewBox="0 0 64 64">
+    <path d="M29.500 5h5v4.500H39v4.800h-4.500V22h-5v-7.700H25V9.500h4.500z"/>
+    <path d="M32 27c-3.500-6-9-8-13.500-7-6 1.300-9 7-7 13.500 1.500 5 5 8.500 7 12.500h27c2-4 5.500-7.500 7-12.500 2-6.500-1-12.200-7-13.500-4.500-1-10 1-13.500 7z"/>
+    <path d="M15 57c0-5 1.500-8.500 3.500-11h27c2 2.500 3.500 6 3.500 11z"/>
+    <path class="mark" d="M32 30v13M20 51.500h24"/>
+  </symbol>
+</svg>
+
+<div class="layout">
+  <header>
+    <h1>Play Tal</h1>
+    <p>A chess engine that runs entirely inside this page.</p>
+  </header>
+
+  <main class="play">
+    <div class="status" id="status" role="status">Loading Tal ...</div>
+    <div class="board-frame">
+      <div class="board" id="board" aria-label="Chess board"></div>
+      <div class="promotion" id="promotion" hidden>
+        <div class="promotion-box" role="dialog" aria-label="Choose a piece">
+          <p>Your pawn becomes a ...</p>
+          <div class="promotion-choices" id="promotion-choices"></div>
+        </div>
+      </div>
+    </div>
+    <p class="tal-says" id="tal-says"></p>
+  </main>
+
+  <div class="panel">
+    <div class="card buttons">
+      <button type="button" id="undo" disabled>Undo my move</button>
+      <button type="button" id="flip">Flip board</button>
+      <button type="button" id="new-white">New game<br>as White</button>
+      <button type="button" id="new-black">New game<br>as Black</button>
+    </div>
+    <div class="card">
+      <fieldset class="levels" id="levels"><legend>How strong should Tal play?</legend></fieldset>
+      <p class="level-words" id="level-words"></p>
+    </div>
+    <div class="card">
+      <h2>Moves</h2>
+      <ol class="moves" id="moves"></ol>
+    </div>
+  </div>
+
+  <footer>
+    <p>Tal is an open source chess engine written in Rust, built with AI tools. Its evaluation is a small
+      neural network trained on positions scored by Stockfish. Not an official Mikhail Tal product.</p>
+    <p id="sizes"></p>
+  </footer>
+</div>
+
+<!-- The two files that scripts/build-web.sh puts in here, written in letters
+     ("base64"), because a page can only hold text. -->
+<script type="text/plain" id="engine-file">{{ENGINE_BASE64}}</script>
+<script type="text/plain" id="network-file">{{NETWORK_BASE64}}</script>
+
+<!-- ======================================================================
+     Part 1: talking to the engine.
+     This part runs twice: in the page, which asks it about the rules, and in
+     a second thread, where Tal thinks. So the page stays usable meanwhile.
+     ====================================================================== -->
+<script id="engine-code">
+"use strict";
+
+// How much memory Tal gets for positions it has already worked out.
+const HASH_MEGABYTES = 32;
+
+/**
+ * Starts the engine and returns it with functions that are pleasant to call.
+ * The engine itself only understands whole numbers, so text and files go through
+ * its memory. crates/tal-web/src/lib.rs describes how, and what each function does.
+ */
+async function connectToTal(engineFile) {
+  const { instance } = await WebAssembly.instantiate(engineFile, {});
+  const tal = instance.exports;
+
+  // Always look at the memory afresh: when it grows, the old view is empty.
+  function send(bytes) {
+    const place = tal.tal_input(bytes.length);
+    new Uint8Array(tal.memory.buffer, place, bytes.length).set(bytes);
+    return bytes.length;
+  }
+  const sendText = (text) => send(new TextEncoder().encode(text));
+  const answer = () =>
+    new TextDecoder().decode(new Uint8Array(tal.memory.buffer, tal.tal_output(), tal.tal_output_length()));
+  // Functions that can fail return 0, and then the answer says why.
+  function must(worked) {
+    if (!worked) throw new Error(answer());
+    return answer();
+  }
+
+  return {
+    newGame: () => tal.tal_new_game(),
+    setPosition: (fen) => { must(tal.tal_set_position(sendText(fen))); },
+    position: () => { tal.tal_position(); return answer(); },
+    legalMoves: () => (tal.tal_legal_moves() ? answer().split(" ") : []),
+    play: (move) => must(tal.tal_play(sendText(move))),
+    undo: () => { if (!tal.tal_undo()) throw new Error("there is no move to take back"); },
+    blackToMove: () => tal.tal_turn() === 1,
+    inCheck: () => tal.tal_in_check() === 1,
+    state: () => ["", "checkmate", "stalemate", "repetition", "fifty moves", "material"][tal.tal_state()],
+    loadNetwork: (file) => { must(tal.tal_load_network(send(file))); },
+    setMemory: (megabytes) => tal.tal_set_hash(megabytes),
+    levels: () => Array.from({ length: tal.tal_level_count() }, (_, level) => ({
+      name: must(tal.tal_level_name(level)),
+      words: must(tal.tal_level_in_words(level)),
+    })),
+    // The answer looks like "e2e4 cp 35 depth 12 positions 1000000".
+    levelMove: (level, positions, seed) => {
+      const words = must(tal.tal_level_move(level, positions, seed)).split(" ");
+      return { move: words[0], kind: words[1], score: Number(words[2]), depth: Number(words[4]), positions: Number(words[6]) };
+    },
+  };
+}
+
+/** The engine, ready to think: with its network, its memory, and its speed measured. */
+async function prepareToThink(engineFile, networkFile) {
+  const tal = await connectToTal(engineFile);
+  tal.loadNetwork(networkFile);
+  tal.setMemory(HASH_MEGABYTES);
+  const fullStrength = tal.levels().length - 1;
+  const speed = { positionsPerMs: 0 };
+  const search = (level, positions, seed) => {
+    const began = performance.now();
+    const found = tal.levelMove(level, positions, seed);
+    const ms = Math.max(performance.now() - began, 1);
+    // Short searches say little about the speed.
+    if (level === fullStrength && found.positions >= 100000) speed.positionsPerMs = found.positions / ms;
+    return { ...found, ms };
+  };
+  search(fullStrength, 200000, 0);
+
+  /**
+   * Tal's move for one question. The whole game is in every question: the position
+   * it began with and all moves since. So the page and this engine can never have
+   * different positions in mind.
+   *
+   * The engine has no clock. It gets a number of positions to look at, and this
+   * computer's speed says how many fit into the time.
+   */
+  return function think(question) {
+    if (question.moves.length < 2) tal.newGame();
+    tal.setPosition(question.start);
+    for (const move of question.moves) tal.play(move);
+    const positions = Math.min(Math.round(question.ms * speed.positionsPerMs), 4e9);
+    return { number: question.number, ...search(question.level, positions, question.seed) };
+  };
+}
+</script>
+
+<!-- ======================================================================
+     Part 2: the second thread. The page never runs this part itself. It hands
+     this text, together with part 1, to a "Web Worker".
+     ====================================================================== -->
+<script type="text/plain" id="thread-code">
+let ready = null;
+onmessage = async ({ data }) => {
+  try {
+    if (data.engineFile) {
+      ready = prepareToThink(data.engineFile, data.networkFile);
+      await ready;
+      postMessage({ ready: true });
+    } else {
+      const think = await ready;
+      postMessage({ found: think(data) });
+    }
+  } catch (problem) {
+    postMessage({ problem: String((problem && problem.message) || problem) });
+  }
+};
+</script>
+
+<!-- ======================================================================
+     Part 3: the page.
+     ====================================================================== -->
+<script>
+"use strict";
+
+// How long Tal thinks at full strength. In its own thread it can take its time.
+// If the browser does not allow a second thread, the page cannot react while Tal
+// thinks, so it gets much less.
+const MS_IN_OWN_THREAD = 3000;
+const MS_IN_THE_PAGE = 400;
+// The weaker levels answer at once. A short pause makes it easier to see what
+// happened on the board.
+const SHORTEST_ANSWER_MS = 500;
+const NORMAL_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
+const element = (id) => document.getElementById(id);
+
+let engineFile, networkFile;  // the two embedded files, as bytes
+let referee;                  // an engine that only answers questions about the rules
+let levels = [];
+let level = 1;
+let flipped = false;          // true: Black at the bottom
+let selected = null;          // the square the player has clicked, such as "e2"
+let legal = [];               // the legal moves in the position on the board
+let trouble = "";             // set if the engine has stopped working
+
+// The game. `moves` holds every move twice: { uci: "g1f3", san: "Nf3" }.
+let game = { start: NORMAL_START, playerIsBlack: false, moves: [] };
+
+// ---- Questions about the game (the referee knows the answers) ----
+
+const blackBegins = () => game.start.split(" ")[1] === "b";
+/** Was the move with this number (0 is the first) the player's? */
+const isPlayersMove = (number) => (blackBegins() !== (number % 2 === 1)) === game.playerIsBlack;
+const playersTurn = () => isPlayersMove(game.moves.length);
+const mayMove = () => !trouble && legal.length > 0 && !referee.state() && playersTurn();
+const movesFrom = (square) => (mayMove() ? legal.filter((move) => move.startsWith(square)) : []);
+const canUndo = () => game.moves.some((_, number) => isPlayersMove(number));
+
+/** What stands on each square, such as { e1: "K", d8: "q" }. Capitals are White. */
+function piecesOnBoard() {
+  const pieces = {};
+  referee.position().split(" ")[0].split("/").forEach((row, fromTop) => {
+    let file = 0;
+    for (const letter of row) {
+      if (letter >= "1" && letter <= "8") file += Number(letter);
+      else pieces["abcdefgh"[file++] + (8 - fromTop)] = letter;
+    }
+  });
+  return pieces;
+}
+
+// ---- Drawing ----
+
+const squareButtons = [];
+
+/** Which square is drawn in the cell with this number (0 is top left). */
+function squareInCell(cell) {
+  const seen = flipped ? 63 - cell : cell;
+  return "abcdefgh"[seen % 8] + (8 - Math.floor(seen / 8));
+}
+const cellOfSquare = (square) => {
+  const seen = (8 - Number(square[1])) * 8 + "abcdefgh".indexOf(square[0]);
+  return flipped ? 63 - seen : seen;
+};
+
+function buildBoard() {
+  for (let cell = 0; cell < 64; cell++) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.tabIndex = cell === 0 ? 0 : -1;  // the arrow keys lead to the others
+    element("board").append(button);
+    squareButtons.push(button);
+  }
+}
+
+function drawPiece(letter) {
+  const svgSpace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgSpace, "svg");
+  const use = document.createElementNS(svgSpace, "use");
+  use.setAttribute("href", "#piece-" + letter.toLowerCase());
+  svg.setAttribute("class", "piece " + (letter < "a" ? "white" : "black"));
+  svg.setAttribute("viewBox", "0 0 64 64");
+  svg.append(use);
+  return svg;
+}
+
+function drawBoard() {
+  const pieces = piecesOnBoard();
+  const last = game.moves.length ? game.moves[game.moves.length - 1].uci : "";
+  const kingInCheck = referee.inCheck() ? (referee.blackToMove() ? "k" : "K") : null;
+  const targets = selected ? movesFrom(selected).map((move) => move.slice(2, 4)) : [];
+
+  squareButtons.forEach((button, cell) => {
+    const square = squareInCell(cell);
+    const piece = pieces[square];
+    const row = Math.floor(cell / 8), column = cell % 8;
+    const classes = ["square", (row + column) % 2 === 0 ? "light" : "dark"];
+    if (last && (square === last.slice(0, 2) || square === last.slice(2, 4))) classes.push("last");
+    if (piece && piece === kingInCheck) classes.push("check");
+    if (movesFrom(square).length) classes.push("mine");
+    if (square === selected) classes.push("selected");
+    if (targets.includes(square)) classes.push("target");
+    // A ring instead of a dot where something is captured. (A pawn that changes
+    // its file captures, even if the square is empty: that is en passant.)
+    if (piece || (selected && pieces[selected].toLowerCase() === "p" && square[0] !== selected[0])) classes.push("taken");
+    button.className = classes.join(" ");
+    button.dataset.square = square;
+
+    let label = square;
+    if (piece) label += ", " + (piece < "a" ? "white " : "black ") + PIECE_NAMES[piece.toLowerCase()];
+    if (targets.includes(square)) label += ", you can move here";
+    button.setAttribute("aria-label", label);
+
+    button.replaceChildren();
+    if (piece) button.append(drawPiece(piece));
+    if (row === 7) button.append(drawName("file", square[0]));
+    if (column === 0) button.append(drawName("rank", square[1]));
+  });
+}
+
+function drawName(kind, text) {
+  const name = document.createElement("span");
+  name.className = "name " + kind;
+  name.textContent = text;
+  name.setAttribute("aria-hidden", "true");
+  return name;
+}
+
+/** Lets the piece that has just moved glide to its new square. */
+function glide(move) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const from = cellOfSquare(move.slice(0, 2)), to = cellOfSquare(move.slice(2, 4));
+  const piece = squareButtons[to].querySelector(".piece");
+  if (!piece || !piece.animate) return;
+  const size = squareButtons[to].offsetWidth;
+  const across = ((from % 8) - (to % 8)) * size;
+  const down = (Math.floor(from / 8) - Math.floor(to / 8)) * size;
+  squareButtons[to].style.zIndex = 4;
+  piece.animate([{ transform: `translate(${across}px, ${down}px)` }, { transform: "none" }], { duration: 170, easing: "ease-out" })
+    .onfinish = () => { squareButtons[to].style.zIndex = ""; };
+}
+
+function drawMoves() {
+  const list = element("moves");
+  list.replaceChildren();
+  if (!game.moves.length) {
+    const nothing = document.createElement("li");
+    nothing.className = "no-moves";
+    nothing.style.display = "block";
+    nothing.textContent = "No moves yet.";
+    list.append(nothing);
+    return;
+  }
+  // If Black made the first move, White's half of the first line stays empty.
+  const texts = game.moves.map((move) => move.san);
+  if (blackBegins()) texts.unshift("...");
+  const firstNumber = Number(game.start.split(" ")[5]) || 1;
+  for (let i = 0; i < texts.length; i += 2) {
+    const line = document.createElement("li");
+    const cells = [`${firstNumber + i / 2}.`, texts[i], texts[i + 1] || ""];
+    cells.forEach((text, column) => {
+      const cell = document.createElement("span");
+      cell.textContent = text;
+      if (column === 0) cell.className = "number";
+      if (column > 0 && i + column - 1 === texts.length - 1) cell.className = "latest";
+      line.append(cell);
+    });
+    list.append(line);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+/** The line above the board. */
+function drawStatus() {
+  const box = element("status");
+  const write = (kind, text, details) => {
+    box.className = "status " + kind;
+    box.replaceChildren();
+    const words = document.createElement("div");
+    words.textContent = text;
+    if (details) {
+      const small = document.createElement("small");
+      small.textContent = details;
+      words.append(small);
+    }
+    box.append(words);
+  };
+
+  if (trouble) return write("loss", "Tal has stopped working.", trouble);
+  const state = referee.state();
+  const loserIsPlayer = referee.blackToMove() === game.playerIsBlack;
+  if (state === "checkmate" && loserIsPlayer) return write("over loss", "Checkmate. Tal wins.", "Your king is in check and has no way out.");
+  if (state === "checkmate") return write("over win", "Checkmate. You win!", "Tal's king is in check and has no way out.");
+  if (state === "stalemate") {
+    const who = loserIsPlayer ? "You have no legal move, but your king is" : "Tal has no legal move, but its king is";
+    return write("over draw", "Draw by stalemate.", who + " not in check. That counts as a draw.");
+  }
+  if (state === "repetition") return write("over draw", "Draw by repetition.", "The same position has come up three times.");
+  if (state === "fifty moves") return write("over draw", "Draw by the 50-move rule.", "Fifty moves by each side without a capture or a pawn move.");
+  if (state === "material") return write("over draw", "Draw.", "Neither side has enough pieces left to give checkmate.");
+
+  if (playersTurn()) {
+    const color = game.playerIsBlack ? "Black" : "White";
+    return write("", referee.inCheck() ? "You are in check. Your move." : `Your move. You play ${color}.`);
+  }
+  write("", referee.inCheck() ? "Check! Tal is thinking" : "Tal is thinking");
+  const sign = document.createElement("span");
+  sign.className = "thinking-sign";
+  sign.setAttribute("aria-hidden", "true");
+  sign.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+  box.append(sign);
+}
+
+/** Tal's own view, in small print under the board. */
+function drawTalSays(found) {
+  let text = "";
+  if (found) {
+    const moves = (count) => (count === 1 ? "1 move" : `${count} moves`);
+    let view;
+    if (found.kind === "mate" && found.score > 0) view = `checkmate for Tal in ${moves(found.score)}`;
+    else if (found.kind === "mate") view = `checkmate for you in ${moves(-found.score)}`;
+    else {
+      const pawns = Math.abs(found.score / 100).toFixed(1);
+      view = pawns === "0.0" ? "0.0, level" : found.score > 0 ? `${pawns} pawns better for Tal` : `${pawns} pawns better for you`;
+    }
+    const positions = found.positions.toLocaleString("en-US");
+    text = `Tal's own score: ${view}. Looked ${found.depth} half-move${found.depth === 1 ? "" : "s"} deep, ` +
+      `${positions} positions in ${(found.ms / 1000).toFixed(1)} seconds.`;
+  }
+  element("tal-says").textContent = text;
+}
+
+function drawEverything() {
+  legal = referee.legalMoves();
+  drawBoard();
+  drawMoves();
+  drawStatus();
+  element("undo").disabled = !canUndo() || Boolean(trouble);
+}
+
+// ---- Playing ----
+
+function playMove(uci, animate) {
+  const san = referee.play(uci);
+  game.moves.push({ uci, san });
+  selected = null;
+  drawEverything();
+  if (animate) glide(uci);
+  save();
+  if (!referee.state() && !playersTurn()) askTal();
+}
+
+/** The player wants to go from one square to another. */
+function tryToMove(from, to, animate) {
+  const choices = movesFrom(from).filter((move) => move.slice(2, 4) === to);
+  if (choices.length === 0) return false;
+  if (choices.length === 1) playMove(choices[0], animate);
+  else askForPromotion(choices, animate);  // the same move, once for each new piece
+  return true;
+}
+
+function clickOnSquare(square) {
+  if (selected && square !== selected && tryToMove(selected, square, true)) return;
+  selected = square !== selected && movesFrom(square).length ? square : null;
+  drawBoard();
+}
+
+function askForPromotion(choices, animate) {
+  const box = element("promotion-choices");
+  box.replaceChildren();
+  for (const letter of "qrbn") {
+    const move = choices.find((choice) => choice[4] === letter);
+    if (!move) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.append(drawPiece(game.playerIsBlack ? letter : letter.toUpperCase()), PIECE_NAMES[letter]);
+    button.addEventListener("click", () => { closePromotion(); playMove(move, animate); });
+    box.append(button);
+  }
+  element("promotion").hidden = false;
+  box.firstChild.focus();
+}
+
+function closePromotion() {
+  element("promotion").hidden = true;
+}
+
+function newGame(playerIsBlack, start = NORMAL_START) {
+  stopThinking();
+  closePromotion();
+  trouble = "";
+  referee.newGame();
+  referee.setPosition(start);
+  game = { start, playerIsBlack, moves: [] };
+  flipped = playerIsBlack;
+  selected = null;
+  drawTalSays(null);
+  drawEverything();
+  save();
+  if (!referee.state() && !playersTurn()) askTal();
+}
+
+/** Takes back the player's last move, and Tal's reply to it if there is one. */
+function undo() {
+  if (!canUndo()) return;
+  stopThinking();
+  closePromotion();
+  let wasPlayers;
+  do {
+    wasPlayers = isPlayersMove(game.moves.length - 1);
+    referee.undo();
+    game.moves.pop();
+  } while (!wasPlayers);
+  selected = null;
+  drawTalSays(null);
+  drawEverything();
+  save();
+}
+
+// ---- Tal's thinking ----
+
+let thread = null;        // the second thread, or null if there is none
+let threadWorks = null;   // null: not known yet
+let thinkInPage = null;   // used if the browser does not allow a second thread
+let question = null;      // what Tal is thinking about now
+let questionNumber = 0;
+let askedAt = 0;
+let attempts = 0;
+
+function askTal() {
+  question = {
+    number: ++questionNumber,
+    start: game.start,
+    moves: game.moves.map((move) => move.uci),
+    level,
+    seed: Math.floor(Math.random() * 2 ** 32),
+    ms: MS_IN_OWN_THREAD,
+  };
+  askedAt = performance.now();
+  attempts = 0;
+  passOnQuestion();
+}
+
+function passOnQuestion() {
+  if (threadWorks === false) {
+    const asked = question;
+    // A short wait, so that the browser first draws the board and "thinking".
+    setTimeout(async () => {
+      try {
+        thinkInPage = thinkInPage || await prepareToThink(engineFile, networkFile);
+        if (question === asked) receive(thinkInPage({ ...asked, ms: MS_IN_THE_PAGE }));
+      } catch (problem) {
+        thinkInPage = null;
+        engineStopped(problem.message);
+      }
+    }, 60);
+    return;
+  }
+  if (!thread) startThread();
+  if (thread) thread.postMessage(question);
+}
+
+/** Tal's answer has arrived. */
+function receive(found) {
+  if (!question || found.number !== question.number) return;  // an old question
+  const asked = question;
+  setTimeout(() => {
+    if (question !== asked) return;  // the player has taken a move back meanwhile
+    question = null;
+    drawTalSays(found);
+    try {
+      playMove(found.move, true);
+    } catch (problem) {
+      // This would be a bug in Tal. Say so instead of hiding it.
+      trouble = `Tal wanted to play a move that is not legal. ${problem.message}`;
+      drawEverything();
+    }
+  }, Math.max(0, SHORTEST_ANSWER_MS - (performance.now() - askedAt)));
+}
+
+function stopThinking() {
+  if (!question) return;
+  question = null;
+  // A thread that is busy cannot be told to stop. End it, and start another one.
+  if (thread) {
+    thread.terminate();
+    thread = null;
+    startThread();
+  }
+}
+
+/** Starts the second thread, from the text of parts 1 and 2 above. */
+function startThread() {
+  try {
+    const code = element("engine-code").textContent + element("thread-code").textContent;
+    const address = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    thread = new Worker(address);
+    setTimeout(() => URL.revokeObjectURL(address), 10000);
+  } catch {
+    return threadIsNotAllowed();
+  }
+  const mine = thread;
+  thread.onmessage = ({ data }) => {
+    if (thread !== mine) return;
+    threadWorks = true;
+    if (data.found) receive(data.found);
+    if (data.problem) engineStopped(data.problem);
+  };
+  thread.onerror = (event) => {
+    event.preventDefault();
+    if (thread !== mine) return;
+    if (threadWorks) engineStopped(event.message || "the second thread stopped");
+    else threadIsNotAllowed();
+  };
+  thread.postMessage({ engineFile, networkFile });
+}
+
+function threadIsNotAllowed() {
+  threadWorks = false;
+  thread = null;
+  drawLevelWords();
+  if (question) passOnQuestion();
+}
+
+/** The engine crashed. Try once more with a fresh one, then say what happened. */
+function engineStopped(reason) {
+  if (thread) thread.terminate();
+  thread = null;
+  if (question && attempts++ < 1) return passOnQuestion();
+  question = null;
+  trouble = `${reason}. Start a new game to try again.`;
+  drawEverything();
+}
+
+// ---- Levels ----
+
+function buildLevels() {
+  levels.forEach(({ name }, number) => {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    const text = document.createElement("span");
+    input.type = "radio";
+    input.name = "level";
+    input.value = number;
+    input.checked = number === level;
+    input.addEventListener("change", () => { level = number; drawLevelWords(); save(); });
+    text.textContent = name;
+    label.append(input, text);
+    element("levels").append(label);
+  });
+  drawLevelWords();
+}
+
+function drawLevelWords() {
+  let words = levels[level].words;
+  if (level === levels.length - 1) {
+    words += threadWorks === false
+      ? ` That is less than half a second here, because this browser does not let Tal think in the background.`
+      : ` That is about ${MS_IN_OWN_THREAD / 1000} seconds a move.`;
+  }
+  element("level-words").textContent = words;
+}
+
+// ---- Remembering the game, in case the browser reloads the page ----
+// (Phones do that on their own. The game stays on this computer.)
+
+const SAVED = "tal-play";
+
+function save() {
+  try {
+    localStorage.setItem(SAVED, JSON.stringify({ level, flipped, ...game, moves: game.moves.map((move) => move.uci) }));
+  } catch { /* some browsers do not allow it; then the game is simply not kept */ }
+}
+
+/** Puts the last game back on the board. False if there is none. */
+function restore() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVED));
+    if (!saved) return false;
+    if (Number.isInteger(saved.level) && levels[saved.level]) level = saved.level;
+    referee.newGame();
+    referee.setPosition(saved.start);
+    // The referee checks every single move again.
+    const moves = saved.moves.map((uci) => ({ uci, san: referee.play(uci) }));
+    game = { start: saved.start, playerIsBlack: saved.playerIsBlack === true, moves };
+    flipped = saved.flipped === true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---- Mouse, fingers and keys ----
+
+function listen() {
+  const board = element("board");
+  let drag = null;
+  let ignoreClick = false;
+
+  board.addEventListener("click", (event) => {
+    const button = event.target.closest(".square");
+    if (button && !ignoreClick) clickOnSquare(button.dataset.square);
+    ignoreClick = false;
+  });
+
+  // Dragging a piece with the mouse. Fingers tap instead, so that a swipe over
+  // the board can still scroll the page.
+  board.addEventListener("pointerdown", (event) => {
+    ignoreClick = false;
+    const button = event.target.closest(".square");
+    if (!button || event.pointerType === "touch" || event.button !== 0) return;
+    if (movesFrom(button.dataset.square).length) {
+      drag = { from: button.dataset.square, x: event.clientX, y: event.clientY, piece: null, button };
+    }
+  });
+  addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    const across = event.clientX - drag.x, down = event.clientY - drag.y;
+    if (!drag.piece) {
+      if (Math.hypot(across, down) < 6) return;  // still a click
+      selected = drag.from;
+      drawBoard();
+      drag.piece = drag.button.querySelector(".piece");
+      drag.piece.classList.add("held");
+      drag.button.style.zIndex = 5;
+      board.style.overflow = "visible";
+    }
+    drag.piece.style.transform = `translate(${across}px, ${down}px)`;
+  });
+  const endDrag = (event, dropped) => {
+    if (!drag) return;
+    const { from, piece, button } = drag;
+    drag = null;
+    if (!piece) return;
+    ignoreClick = true;
+    button.style.zIndex = "";
+    board.style.overflow = "";
+    const area = board.getBoundingClientRect();
+    const column = Math.floor(((event.clientX - area.left) / area.width) * 8);
+    const row = Math.floor(((event.clientY - area.top) / area.height) * 8);
+    const onBoard = column >= 0 && column < 8 && row >= 0 && row < 8;
+    if (!(dropped && onBoard && tryToMove(from, squareInCell(row * 8 + column), false))) drawBoard();
+  };
+  addEventListener("pointerup", (event) => endDrag(event, true));
+  addEventListener("pointercancel", (event) => endDrag(event, false));
+
+  board.addEventListener("keydown", (event) => {
+    const steps = { ArrowUp: -8, ArrowDown: 8, ArrowLeft: -1, ArrowRight: 1 };
+    const here = squareButtons.indexOf(event.target);
+    if (!(event.key in steps) || here < 0) return;
+    event.preventDefault();
+    const there = here + steps[event.key];
+    const sameRow = Math.floor(there / 8) === Math.floor(here / 8);
+    if (there < 0 || there > 63 || (Math.abs(steps[event.key]) === 1 && !sameRow)) return;
+    squareButtons[here].tabIndex = -1;
+    squareButtons[there].tabIndex = 0;
+    squareButtons[there].focus();
+  });
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    closePromotion();
+    selected = null;
+    drawBoard();
+  });
+  element("promotion").addEventListener("click", (event) => {
+    if (event.target === element("promotion")) closePromotion();
+  });
+
+  element("undo").addEventListener("click", undo);
+  element("flip").addEventListener("click", () => { flipped = !flipped; drawBoard(); save(); });
+  askTwice(element("new-white"), () => newGame(false));
+  askTwice(element("new-black"), () => newGame(true));
+}
+
+/** In the middle of a game, a "new game" button has to be pressed twice. */
+function askTwice(button, action) {
+  const words = [...button.childNodes];
+  let timer = 0;
+  const calm = () => { clearTimeout(timer); timer = 0; button.classList.remove("sure"); button.replaceChildren(...words); };
+  button.addEventListener("click", () => {
+    const inTheMiddle = canUndo() && !referee.state() && !trouble;
+    if (inTheMiddle && !timer) {
+      button.classList.add("sure");
+      button.replaceChildren("Give up this game?");
+      timer = setTimeout(calm, 4000);
+      return;
+    }
+    calm();
+    action();
+  });
+}
+
+// ---- The start ----
+
+/** One of the two embedded files, turned from letters back into bytes. */
+function embeddedFile(id) {
+  const letters = element(id).textContent.trim();
+  if (letters.startsWith("{{")) {
+    throw new Error("This is only the template of the page. Run scripts/build-web.sh and open web/dist/tal-play.html instead.");
+  }
+  return Uint8Array.from(atob(letters), (letter) => letter.charCodeAt(0));
+}
+
+async function start() {
+  engineFile = embeddedFile("engine-file");
+  networkFile = embeddedFile("network-file");
+  const bytes = (count) => count.toLocaleString("en-US") + " bytes";
+  element("sizes").textContent =
+    `Size of what plays here: the program ${bytes(engineFile.length)}, the network ${bytes(networkFile.length)}. ` +
+    "Nothing is loaded from the internet and nothing is sent.";
+  if (typeof WebAssembly !== "object" || !WebAssembly.validate(engineFile)) {
+    throw new Error("This browser is too old for Tal. Any Chrome, Edge, Firefox or Safari from 2023 or later works (on an iPhone: iOS 16.4 or later).");
+  }
+  referee = await connectToTal(engineFile);
+  levels = referee.levels();
+  buildBoard();
+  listen();
+
+  // For testing: ...tal-play.html#fen=<position> starts from any position, with
+  // the player to move. Spaces may be written as underscores.
+  const wanted = decodeURIComponent(location.hash).replace(/^#fen=/, "").replace(/_/g, " ");
+  let started = false;
+  if (location.hash.startsWith("#fen=")) {
+    try {
+      newGame(wanted.split(" ")[1] === "b", wanted);
+      started = true;
+    } catch (problem) {
+      console.warn("The position in the address is no good: " + problem.message);
+    }
+  }
+  if (!started && restore()) {
+    drawEverything();
+    if (!referee.state() && !playersTurn()) askTal();
+    started = true;
+  }
+  if (!started) newGame(false);
+  buildLevels();
+  if (!thread && threadWorks === null) startThread();  // so that Tal is ready before the first move
+}
+
+start().catch((problem) => {
+  const box = element("status");
+  box.className = "status loss";
+  box.textContent = problem.message;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+#!/bin/bash
+# Builds the page for playing against Tal in a web browser:
+#
+#   scripts/build-web.sh
+#
+# The result is one file, web/dist/tal-play.html, with everything inside: the
+# page (web/play.html), the engine (crates/tal-web, compiled to WebAssembly) and
+# the neural network. It works straight from the disk or from any web server,
+# and never asks the internet for anything.
+#
+# To use another network:  scripts/build-web.sh nets/<name>.talnet
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/env.sh
+
+NETWORK="${1:-nets/tal-r1-a1.talnet}"
+TARGET=wasm32-unknown-unknown
+
+if [ ! -f "$NETWORK" ]; then
+    echo "There is no network file $NETWORK."
+    exit 1
+fi
+if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+    echo "Rust cannot build for web browsers yet. Run once: rustup target add $TARGET"
+    exit 1
+fi
+
+# simd128: lets the compiler use instructions that treat many numbers at once.
+#   The network is mostly long rows of numbers, so this makes Tal about 3 times
+#   as fast (measured on 24 December 2026). Browsers know them since 2023.
+# strip: leaves out the table of function names, which only helps when debugging.
+#
+# The folder is named because the variable CARGO_TARGET_DIR could send the new
+# file somewhere else. Then the page would be made with an old one.
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128 -C strip=symbols" \
+    cargo build -p tal-web --release --target "$TARGET" --target-dir target --quiet
+
+mkdir -p web/dist
+python3 -I - "target/$TARGET/release/tal_web.wasm" "$NETWORK" web/play.html web/dist/tal-play.html <<'PYTHON'
+import base64, os, re, sys
+
+engine_path, network_path, template_path, page_path = sys.argv[1:]
+engine = open(engine_path, "rb").read()
+network = open(network_path, "rb").read()
+page = open(template_path, encoding="utf-8").read()
+
+# The page must not ask the internet for anything. Look before the two files go in.
+for found in re.findall(r"""(?:src|href|action|poster)\s*=\s*["']?(?:https?:)?//[^"'\s>]*|url\(\s*["']?(?:https?:)?//[^)]*|@import""", page):
+    sys.exit(f"{template_path} loads something from the internet: {found}")
+
+for place, contents in [("{{ENGINE_BASE64}}", engine), ("{{NETWORK_BASE64}}", network)]:
+    if page.count(place) != 1:
+        sys.exit(f"{template_path} must contain {place} exactly once")
+    page = page.replace(place, base64.b64encode(contents).decode("ascii"))
+
+# Write a new file and put it in place in one step, so that a page that is being
+# served right now is never seen half finished.
+with open(page_path + ".new", "w", encoding="utf-8") as out:
+    out.write(page)
+os.replace(page_path + ".new", page_path)
+
+print(f"built {page_path}")
+print(f"  program (WebAssembly)  {len(engine):>9,} bytes")
+print(f"  network                {len(network):>9,} bytes  {network_path}")
+print(f"  the whole page         {os.path.getsize(page_path):>9,} bytes")
+PYTHON

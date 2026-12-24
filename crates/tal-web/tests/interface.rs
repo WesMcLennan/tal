@@ -532,6 +532,75 @@ fn every_level_has_a_name_and_says_what_it_does() {
     assert!(answer().contains("no level 5"), "{}", answer());
 }
 
+#[test]
+fn each_level_gives_away_less_than_the_one_before_it() {
+    // Positions from two sample games between the middle levels, as long as
+    // neither side is winning. The judge scores every legal move by looking 4
+    // half-moves ahead. What a level gives away is the difference between the
+    // best move and the one it picks. This is a small version of the measurement
+    // described in `levels.rs`.
+    assert_eq!(load_network(&network_file()), 1);
+    let judge = |fen: &str| -> Vec<(String, i32)> {
+        set_position(fen);
+        score_moves(4).into_iter().map(|(uci, score)| (uci, as_number(score))).collect()
+    };
+    let best_of = |scores: &[(String, i32)]| scores.iter().map(|(_, score)| *score).max().unwrap();
+    let pick = |level: usize, seed: u32| {
+        assert_eq!(tal_level_move(level, 50_000, seed), 1, "{}", answer());
+        read_found(&answer()).uci
+    };
+
+    let mut positions = Vec::new();
+    for game in 0..2 {
+        tal_new_game();
+        for ply in 0..60 {
+            if tal_state() != 0 {
+                break;
+            }
+            play(&pick(1 + (ply as usize + game as usize) % 2, 1_000 * game + ply));
+            if ply % 3 == 2 && tal_state() == 0 {
+                positions.push(position());
+            }
+        }
+    }
+    let judged: Vec<(String, Vec<(String, i32)>)> = positions
+        .into_iter()
+        .map(|fen| {
+            let scores = judge(&fen);
+            (fen, scores)
+        })
+        .filter(|(_, scores)| best_of(scores).abs() < 500)
+        .collect();
+    assert!(judged.len() >= 10, "only {} positions to judge", judged.len());
+
+    let mut lost_per_move = Vec::new();
+    let mut lost_a_piece = Vec::new();
+    for (level, tries) in [(0, 40), (1, 40), (2, 20), (3, 2)] {
+        let (mut picks, mut lost, mut pieces) = (0, 0, 0);
+        for (fen, scores) in &judged {
+            set_position(fen);
+            for seed in 0..tries {
+                let uci = pick(level, seed);
+                let (_, score) = scores.iter().find(|(other, _)| *other == uci).unwrap();
+                let loss = (best_of(scores) - score).clamp(0, 1_000);
+                picks += 1;
+                lost += loss;
+                pieces += i32::from(loss >= 400);
+            }
+        }
+        lost_per_move.push(lost / picks);
+        lost_a_piece.push(100 * pieces / picks);
+    }
+    let seen = format!("centipawns lost per move {lost_per_move:?}, a piece lost on {lost_a_piece:?} of 100 moves");
+    for pair in lost_per_move.windows(2) {
+        assert!(pair[0] > pair[1], "{seen}");
+    }
+    // A casual player must be able to beat the first level.
+    assert!(lost_per_move[0] >= 120 && lost_a_piece[0] >= 10, "{seen}");
+    // And the last of the weakened ones must still be a real opponent.
+    assert!(lost_per_move[3] <= 40, "{seen}");
+}
+
 /// Plays a whole game of Tal against itself, one level for White and one for
 /// Black. Every move is also played on a board of `tal-core`, outside the
 /// interface, and the two must agree all the way to the end.
