@@ -1,0 +1,409 @@
+# One training run of tal-train.
+# The settings, the fixed parts of the recipe and the data together decide the
+# network, byte for byte. How the run was started, at the end, does not.
+
+# Settings
+seed = 1
+training_examples_asked_for = 50000000
+training_examples = 4462665
+validation_examples = 430293
+passes = 20
+batch = 16384
+batches_are_between = 16346 and 16347 examples
+block = 1048576
+learning_rate_first = 0.001
+learning_rate_last = 0.00001
+weight_decay = 0.01
+lambda = 1
+steps_per_pass = 273
+steps = 5460
+
+# Fixed parts of the recipe. They can only be changed in the program itself
+network = (768 -> 128) x 2 -> 1
+score_scale = 400
+start_w1 = random between -0.035 and 0.035
+start_b1 = random between 0 and 0.1
+start_w2 = random between -0.5 and 0.5
+start_b2 = 0
+optimiser = AdamW, weight decay on every weight
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 0.00000001
+weight_limit = 1.98 either way for W1, b1, W2
+learning_rate_curve = half a cosine wave, from the first step to the last
+examples_per_piece = 256, more if there would be over 64 pieces
+sums_side_by_side = 16
+terms_in_exp = 14
+
+# The data
+data_bytes = 156574656
+data_examples = 4892958
+data_examples_not_used = 0
+
+# The training part, from the start of the data file
+training_checksum = 8592c9a657855309 (FNV-1a, 64 bits)
+training_source_0 = 0 (artificial test data)
+training_source_1 = 0 (Lichess evaluations)
+training_source_2 = 0 (Tal self-play)
+training_source_3 = 4462665 (Stockfish-labelled)
+training_result_unknown = 0
+
+# The validation part, from the end of the data file
+validation_checksum = f8041eecd210e062 (FNV-1a, 64 bits)
+validation_source_0 = 0 (artificial test data)
+validation_source_1 = 0 (Lichess evaluations)
+validation_source_2 = 0 (Tal self-play)
+validation_source_3 = 430293 (Stockfish-labelled)
+validation_result_unknown = 0
+
+# How the run was started
+program = tal-train 0.2.0-dev
+program_commit = 7ab247900157375f2371acdb6f912b7bdc3a77f3
+program_checksum = 20958019d4f2d023 (FNV-1a, 64 bits)
+threads = 3
+data_file = pool-r1-reviewed.bin
+manifest = pool-r1-reviewed.bin.manifest.txt gives the same SHA-256 checksum as the data file has
+block_list = blocklist.bin (328096 positions, checksum b4dcd44c68435fb5): none of them is in the data
+validation_positions_also_trained_on = 0 of 430293
+validation_positions_one_move_before_trained_ones = 201 of 9780 looked at
+
+# Copy of pool-r1-reviewed.bin.manifest.txt: the notes on where the data file came from
+| [pool]
+| status: VALID
+| program: tal-data 0.2.0-dev
+| program commit: 60fd504f56cc4e3304351dc8c96ec9ee73ccc577
+| program file: tal-data-7ab2479
+| program sha256: 45dc4636aedae48e0e9745d72d35532b8b4764c281b2e82972e694009413ff9b
+| seed: 1
+| block-list file: blocklist.bin
+| block-list keys: 328096
+| block-list sha256: 3d57a69486c1e28348313c76b11dc219a8041592b69847386769dbc190b562c6
+| input files: 23
+| input 1: sf8-seed1014.bin
+| input 1 made by: tal-gen 0.2.0-dev selfplay, seed 1014
+| input 1 scored by: stockfish (id name Stockfish 19) at depth 8
+| input 1 bytes: 6992960
+| input 1 sha256: 80280b316662fd6e34c42965140d4d930f0da4b7ef787558efcee89177930491
+| input 1 manifest sha256: 3d5eef376c9f92e2f9692026788786718ecbb88d70e2b0fa57a1d3c23372a062
+| input 1 records: 218530
+| input 1 dropped, on the block-list: 0
+| input 1 dropped, repeats: 2333
+| input 1 repeats with a score over 100 centipawns away: 145
+| input 2: sf8-seed1015.bin
+| input 2 made by: tal-gen 0.2.0-dev selfplay, seed 1015
+| input 2 scored by: stockfish (id name Stockfish 19) at depth 8
+| input 2 bytes: 6970016
+| input 2 sha256: 0d33042585d8c9386d4721f8849248b713788c49e3b07cd8c6a750299e0602f3
+| input 2 manifest sha256: 3551514183b1c965340b623bc96689da2963bfec542a0195f5fa184fa0f4461a
+| input 2 records: 217813
+| input 2 dropped, on the block-list: 0
+| input 2 dropped, repeats: 3717
+| input 2 repeats with a score over 100 centipawns away: 241
+| input 3: sf6-seed2001.bin
+| input 3 made by: tal-gen 0.2.0-dev selfplay, seed 2001
+| input 3 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 3 bytes: 7119776
+| input 3 sha256: 8dff58a48b9e6cc80981163697d83666ae887cfdfc0ffd6f688c239297a90f28
+| input 3 manifest sha256: 04f808a352b417ea5d7b092ff96f2aeb1b623ac6376522e297722a4bd65b978d
+| input 3 records: 222493
+| input 3 dropped, on the block-list: 0
+| input 3 dropped, repeats: 4831
+| input 3 repeats with a score over 100 centipawns away: 440
+| input 4: sf6-seed2002.bin
+| input 4 made by: tal-gen 0.2.0-dev selfplay, seed 2002
+| input 4 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 4 bytes: 6938656
+| input 4 sha256: 648bf85845cb78d893a6f06b9002d445b28f35cd38b8b9549d926494cbc60410
+| input 4 manifest sha256: eec49b2dd35c20e2148aca39b052d6df22ddb4bd655d9e3e78f712e6fd85e6d6
+| input 4 records: 216833
+| input 4 dropped, on the block-list: 0
+| input 4 dropped, repeats: 5223
+| input 4 repeats with a score over 100 centipawns away: 533
+| input 5: sf6-seed2003.bin
+| input 5 made by: tal-gen 0.2.0-dev selfplay, seed 2003
+| input 5 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 5 bytes: 6986208
+| input 5 sha256: c3392b1b1a6fb73adaccb87ed2701f4f2d3ebb924180a829e5172957884e45b5
+| input 5 manifest sha256: faa7d84a09bd424e73aba9309ccbfcd9b61754c4f75ad5d9c29e24a4494404ef
+| input 5 records: 218319
+| input 5 dropped, on the block-list: 0
+| input 5 dropped, repeats: 5384
+| input 5 repeats with a score over 100 centipawns away: 457
+| input 6: sf6-seed2004.bin
+| input 6 made by: tal-gen 0.2.0-dev selfplay, seed 2004
+| input 6 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 6 bytes: 6938272
+| input 6 sha256: 33bdba430b273b7734c6f83a6f47f99a56985110cf9b3336497090aa5a11f31d
+| input 6 manifest sha256: 5fd0415491eadc9d67d278b5a2014c3df813bd109bf692fa1fd012e23b23a3cd
+| input 6 records: 216821
+| input 6 dropped, on the block-list: 0
+| input 6 dropped, repeats: 5730
+| input 6 repeats with a score over 100 centipawns away: 581
+| input 7: sf6-seed2005.bin
+| input 7 made by: tal-gen 0.2.0-dev selfplay, seed 2005
+| input 7 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 7 bytes: 7135520
+| input 7 sha256: bb0301d6e0d915f272033ac5fea3c1dfa499c2074f0268242fea234f1bc2ad3e
+| input 7 manifest sha256: 8c0a27f091983937f5d3826fa1bfa24de098e271fd8acfe52248227547049d4a
+| input 7 records: 222985
+| input 7 dropped, on the block-list: 0
+| input 7 dropped, repeats: 5890
+| input 7 repeats with a score over 100 centipawns away: 481
+| input 8: sf6-seed2006.bin
+| input 8 made by: tal-gen 0.2.0-dev selfplay, seed 2006
+| input 8 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 8 bytes: 6991616
+| input 8 sha256: c0c8154f4a1e687cab4314c370971c8541fd1fe65c02b89908a60d4fb98e167a
+| input 8 manifest sha256: 73a4dffe5b53690e5e10eafcbee6f6ef3e952dabfde0b4ad63137db9c00eb3ed
+| input 8 records: 218488
+| input 8 dropped, on the block-list: 0
+| input 8 dropped, repeats: 6720
+| input 8 repeats with a score over 100 centipawns away: 620
+| input 9: sf6-seed2007.bin
+| input 9 made by: tal-gen 0.2.0-dev selfplay, seed 2007
+| input 9 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 9 bytes: 6980832
+| input 9 sha256: 342a781aa2e6b72cab050447dd52c80790a4dd23076165f4fb91da3cc2ef3484
+| input 9 manifest sha256: 72ac23d95a35ecd33162abb66fa4ed666c6fddd505a22f5946f131127270a8ce
+| input 9 records: 218151
+| input 9 dropped, on the block-list: 0
+| input 9 dropped, repeats: 6778
+| input 9 repeats with a score over 100 centipawns away: 607
+| input 10: sf6-seed2008.bin
+| input 10 made by: tal-gen 0.2.0-dev selfplay, seed 2008
+| input 10 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 10 bytes: 7058016
+| input 10 sha256: 69447a81b7c4abd9237189c439946c7de928d15329c2270127f9af3340a3bd7a
+| input 10 manifest sha256: 0bdf0f48ecdc1ae913889625528f0f33287ce6649cc5495494bd848850df32b1
+| input 10 records: 220563
+| input 10 dropped, on the block-list: 0
+| input 10 dropped, repeats: 6816
+| input 10 repeats with a score over 100 centipawns away: 659
+| input 11: sf6-seed2009.bin
+| input 11 made by: tal-gen 0.2.0-dev selfplay, seed 2009
+| input 11 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 11 bytes: 7012000
+| input 11 sha256: 825c8d2522fefe94b57ae02c14082b48f3f7c0730f3d65b3f0fc4d51afd6aa8b
+| input 11 manifest sha256: 5cc788a33bb48060786d558e2bbd6674955df31a8a818fcd7fd823f2eae82111
+| input 11 records: 219125
+| input 11 dropped, on the block-list: 0
+| input 11 dropped, repeats: 7288
+| input 11 repeats with a score over 100 centipawns away: 679
+| input 12: sf6-seed2010.bin
+| input 12 made by: tal-gen 0.2.0-dev selfplay, seed 2010
+| input 12 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 12 bytes: 7063456
+| input 12 sha256: ba844eb07129dffafea4c144281c24785fea9bbab66ca1225b62d71522ff2188
+| input 12 manifest sha256: bb074e4f128de96dd9ef3738029a1cf845289c341a0924ee526f32b22dc3ce01
+| input 12 records: 220733
+| input 12 dropped, on the block-list: 0
+| input 12 dropped, repeats: 7480
+| input 12 repeats with a score over 100 centipawns away: 680
+| input 13: sf6-seed2011.bin
+| input 13 made by: tal-gen 0.2.0-dev selfplay, seed 2011
+| input 13 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 13 bytes: 6992640
+| input 13 sha256: 940c744f4fbe21300bbd7cecb159f0e4b0353b7018cdb87a64a88bdf74a1c84b
+| input 13 manifest sha256: 663913c4e24dcb1cca3b948b5b927bc0a1f7632282a4c61b02e5aa983ca86db0
+| input 13 records: 218520
+| input 13 dropped, on the block-list: 0
+| input 13 dropped, repeats: 7654
+| input 13 repeats with a score over 100 centipawns away: 681
+| input 14: sf6-seed2012.bin
+| input 14 made by: tal-gen 0.2.0-dev selfplay, seed 2012
+| input 14 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 14 bytes: 7093696
+| input 14 sha256: 106fa8415d4bd3ef92eb53b11b1841202715f9fae1d101a67c5e6f5c6450f030
+| input 14 manifest sha256: fcd640a9be52167c4523dcaf009d31eb6cfd30046dd7bd887fe196053eaa2ac8
+| input 14 records: 221678
+| input 14 dropped, on the block-list: 0
+| input 14 dropped, repeats: 7823
+| input 14 repeats with a score over 100 centipawns away: 559
+| input 15: sf6-seed2013.bin
+| input 15 made by: tal-gen 0.2.0-dev selfplay, seed 2013
+| input 15 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 15 bytes: 7074496
+| input 15 sha256: c26f32a05f91b3d477a3bfcd7b0ff99383866c6906f94020abcc912b3f5ecd7b
+| input 15 manifest sha256: 4c3feec63baf8dc5ae419272ecfcba7537afdd96360d9d276b2c43c081a483ea
+| input 15 records: 221078
+| input 15 dropped, on the block-list: 0
+| input 15 dropped, repeats: 7746
+| input 15 repeats with a score over 100 centipawns away: 662
+| input 16: sf6-seed2014.bin
+| input 16 made by: tal-gen 0.2.0-dev selfplay, seed 2014
+| input 16 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 16 bytes: 7151840
+| input 16 sha256: 36ec91f7c67c17f2ebcbc0f0cef7d366b0ec0cb5ba4adff986c464057baf6911
+| input 16 manifest sha256: 67397d34ca354f31fc6e8d921e269b6d5a92b452e8405bf99a6f340774986d6b
+| input 16 records: 223495
+| input 16 dropped, on the block-list: 0
+| input 16 dropped, repeats: 8180
+| input 16 repeats with a score over 100 centipawns away: 578
+| input 17: sf6-seed2015.bin
+| input 17 made by: tal-gen 0.2.0-dev selfplay, seed 2015
+| input 17 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 17 bytes: 7056288
+| input 17 sha256: e90c496d1879d1be2a7931ff7b71fb5e79de5d8755179805002fe14704e4d822
+| input 17 manifest sha256: d744ffffd705044aed015adb246c5855f2707fcbebeb64fc06a15f169be3c0a4
+| input 17 records: 220509
+| input 17 dropped, on the block-list: 0
+| input 17 dropped, repeats: 7981
+| input 17 repeats with a score over 100 centipawns away: 617
+| input 18: sf6-seed2016.bin
+| input 18 made by: tal-gen 0.2.0-dev selfplay, seed 2016
+| input 18 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 18 bytes: 6951008
+| input 18 sha256: 72c910fb322d70038c5d2e659cddc74014f04ea56648c4228339bde9c4a984e4
+| input 18 manifest sha256: 7cae3ec6f26f0521b928bb9542295bc473185e93cd40939710d6ee940a3e88a9
+| input 18 records: 217219
+| input 18 dropped, on the block-list: 0
+| input 18 dropped, repeats: 8225
+| input 18 repeats with a score over 100 centipawns away: 609
+| input 19: sf6-seed2017.bin
+| input 19 made by: tal-gen 0.2.0-dev selfplay, seed 2017
+| input 19 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 19 bytes: 7009728
+| input 19 sha256: 79eb2de4e20f79b33ea9632240b14589ff602c21770ff79f291c80369fca4de3
+| input 19 manifest sha256: 553d0fba51ae66065c5baa3f08170f2a47eb97b54785a7bd18f7addd6bcd1b86
+| input 19 records: 219054
+| input 19 dropped, on the block-list: 0
+| input 19 dropped, repeats: 8091
+| input 19 repeats with a score over 100 centipawns away: 614
+| input 20: sf6-seed2018.bin
+| input 20 made by: tal-gen 0.2.0-dev selfplay, seed 2018
+| input 20 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 20 bytes: 7053024
+| input 20 sha256: 13aedd7a3e854f0cc15962d28943840c862165b90108db608e421efcdc24fdf1
+| input 20 manifest sha256: 4c6b8c851b37b38eac9bdf3cd30d037a633075a593fb33115862518a5ff180a0
+| input 20 records: 220407
+| input 20 dropped, on the block-list: 0
+| input 20 dropped, repeats: 8880
+| input 20 repeats with a score over 100 centipawns away: 693
+| input 21: sf6-seed2019.bin
+| input 21 made by: tal-gen 0.2.0-dev selfplay, seed 2019
+| input 21 scored by: stockfish (id name Stockfish 19) at depth 6
+| input 21 bytes: 7106816
+| input 21 sha256: 8c159607b907a16d54f6083335a791a499653816d1123a007cb8f57b835273ae
+| input 21 manifest sha256: 46c6131f91d9531498899afe0adc013ff343aed337ad232aaae2fce971df4757
+| input 21 records: 222088
+| input 21 dropped, on the block-list: 0
+| input 21 dropped, repeats: 9583
+| input 21 repeats with a score over 100 centipawns away: 815
+| input 22: sf8-seed1012.bin
+| input 22 made by: tal-gen 0.2.0-dev selfplay, seed 1012
+| input 22 scored by: stockfish (id name Stockfish 19) at depth 8
+| input 22 bytes: 7008576
+| input 22 sha256: 3f210d0f530dc524e0b00e8696446a0ebe05bc8533c1d77ddcc179dcfe14435e
+| input 22 manifest sha256: c8898957c0f899d586f6a97a522f0f0171be01611c825eaed56ec07da5fbffdb
+| input 22 records: 219018
+| input 22 dropped, on the block-list: 0
+| input 22 dropped, repeats: 8789
+| input 22 repeats with a score over 100 centipawns away: 610
+| input 23: sf8-seed1013.bin
+| input 23 made by: tal-gen 0.2.0-dev selfplay, seed 1013
+| input 23 scored by: stockfish (id name Stockfish 19) at depth 8
+| input 23 bytes: 7004960
+| input 23 sha256: 9f52945f3c7ca082d74aa9f60a557f14a5e28a553770283b4240361e46ca1949
+| input 23 manifest sha256: a3ab7bce796e1c662259d7971087c8f9a5b8f16424ae6ba31e76c277cb6724c5
+| input 23 records: 218905
+| input 23 dropped, on the block-list: 0
+| input 23 dropped, repeats: 8725
+| input 23 repeats with a score over 100 centipawns away: 703
+| records in all inputs: 5052825
+| dropped in all, on the block-list: 0
+| dropped in all, repeats: 159867
+| repeats in all with a score over 100 centipawns away: 13264
+| records scored by Tal itself, source 2: 0
+| records scored by Stockfish, source 3: 4892958
+| records with White to move: 2456152
+| records with Black to move: 2436806
+| records in which the side to move lost: 2013678
+| records in which the side to move drew: 896228
+| records in which the side to move won: 1983052
+| validation set, inputs kept apart for it: sf8-seed1014.bin, sf8-seed1015.bin
+| validation set, records at the end: 430293
+| validation set, sha256 of these records: be984eae989df7e68fef6d8be9f9e1b6f791795e95abec577a419b8a65d2c2c5
+| pool file: pool-r1-reviewed.bin
+| records: 4892958
+| bytes: 156574656
+| sha256: d4428229249543038a228704924758795ad7c94d74d992ba1edca76e66e26332
+
+# Copy of MANIFEST.txt: notes about the whole folder, which may tell of other files too
+| # Training data on this laptop (the data/ folder is not in git)
+|
+| ## Block-list of test-opening positions
+| file:      data/blocklist.bin
+| sha256:    3d57a69486c1e28348313c76b11dc219a8041592b69847386769dbc190b562c6
+| made by:   tal-data (branch p2-data, commit 8bbc7e6, after its review), program
+|            sha256 b1cdd8c0141cc090be0bf5376cc482515c8028ac8b569bb98106f8267b766985
+| from:      openings/8moves_v3.pgn: 34,700 games, 589,900 positions, 164,195
+|            different positions, 328,096 keys (every position and its mirror
+|            image: the same position with the colours swapped, which looks the
+|            same to the network)
+| checked:   all 811 saved match games' openings are on the list
+| made:      24 December 2026, 07:38; in use from the batch with seed 1009 on
+|
+| The FIRST list (data/blocklist-old-no-mirrors.bin, sha256 f324b590..., made
+| 24 December 05:40 by tal-data at 53043ea) had the 164,195 positions but not
+| their mirror images. A reviewer found the gap. The batches with seeds 1001 to
+| 1008 were made with it. Checked against the new list (tal-data stats): seeds
+| 1001 to 1007 hold 5 records in 1,628,073 that are mirror images of test
+| positions (1 in seed 1004, 4 in seed 1006; seed 1008 holds none). Those records in seed
+| 1008, are dropped when the pool is built; the pool step applies the new list
+| again and counts what it drops.
+|
+| ## Self-play positions scored by Stockfish (source 3)
+| folder:    data/selfplay/   one file per seed, each with its own manifest
+| made by:   scripts/gen-selfplay-chain.sh, started 24 December 2026, 05:42
+| program:   tal-gen (branch p2-gen, commit 36199e1, BEFORE its review), sha256
+|            af9c0729bd1ad70ff08f2171d58a3be399a4f1cc6e01bae7ceb25e4329ed0475
+| settings:  3,000 games a batch, seeds from 1001 up, 5,000 positions searched
+|            per move, hand-typed evaluation, v0.1.0 search, 8 random opening
+|            half-moves, block-list on; every saved position scored again by
+|            Stockfish 19 (full strength, one thread, 16 MB) at depth 8
+| seeds 1001 to 1011 (2.55 million positions) were made by this program.
+|
+| From seed 1012 on (started 24 December 2026, 08:30) the program is tal-gen
+| from branch p2-gen at commit 8ae39b4, AFTER its review, sha256
+| d6012de698970b89715e04af957ba94205b6ba0268b312202b6fdba70168745a, with the
+| same settings. What the review changed in the data: a position is now also
+| left out if Stockfish's best move there is a capture or a promotion, and the
+| program leaves out mirror images of test positions by itself. (Positions that
+| Stockfish scores as mate or beyond 2,000 centipawns were already left out
+| before.) An audit on 24 December played 30 games of seed 1005 with both
+| programs: 2,355 records with the older one, 2,216 with the new one; all 139
+| extra records are positions where Stockfish's best move is a capture (134)
+| or a promotion (5). The fixer compared old and new
+| on the same games: the new file is the old one minus those positions, so the
+| older batches hold extra positions with noisier scores, not wrong ones. Which
+| batches go into a network's training is chosen by the loss on held-out
+| batches made by the reviewed program (see nets/README.md).
+|
+| Known limit of every batch: Stockfish is told the real 50-move counter and
+| lowers its score as the counter grows; the network cannot see the counter.
+| About 8% of positions have a counter of 20 or more (scores there are about
+| 0.7 to 0.9 of what they would be). Left as it is for round 1.
+|
+| ## Grandmaster games for an exam (NOT training data)
+| file:      data/lichess-broadcast/lichess_db_broadcast_2026-11.pgn.zst
+| from:      https://database.lichess.org/broadcast/lichess_db_broadcast_2026-11.pgn.zst
+| size:      23,066,630 bytes
+| sha256:    b6803dbb689344ada45fd0562a4f921a0b344596918774a1dddc09503977812d
+|            (the same value Lichess publishes in its sha256sums.txt)
+| licence:   CC BY-SA 4.0 (Lichess tournament broadcasts, November 2026)
+| fetched:   24 December 2026, 07:35
+| use:       an exam only: Tal chooses a move in positions from games between
+|            grandmasters, and Stockfish says how much worse Tal's move is than
+|            the move played. It is not used for training, so the share-alike
+|            licence does not reach any network. The file is not in git.
+|
+| ## Self-play positions scored at depth 6 (from 24 December 2026, about 09:20)
+| files:     data/selfplay/sf6-seed<N>.bin, seeds from 2001 up
+| program:   the reviewed tal-gen (p2-gen at 8ae39b4, sha256 d6012de6...), same
+|            settings as above except that Stockfish scores at depth 6.
+| why:       docs/research/nnue-training-practice.md: depth 6 gives about twice
+|            the positions per hour, and at this size more positions help more
+|            than deeper scores. That is a published finding from other engines
+|            and a small test here, not yet a result of ours.
+| The reviewed program's depth-8 batches are seeds 1012 to 1015. Two of them
+| (1014 and 1015) are kept out of all training as the check set.

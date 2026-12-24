@@ -1,0 +1,43 @@
+# Training log of tal-train: one line for each pass over the training examples.
+# The loss says how far the answers are from the teacher's: 0 is perfect, lower is better.
+#   training_loss    average over the pass, taken while the weights were changing
+#   validation_loss  after the pass, on the examples set aside at the end of the data file
+#   examples/s and seconds are for the training only, without the validation
+#   learning_rate    at the last step of the pass
+# Compare losses only with losses for the same examples and the same lambda (1). Lambda decides what counts as the right answer
+# Program: tal-train 0.2.0-dev, commit 7ab247900157375f2371acdb6f912b7bdc3a77f3, file checksum 20958019d4f2d023
+# Training on 6,921,668 examples from the start of the data file. That is all there are: 50,000,000 were asked for, but the file has no more besides the validation examples.
+# Validation on 430,293 examples from the end of the data file. They are the validation set that its manifest names.
+# Examples that do not say how the game ended: 0 of 6,921,668 for training, 0 of 430,293 for validation. They use the score alone, whatever lambda is.
+# Of the 430,293 validation examples, 0 (0.0%) show the network a position that is in the training part too
+# Of 9,780 that were looked at more closely, 236 (2.4%) are one move away from a position in the training part
+# Manifest: pool-r1-all.bin.manifest.txt gives the same SHA-256 checksum as the data file has
+# Block-list: blocklist.bin (328096 positions, checksum b4dcd44c68435fb5): none of them is in the data
+# Threads: 3
+# For comparison, the validation loss of two simple ways of scoring:
+#   always answering "equal"         0.05373224
+#   the hand-typed evaluation        0.01516353
+pass  training_loss  validation_loss  examples/s   seconds  learning_rate
+   0              -       0.05376118           -         -              -
+   1     0.00931231       0.00717723      968717       7.1    0.000993913
+   2     0.00662316       0.00677026      779697       8.9    0.000975786
+   3     0.00617542       0.00650711      873180       7.9    0.000946066
+   4     0.00592930       0.00638474     1024723       6.8    0.000905485
+   5     0.00578018       0.00629716      909014       7.6    0.000855042
+   6     0.00566979       0.00625592      867927       8.0    0.000795980
+   7     0.00555419       0.00619940      887278       7.8    0.000729752
+   8     0.00544491       0.00609192      881904       7.8    0.000657990
+   9     0.00536466       0.00607375      874926       7.9    0.000582460
+  10     0.00529963       0.00601745      862598       8.0    0.000505023
+  11     0.00523956       0.00598935     1035529       6.7    0.000427585
+  12     0.00518524       0.00596237     1006073       6.9    0.000352054
+  13     0.00513445       0.00591148      870268       8.0    0.000280289
+  14     0.00508938       0.00587006      881426       7.9    0.000214057
+  15     0.00505073       0.00586640      887578       7.8    0.000154990
+  16     0.00501976       0.00586157      884315       7.8    0.000104542
+  17     0.00499420       0.00583486      889410       7.8    0.000063955
+  18     0.00497442       0.00582969     1037463       6.7    0.000034228
+  19     0.00496152       0.00582583     1044011       6.6    0.000016095
+  20     0.00495447       0.00582516     1047640       6.6    0.000010000
+# Lowest validation loss: 0.00582516 after pass 20
+# Finished after 20 passes

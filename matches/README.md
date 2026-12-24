@@ -200,6 +200,37 @@ above and change none of its rules.
 - **The `bench` total** is checked by `scripts/run-net-experiment.sh` itself. If
   it is not v0.1.0's, no match starts.
 
+- **Added by the main chat on 24 December 2026, before the first game of any
+  network.** An audit of the scripts that night found points the plan leaves
+  open. These notes make the plan's reading stricter or clearer. None makes a
+  pass easier.
+  - *The teacher is also the outside opponent.* The last match of an attempt is
+    played against Stockfish 19, which also gave the training scores. So it is
+    not a wholly independent judge of the network.
+  - *Which interval counts.* Where two 95% intervals are printed for a match
+    (the referee's and our script's), the more cautious one, with the lower
+    lower end, decides whether "training made Tal stronger" may be said.
+  - *Words for a test that runs out.* If the 4,000 games are used up without a
+    decision, the result is "not shown to be better": never "no better" and
+    never "worse". With so few games a network that is really 10 Elo better
+    passes only about 4 times in 10 (simulations in the audit), so a miss is
+    weak evidence.
+  - *Kept is not shown.* "Kept" means the sequential test said PASS and was
+    clean. Only the confirmation match's interval allows the sentence "training
+    made Tal stronger".
+  - *An attempt that ends without a verdict* (an unclean trial, a held PASS, a
+    spoiled match) stays without one. Whether the same network may then be
+    tested again under a new number is NOT decided here. The auditors' proposal
+    is saved as `docs/proposals/plan-open-points-2026-12-24.patch` for the
+    owner. Until that is decided, such a network does not play again.
+  - *How attempt 1's network was chosen* is written in `nets/README.md`: three
+    training runs, lowest validation loss, fixed before any game.
+- **Order of play on the night of 24 December 2026.** The remaining fast ladder
+  levels of v0.1.0 first, then v0.2 steps 0 to 2, then the network's attempt 1,
+  then the slow ladder match, then v0.2 steps 3 to 5
+  (`scripts/run-night-chain.sh`). The order is not a match setting: every
+  match uses its own frozen builds, its own seed and the same test openings.
+
 ## Matches with a neural network
 
 An engine plays with a neural network if its options contain
