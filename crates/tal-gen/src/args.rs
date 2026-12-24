@@ -221,9 +221,9 @@ SETTINGS THAT MUST BE GIVEN
                         if the file is already there, the program stops.
   --games <number>      How many games to play.
   --seed <number>       The starting number for all random choices. The same
-                        seed and settings always give the same file. Use a
-                        new seed for every batch: the same seed again makes
-                        the same games again.
+                        seed, settings and version of Tal always give the same
+                        file. Use a new seed for every batch: the same seed
+                        again makes the same games again.
   --blocklist <file>    The list of positions that must never be used for
                         training, because Tal is tested on them. Made with
                         'tal-data blocklist'.
@@ -249,7 +249,8 @@ SCORES FROM ANOTHER ENGINE (called a label engine)
                         {SCORE_LIMIT} centipawns are dropped. One copy is started per
                         thread. It is spoken to in UCI, told to use one thread
                         and {LABEL_HASH_MB} MB of memory, and to forget everything before
-                        each game.
+                        each game. Its name and version go into the manifest,
+                        because another version gives other scores.
   --label-depth <number>
                         How many half-moves ahead it searches each position.
                         Must be given with --label-engine.
