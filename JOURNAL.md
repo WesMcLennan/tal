@@ -365,8 +365,15 @@ made. What they found:
   network cannot see the counter. Late in the count (80 single turns or more) the
   scores in the newest practice games were only about half as large as they should
   be. It matters more since the network plays the practice games itself (since today): 12% to 13% of those positions have a count of 20 or more, against 5% to
-  6% before. From this evening on, Stockfish is told that the counter is 0.
-  Networks 1 and 2 were trained on scores with this flaw.
+  6% before. Now Stockfish is told that the counter is 0. I then asked
+  Stockfish again about 600 late positions of the first new batch. Half of the saved
+  scores were within 0.6 points of 100 of the new answer, nine in ten within 2.7. In
+  the last old batch it was 4.1 and 12.3. Networks 1 and 2 were trained on scores
+  with this flaw.
+- **A wrong conclusion, caught the same day.** A study said that the network's own
+  practice games do a little harm in training. Its second reader found that this
+  trial had been given only half as many different games as the others. With equally
+  many games the harm was gone. What helps is more positions from more games.
 - **Messages lost.** One run of the data program this morning wrote its messages
   nowhere, because the main chat started it without a log file. The data itself is
   complete, and each batch has its own record.
