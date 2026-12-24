@@ -73,7 +73,7 @@ Rules that apply to every part:
 | `crates/build-commit.rs` | Build script shared by the four tools: finds the git commit they are built from, for their manifests | yes |
 | `data/` | Downloads and training records (many GB) | no |
 | `training/<run>/` | One folder per training run: `config.txt`, `log.txt` kept; checkpoints not | partly |
-| `nets/` | Finished networks (`.talnet`, about 197 KB each) and `nets/README.md` | yes |
+| `nets/` | Finished networks (`.talnet`, 197,420 bytes each in the big form, see 3.5) and `nets/README.md` | yes |
 
 (changed 24 December 2026: the rows for `net_eval.rs`, `tal-exam` and
 `build-commit.rs` are new, because the files are; `tal-data` also joins Tal's own
@@ -150,7 +150,12 @@ right. Anything faster must give identical numbers, proven by a test.
 
 ### 3.5 File format (`.talnet`)
 
-Little-endian. Total 197,420 bytes.
+A network file has one of two forms. The first 8 bytes say which one, and
+everything that loads a network reads both. (changed 24 December 2026: the small
+form is new. The big form is as it was.) Numbers are little-endian, which means
+that the lowest byte comes first.
+
+**The big form: 197,420 bytes.** `tal-train export` writes it.
 
 | Bytes | Content |
 |---|---|
@@ -162,9 +167,47 @@ Little-endian. Total 197,420 bytes.
 | 4 | `b2` as `i32` |
 | 8 | `u64` checksum: FNV-1a (64-bit) of every byte before it |
 
-`Network::from_bytes` rejects: wrong length, wrong text, any header number it
-does not expect, a wrong checksum, and any network that fails 3.6. Reading and
-writing both live in `nnue.rs`, with a round-trip test.
+**The small form: about half of that.** `tal-train shrink` makes it from the big
+one. It holds the same network. Nothing is rounded.
+
+| Bytes | Content |
+|---|---|
+| 8 | the text `TALNET02` |
+| 4 x 6 | the same six numbers as in the big form |
+| 736 x 128 | `W1`, one byte (`i8`) for each number, input by input, without the 32 inputs that can never be on |
+| 128 | `b1`, one byte for each number |
+| 2 x 128 | `W2`, one byte for each number: the "us" half, then the "them" half |
+| 4 | `b2` as `i32` |
+| 2 x n | the list: the n numbers that do not fit into one byte, as `i16` |
+| 8 | the checksum, as in the big form |
+
+- **How the list works.** One byte holds a whole number from -128 to 127. Here
+  only -127 to 127 are numbers. -128 is a mark that says "this one is in the
+  list". The first mark belongs to the first number in the list, the second mark
+  to the second number, and so on. (A number that really is -128 goes into the
+  list too.) So the list does not have to say where its numbers belong, and the
+  file does not have to say how long the list is.
+- **The size** is 94,636 bytes and 2 more for every number in the list. For
+  `tal-r1-a1` that makes 95,420 bytes (392 in the list), for `tal-r2-a2` 97,102
+  (1,233 in the list).
+- **The inputs that can never be on** are pawns on the first and last rank: 8
+  squares x 2 ranks x 2 sides = 32. There is no such position, and
+  `Position::from_fen` refuses one.
+- **"The same network"** therefore means: the 94,593 numbers that a position can
+  use are the same, so every position gets the same score. The other 4,096 are
+  never used. They are 0 after a small file was read.
+
+`Network::from_bytes` rejects: a wrong text, a wrong length, any header number it
+does not expect, a wrong checksum, and any network that fails 3.6. In a small
+file, the list must also have exactly as many numbers as there are marks, and it
+must not hold a number that fits into one byte. So there is only one right small
+file for a network, and nothing in a file is ever ignored. Reading and writing
+both live in `nnue.rs`. The tests are there and in
+`crates/tal-core/tests/net_file.rs`.
+
+**Which file was loaded?** The two files of one network have different checksums.
+Tal prints the checksum at the end of the file that it loaded (4.3), so a log
+shows which of the two it was. `nets/README.md` lists both.
 
 ### 3.6 Why nothing can overflow
 
@@ -247,6 +290,9 @@ two builds are compiled with different settings).
   quietly run with the wrong evaluation; a dead engine is loud, a wrong one is
   not.
 - After a successful load: `info string evaluation: network <path>, checksum <hex>`.
+  This is the checksum at the end of the file, so it tells the big and the small
+  file of one network apart (3.5; changed 24 December 2026: there was only one
+  form before).
   A second line, `info string WARNING: this network is slow, because …`,
   follows if an output weight is above 128: the scores are right, but the quick
   way of adding them up could overflow, so the slow one is used. The trainer's
@@ -628,6 +674,11 @@ anybody noticing)
   the network was trained on artificial data, the file's name must begin with
   `ARTIFICIAL-`, or it is not written. (changed 24 December 2026: the numbers
   for the record and the guard against test networks are new)
+- **Shrink:** `tal-train shrink --net <file> --out <file>` writes the small form
+  of a network file (3.5). It reads the new file back from the disk and compares
+  every number that a position can use with the old file. If one is different, it
+  fails. `scripts/build-web.sh` uses it for the play page. (changed 24 December
+  2026: new)
 - **Check:** `tal-train check-net` compares every number in the file with its
   trained weight. Then it scores the validation positions in three ways: (a)
   decimals with the trained weights, (b) decimals with the rounded weights, (c)
@@ -646,7 +697,9 @@ anybody noticing)
 
 1. `feature_index`: 768 different values per point of view; mirror rule holds.
 2. File format: write then read gives the same network; a changed byte, wrong
-   length or wrong header is rejected.
+   length or wrong header is rejected. The same for the small form, which must
+   also give the same scores as the big one (changed 24 December 2026: the small
+   form is new).
 3. Mirror test: a position and its mirror image get the same score, with a
    random network, through both `Network::evaluate` and `NetEval`.
 4. `NetEval` equals `Network::evaluate` on random walks (4.2).

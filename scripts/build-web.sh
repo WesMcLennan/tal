@@ -37,8 +37,19 @@ fi
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128 -C strip=symbols" \
     cargo build -p tal-web --release --target "$TARGET" --target-dir target --offline --quiet
 
+# The page gets the small form of the network file: the same network, so the same
+# moves, in about half the bytes (docs/phase2-design.md, 3.5). tal-train makes it. It
+# compares the two files number by number and stops everything here with an error if
+# they do not hold the same network. The new file goes into a folder of its own, which
+# is deleted at the end. It keeps the old name, because the page shows it.
+WORK="$(mktemp -d target/build-web.XXXXXX)"
+trap 'rm -r "$WORK"' EXIT
+SMALL_NETWORK="$WORK/$(basename "$NETWORK")"
+cargo run -p tal-train --release --target-dir target --offline --quiet -- \
+    shrink --net "$NETWORK" --out "$SMALL_NETWORK" > /dev/null
+
 mkdir -p web/dist
-python3 -I - "target/$TARGET/release/tal_web.wasm" "$NETWORK" web/play.html web/dist/tal-play.html <<'PYTHON'
+python3 -I - "target/$TARGET/release/tal_web.wasm" "$SMALL_NETWORK" web/play.html web/dist/tal-play.html <<'PYTHON'
 import base64, os, re, sys
 
 engine_path, network_path, template_path, page_path = sys.argv[1:]
@@ -70,6 +81,6 @@ os.replace(page_path + ".new", page_path)
 
 print(f"built {page_path}")
 print(f"  program (WebAssembly)  {len(engine):>9,} bytes")
-print(f"  network                {len(network):>9,} bytes  {network_path}")
+print(f"  network                {len(network):>9,} bytes  {name}, small form")
 print(f"  the whole page         {os.path.getsize(page_path):>9,} bytes")
 PYTHON

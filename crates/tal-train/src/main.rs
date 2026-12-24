@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use tal_core::nnue::FILE_BYTES;
+use tal_core::nnue::{FILE_BYTES, SMALL_FILE_BYTES};
 use tal_data::console::{print, remark};
 use tal_data::say;
 use tal_data::sha256::sha256;
@@ -23,15 +23,16 @@ use tal_train::flags::Flags;
 use tal_train::log::grouped;
 use tal_train::manifest::Manifests;
 use tal_train::settings::Given;
+use tal_train::shrink::shrink;
 use tal_train::train::{self, Options};
 use tal_train::validation::{how_to_compare, Baselines};
 
 const HELP: &str = "\
 tal-train: trains Tal's neural network (see docs/phase2-design.md, section 6)
 
-The usual order:  train, then export, then check-net.  baseline and
-make-test-data stand on their own.  The log of a finished run names the pass
-with the lowest validation loss.
+The usual order:  train, then export, then check-net.  shrink makes a smaller
+file of a finished network.  baseline and make-test-data stand on their own.
+The log of a finished run names the pass with the lowest validation loss.
 
 tal-train train --data <file> --run <folder> --seed <number>
                 --blocklist <file> [more settings]
@@ -99,6 +100,13 @@ tal-train check-net --checkpoint <file> --net <file.talnet> --data <file>
     no use anyway.
       --threads <count>    default: one for every processor core
 
+tal-train shrink --net <file.talnet> --out <file.talnet>
+    Writes the same network into a new file of about half the size. Nothing is
+    rounded. The new file is read back, and unless every number that a position
+    can use is the same as in the old file, this fails. Tal plays exactly the
+    same moves with either file. The two have different checksums, so what Tal
+    prints when it loads a network says which of them it was.
+
 tal-train baseline --data <file>
     Prints the validation loss of the old hand-typed evaluation, to compare a
     network with, and that of always answering \"equal\". As with train, the
@@ -157,6 +165,7 @@ fn run(words: &[String]) -> Result<(), Trouble> {
         "train" => train_command(rest),
         "export" => export_command(rest),
         "check-net" => check_command(rest),
+        "shrink" => shrink_command(rest),
         "baseline" => baseline_command(rest),
         "make-test-data" => test_data_command(rest),
         other => Err(Trouble::Usage(format!("there is no command '{other}'"))),
@@ -238,6 +247,26 @@ fn export_command(words: &[String]) -> Result<(), Trouble> {
         Ok(())
     };
     export().map_err(Trouble::Failed)
+}
+
+fn shrink_command(words: &[String]) -> Result<(), Trouble> {
+    let flags = Flags::read(words, &["--net", "--out"], &[]).map_err(Trouble::Usage)?;
+    let net = flags.path("--net").map_err(Trouble::Usage)?;
+    let out = flags.path("--out").map_err(Trouble::Usage)?;
+    let done = shrink(&net, &out).map_err(Trouble::Failed)?;
+
+    let (old, new) = (done.before.to_bytes(), done.after.to_bytes());
+    say!("Wrote {} ({} bytes)", out.display(), grouped(new.len() as u64));
+    say!("  checksum         {:016x}", done.after.file_checksum());
+    say!("  sha256           {}", sha256(&new));
+    say!("It was made from {} ({} bytes)", net.display(), grouped(old.len() as u64));
+    say!("  checksum         {:016x}", done.before.file_checksum());
+    say!("  sha256           {}", sha256(&old));
+    say!("It was read back from the disk. All {} numbers that a position can use", grouped(done.compared));
+    say!("are the same in both files, so Tal plays exactly the same moves with either.");
+    let in_full = (new.len() - SMALL_FILE_BYTES) / 2;
+    say!("{} of them do not fit into one byte. The new file has those in full.", grouped(in_full as u64));
+    Ok(())
 }
 
 fn check_command(words: &[String]) -> Result<(), Trouble> {

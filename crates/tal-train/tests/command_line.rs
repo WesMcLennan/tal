@@ -161,7 +161,7 @@ fn a_wrong_command_line_is_refused_with_code_2() {
     let _turn = one_at_a_time();
     let folder = TempFolder::new("usage");
     let help = succeeds(&folder, "help");
-    for command in ["train", "export", "check-net", "baseline", "make-test-data"] {
+    for command in ["train", "export", "check-net", "shrink", "baseline", "make-test-data"] {
         assert!(help.contains(&format!("tal-train {command} ")), "{command} is not in the help");
     }
     assert_eq!(succeeds(&folder, "--help"), help);
@@ -187,6 +187,9 @@ fn a_wrong_command_line_is_refused_with_code_2() {
         ("export --run r", "--out is missing"),
         ("check-net --run r --data d", "--net is missing"),
         ("check-net --run r --net ARTIFICIAL-a.talnet", "--data is missing"),
+        ("shrink --net ARTIFICIAL-a.talnet", "--out is missing"),
+        ("shrink --out ARTIFICIAL-a.talnet", "--net is missing"),
+        ("shrink --net a.talnet --out b.talnet --run r", "'--run' is not known"),
         ("baseline", "--data is missing"),
         ("baseline --data d --val 0", "--val"),
         ("make-test-data --out d --count 5", "--seed is missing"),
@@ -247,6 +250,26 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
     let engine = check.lines().find(|line| line.contains("this is what will play")).unwrap();
     let engine: f64 = engine.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert!(engine < start / 25.0, "the exported network has a loss of {engine}");
+
+    // The small form of the file: the same network, so the same scores and the
+    // same losses in every digit.
+    let shrink = succeeds(&folder, "shrink --net ARTIFICIAL-run.talnet --out ARTIFICIAL-small.talnet");
+    let small_bytes = fs::read(folder.path("ARTIFICIAL-small.talnet")).unwrap();
+    let small = Network::from_bytes(&small_bytes).unwrap();
+    assert_eq!(small, network.in_small_form());
+    for file in [&bytes, &small_bytes] {
+        let label = checksum(&file[..file.len() - 8]);
+        let facts = [sha256(file), format!("{label:016x}"), format!("({} bytes)", grouped(file.len() as u64))];
+        assert!(facts.iter().all(|fact| shrink.contains(fact)), "{facts:?} should all be in {shrink}");
+    }
+    assert!(shrink.contains("All 94,593 numbers that a position can use"), "{shrink}");
+    let line = "check-net --run run --net ARTIFICIAL-small.talnet --data data.bin --threads 2";
+    let the_big_one = "All 98,689 numbers in the file";
+    assert_eq!(succeeds(&folder, line), check.replace(the_big_one, "All 94,593 numbers in the file"));
+    // What is there already is never overwritten.
+    let error = fails(&folder, 1, "shrink --net ARTIFICIAL-run.talnet --out ARTIFICIAL-small.talnet");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(fs::read(folder.path("ARTIFICIAL-small.talnet")).unwrap(), small_bytes);
 
     // And the engine, using nothing but the file, sees who is a queen up.
     let score = |fen: &str| network.evaluate(&Position::from_fen(fen).unwrap());
