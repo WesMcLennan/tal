@@ -6,6 +6,9 @@
 #               both off, with the network on both sides
 #   ladder      the candidate against Stockfish 19 set to 2200, then upwards
 #               for as long as it scores above 70%
+#   pair        the network alone, with no technique on, in the ladder's match
+#               at 2200. Only if the join passed: otherwise that match has been
+#               played already, by the ladder.
 #   rfp         step 3: reverse futility pruning
 #   see         step 5: static exchange evaluation
 #   aspiration  step 4: aspiration windows
@@ -20,30 +23,36 @@
 # part carries on when the same command is run again. A part refuses to start
 # before the parts it depends on have a result.
 #
+# A match against Stockfish that was disturbed (Stockfish lost more than 4 games
+# on time, or crashed) decides nothing. It is played once more at once, and the
+# replay counts. If that one was disturbed too, the part stops.
+#
 # How it ends (the exit code): 0 when everything asked for is finished, 1 when
 # it has a reason not to go on, which is in the log. After 3 (git could not
 # save the settings of a match) and 4 (a match could not be played to the end)
 # the same command can simply be run again.
 #
 # Every match here has the same frozen program and the same kept network on
-# both sides (in the ladder: on Tal's side). Nothing here tests the network
+# both sides (against Stockfish: on Tal's side). Nothing here tests the network
 # again. The settings file for each match is written and committed just
 # before it is played, because it depends on what passed before it; the rules
-# for writing it are fixed here and in matches/README.md, in advance.
+# for writing it are fixed here, in scripts/net-common.sh and in
+# matches/README.md, in advance.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
 source scripts/play.sh
+source scripts/net-common.sh
 
 usage() {
-    echo "usage: scripts/run-v02-net.sh <part> [<part> ...]   parts: join ladder rfp see aspiration check" >&2
+    echo "usage: scripts/run-v02-net.sh <part> [<part> ...]   parts: join ladder pair rfp see aspiration check" >&2
     exit 2
 }
 [ "$#" -ge 1 ] || usage
 for part in "$@"; do
     case "$part" in
-        join | ladder | rfp | see | aspiration | check) ;;
+        join | ladder | pair | rfp | see | aspiration | check) ;;
         *)
             echo "Unknown part '$part'." >&2
             usage
@@ -56,200 +65,24 @@ if [ -z "${TAL_AWAKE:-}" ] && command -v caffeinate >/dev/null; then
     TAL_AWAKE=1 exec caffeinate -i "$PWD/scripts/run-v02-net.sh" "$@"
 fi
 
-stop() {
-    say "$*"
-    exit 1
-}
-field() { python3 -I -c "import json,sys; v=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$1" "$2"; }
-sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
-# Is this file in git, and exactly as it is here?
-in_git() { git ls-files --error-unmatch "$1" >/dev/null 2>&1 && git diff --quiet HEAD -- "$1"; }
-
 # ---- what plays, fixed by the plan
 
-BUILD="builds/tal-p2r1"
-NET="nets/tal-r1-a1.talnet"
-BUILD_SHA="75eb144b2c9bccf0035f0477229b4a6c89d7a95577d7917185a6221d3d6de372"
-NET_SHA="4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0"
-
-ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee"
+# The network and the program are named in scripts/net-common.sh.
+PLAYERS="$NET=$NET_SHA $BUILD=$BUILD_SHA"
 # model=logistic: the 0 and 20 are ordinary Elo, the same scale used everywhere
 # else in this project.
 SPRT_SETTINGS="elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic"
-JOIN_ID="v0.2-net-join"
-JOIN_SWITCHES="UseNullMove UseLateMoveReductions"
 # The three steps in the plan's order of play, each as number:name:switch:seed.
 STEPS="3:rfp:UseReverseFutility:303 5:see:UseSee:305 4:aspiration:UseAspiration:304"
-LADDER_LEVELS="2200 2400 2600 2800 3000"
-CONTINUE_ABOVE="0.70"
-# The last match of the v0.1.0 ladder. The candidate's ladder is the same match at
-# higher levels, so it needs the same Stockfish and the same openings.
-LADDER_REFERENCE="results/v0.1.0-vs-sf19-elo2000-fast"
 
 # ---- checks before anything is played
 
-[ -x "$BUILD" ] || stop "Frozen build not found: $BUILD"
-[ -f "$NET" ] || stop "Network file not found: $NET"
-[ "$(sha256 "$BUILD")" = "$BUILD_SHA" ] ||
-    stop "Refusing to run: $BUILD is not the frozen program that the plan names (sha256 $BUILD_SHA)."
-[ "$(sha256 "$NET")" = "$NET_SHA" ] ||
-    stop "Refusing to run: $NET is not the network of attempt 1 (sha256 $NET_SHA)."
-in_git "$NET" || stop "Refusing to run: $NET must be in git, unchanged."
+check_program
+check_first_network
 # Only a network that its own test kept plays here.
-if ! head -1 results/net-a1-verdict.txt 2>/dev/null | grep -q '^KEPT: '; then
+was_kept 1 ||
     stop "Refusing to run: results/net-a1-verdict.txt does not say that the network of attempt 1 was kept."
-fi
-if pgrep -x fastchess >/dev/null; then
-    stop "Refusing to run: another match (fastchess) is already running."
-fi
-
-# ---- tools
-
-# Engine options: the network, and exactly the listed switches on.
-options_for() { # <switches that are on>
-    local out="option.Hash=32 option.EvalFile=$NET" sw
-    for sw in $ALL_SWITCHES; do
-        case " $1 " in
-            *" $sw "*) out="$out option.$sw=true" ;;
-            *) out="$out option.$sw=false" ;;
-        esac
-    done
-    echo "$out"
-}
-
-# Writes a settings file if it is not there yet, and commits it if needed.
-# Arguments: the file, then the text on standard input.
-#
-# If the file is there already, it must say exactly what would be written now.
-# Otherwise something changed between two runs of this script, and the results
-# would be mixed up.
-settings() {
-    local conf="$1" tries=0 wanted id
-    wanted="$(cat)"
-    [ "$(sha256 "$NET")" = "$NET_SHA" ] && [ "$(sha256 "$BUILD")" = "$BUILD_SHA" ] ||
-        stop "Stopping before $conf: $NET or $BUILD has changed since this script started."
-    # A match that has begun had its settings in git before its first game. If
-    # they are not there now, they were lost later (another branch, for example).
-    # To write and save them again would put "saved before the match" on record
-    # with a time after it.
-    id="$(sed -n 's/^MATCH_ID=//p' <<<"$wanted")"
-    if [ -f "results/$id/match.conf" ] && ! in_git "$conf"; then
-        stop "Refusing to run: the match $id has begun, but its settings, $conf, are missing from git here, or were changed. Put back the file as it was saved before the match. To find it: git log --all -- $conf"
-    fi
-    if [ ! -f "$conf" ]; then
-        echo "$wanted" >"$conf.tmp"
-        mv "$conf.tmp" "$conf"
-    elif [ "$(cat "$conf")" != "$wanted" ]; then
-        stop "Refusing to run: $conf is there already and does not say what the plan would play now. The lines that differ:
-$(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
-    fi
-    # While another git command is at work in this folder, neither of these two
-    # can do anything. So both are tried again, a few times.
-    while ! in_git "$conf"; do
-        if git add "$conf" &&
-            git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; then
-            break
-        fi
-        tries=$((tries + 1))
-        if [ "$tries" -ge 5 ]; then
-            say "could not commit $conf"
-            exit 3
-        fi
-        sleep 5
-    done
-}
-
-# Does the record of a match (versions.txt) name this program, and this network
-# for this engine? What follows a fingerprint or the name of a network in its
-# line, for example a size, is for people and makes no difference.
-program_on_record() { # <match id>
-    grep -qE "^  sha256: +$BUILD_SHA([^0-9a-f]|\$)" "results/$1/versions.txt"
-}
-network_on_record() { # <match id> <number of the engine>
-    grep -qE "^  network $2: +${NET//./[.]}([ ,(].*)? sha256 $NET_SHA([^0-9a-f]|\$)" "results/$1/versions.txt"
-}
-
-# Plays a match, and stops unless the record of the match says that this
-# program and this network played it.
-play_ours() { # <settings file> <match id> <both|one: how many sides have the network>
-    play "$1"
-    program_on_record "$2" && network_on_record "$2" 1 ||
-        stop "Stopping: by results/$2/versions.txt, that match was not played by $BUILD (sha256 $BUILD_SHA) with $NET (sha256 $NET_SHA)."
-    if [ "$3" = "both" ]; then
-        network_on_record "$2" 2 ||
-            stop "Stopping: by results/$2/versions.txt, the second engine did not play with $NET (sha256 $NET_SHA)."
-    fi
-}
-
-# Read from the summary of a match.
-crashes() { field "$1" "sum(1 for p in v['problems'] if p['kind'] != 'loss on time')"; }
-agrees() { field "$1" "v['matches_referee_count'] is True"; }
-all_played() { field "$1" "v['games_played'] == v['games_expected']"; }
-games() { field "$1" "'%d of at most %d' % (v['games_played'], v['games_expected'])"; }
-
-# Everything that went wrong in a match, for the log. It says who it was,
-# because a loss on time by one side is a win for the other.
-problems() { # <summary.json>
-    python3 -I - "$1" <<'PYTHON'
-import json
-import sys
-from collections import Counter
-
-summary = json.load(open(sys.argv[1]))
-
-
-def count(on_time):
-    engines = Counter(p["engine"] for p in summary["problems"] if (p["kind"] == "loss on time") == on_time)
-    who = ", ".join(f"{number} by {engine}" for engine, number in sorted(engines.items()))
-    return f"{sum(engines.values())} ({who})" if who else "0"
-
-
-line = (f"crashes or illegal moves: {count(on_time=False)}, losses on time: {count(on_time=True)}, "
-        f"count agrees with referee: {summary['matches_referee_count'] is True}")
-if summary.get("games_replayed_after_interruption"):
-    line += f", games played again after an interruption: {summary['games_replayed_after_interruption']}"
-print(line)
-PYTHON
-}
-
-# How a sequential test ended:
-#   PASS             the evidence says the technique helps, and the match was
-#                    clean
-#   $UNCLEAN         the evidence says PASS, but there was a crash or an illegal
-#                    move. By the plan such a pass switches nothing on.
-#   $MISCOUNTED      the evidence says PASS, but our count of the games does not
-#                    agree with the referee's. The plan has no rule for this, so
-#                    nothing that depends on it is played until somebody has
-#                    looked. (A harmless cause is known: when a match is cut off
-#                    and carries on, the referee can skip an opening and play
-#                    another one twice.)
-#   FAIL             the evidence says it does not help
-#   NO DECISION      the games ran out
-#   ENDED TOO EARLY  neither a decision nor all the games: no answer at all
-#   NOT PLAYED       there is no finished match
-# Losses on time are ordinary losses: they are already in the score, and are
-# listed in the summary.
-UNCLEAN="HELD (crash or illegal move)"
-MISCOUNTED="HELD (count of games disagrees)"
-outcome() { # <match id>
-    local s="results/$1/summary.json" verdict
-    if [ ! -f "results/$1/DONE" ] || [ ! -f "$s" ]; then
-        echo "NOT PLAYED"
-        return 0
-    fi
-    verdict="$(field "$s" "(v.get('sprt') or {}).get('verdict', 'NO DECISION')")" || verdict="UNREADABLE"
-    if [ "$verdict" = "PASS" ]; then
-        if [ "$(crashes "$s")" != "0" ]; then
-            verdict="$UNCLEAN"
-        elif [ "$(agrees "$s")" != "True" ]; then
-            verdict="$MISCOUNTED"
-        fi
-    elif [ "$verdict" = "NO DECISION" ] && [ "$(all_played "$s")" != "True" ]; then
-        verdict="ENDED TOO EARLY"
-    fi
-    echo "${verdict:-UNREADABLE}"
-}
+check_no_match_is_running
 
 # The switches that are on for both sides when a step plays: the joined ones,
 # and every step that passed before it in the plan's order.
@@ -297,12 +130,12 @@ run_join() {
 # Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
 MATCH_ID=$JOIN_ID
-ENGINE1_NAME=Tal-net-with-nullmove-lmr
+ENGINE1_NAME=$NAME_WITH
 ENGINE1_CMD=$BUILD
-ENGINE1_OPTIONS="$(options_for "$JOIN_SWITCHES")"
-ENGINE2_NAME=Tal-net-without-nullmove-lmr
+ENGINE1_OPTIONS="$(options_for "$NET" "$JOIN_SWITCHES")"
+ENGINE2_NAME=$NAME_WITHOUT
 ENGINE2_CMD=$BUILD
-ENGINE2_OPTIONS="$(options_for "")"
+ENGINE2_OPTIONS="$(options_for "$NET" "")"
 TC=8+0.08
 ROUNDS=2000
 CONCURRENCY=2
@@ -310,7 +143,7 @@ SEED=306
 BOOK=openings/8moves_v3.pgn
 SPRT="$SPRT_SETTINGS"
 CONF
-    play_ours "matches/$JOIN_ID.conf" "$JOIN_ID" both
+    play_ours "matches/$JOIN_ID.conf" "$JOIN_ID" "$NET" "$NET_SHA" "$NET" "$NET_SHA"
     report_test "$JOIN_ID" "the join"
 }
 
@@ -357,10 +190,10 @@ run_step() { # <step name>
 MATCH_ID=$id
 ENGINE1_NAME=Tal-net-with-$name
 ENGINE1_CMD=$BUILD
-ENGINE1_OPTIONS="$(options_for "$on $switch")"
+ENGINE1_OPTIONS="$(options_for "$NET" "$on $switch")"
 ENGINE2_NAME=Tal-net-without-$name
 ENGINE2_CMD=$BUILD
-ENGINE2_OPTIONS="$(options_for "$on")"
+ENGINE2_OPTIONS="$(options_for "$NET" "$on")"
 TC=8+0.08
 ROUNDS=2000
 CONCURRENCY=2
@@ -368,80 +201,90 @@ SEED=$seed
 BOOK=openings/8moves_v3.pgn
 SPRT="$SPRT_SETTINGS"
 CONF
-    play_ours "matches/$id.conf" "$id" both
+    play_ours "matches/$id.conf" "$id" "$NET" "$NET_SHA" "$NET" "$NET_SHA"
     report_test "$id" "step $number ($name)"
 }
 
 # ---- the candidate's ladder
 
-# Stops unless Stockfish and the openings are those of the v0.1.0 ladder. A file
-# that is missing must stop this too: an empty fingerprint would match any line.
-check_opponent() {
-    local file sum
-    [ -f "$LADDER_REFERENCE/versions.txt" ] || stop "Not found: $LADDER_REFERENCE/versions.txt, the record of the v0.1.0 ladder match."
-    for file in "$(command -v stockfish || true)" openings/8moves_v3.pgn; do
-        [ -n "$file" ] && [ -f "$file" ] || stop "Not found: ${file:-the program stockfish}"
-        sum="$(sha256 "$file")"
-        [ "${#sum}" -eq 64 ] || stop "Could not work out the sha256 of $file."
-        grep -qE "sha256:? +$sum" "$LADDER_REFERENCE/versions.txt" ||
-            stop "$file is not the one that $LADDER_REFERENCE was played with, so the candidate's ladder would not be the match of the v0.1.0 ladder."
-    done
-}
+# What would go wrong if Stockfish or the openings were others by now.
+OTHER_LADDER="the candidate's ladder would not be the match of the v0.1.0 ladder"
 
-run_ladder() {
-    local cand name elo id conf s
-    # In the join the same two versions of Tal played under these names.
-    case "$(outcome "$JOIN_ID")" in
-        PASS) cand="$JOIN_SWITCHES" name="Tal-net-with-nullmove-lmr" ;;
-        FAIL | "NO DECISION" | "$UNCLEAN") cand="" name="Tal-net-without-nullmove-lmr" ;;
-        "NOT PLAYED") stop "The join has no result yet, so the candidate is not known. Play it first: scripts/run-v02-net.sh join" ;;
-        "$MISCOUNTED" | "ENDED TOO EARLY")
-            stop "The join says: $(outcome "$JOIN_ID"). Until somebody has looked at that match, nobody knows whether the candidate has the two techniques."
-            ;;
-        *) stop "Cannot read the result of $JOIN_ID." ;;
-    esac
-    check_opponent
-    for elo in $LADDER_LEVELS; do
-        id="v0.2c-vs-sf19-elo$elo-fast"
-        conf="matches/v0.2c-ladder-sf$elo-fast.conf"
-        settings "$conf" <<CONF
+ladder_text() { # <level>
+    cat <<CONF
 # The candidate's ladder: 200 games against Stockfish 19 with its strength
-# dial at $elo. Same time, seed and openings as the v0.1.0 ladder
+# dial at $1. Same time, seed and openings as the v0.1.0 ladder
 # (matches/ladder-sf2000-fast.conf). Rules: matches/README.md, "The plan for
 # the search steps on top of the network".
 # The candidate is the frozen program with the network and the switches that
-# passed the join: ${cand:-none}
+# passed the join: ${CANDIDATE_SWITCHES:-none}
 # Written by scripts/run-v02-net.sh. Network sha256: $NET_SHA
 # Build sha256: $BUILD_SHA
 # Saved to git before the match is played. Do not edit afterwards.
-MATCH_ID=$id
-ENGINE1_NAME=$name
-ENGINE1_CMD=$BUILD
-ENGINE1_OPTIONS="$(options_for "$cand")"
-ENGINE2_NAME=Stockfish19-Elo$elo
-ENGINE2_CMD=stockfish
-ENGINE2_OPTIONS="option.Hash=32 option.Threads=1 option.UCI_LimitStrength=true option.UCI_Elo=$elo"
-TC=10+0.1
-ROUNDS=100
-CONCURRENCY=2
-SEED=20261224
-BOOK=openings/8moves_v3.pgn
 CONF
-        play_ours "$conf" "$id" one
-        s="results/$id/summary.json"
-        say "candidate's ladder, level $elo finished: scored $(field "$s" "round(v['score'], 4)") in $(field "$s" "v['games_played']") games, $(problems "$s")"
-        [ "$(all_played "$s")" = "True" ] && [ "$(agrees "$s")" = "True" ] ||
-            stop "Stopping: not all games of $id were played, or our count of them does not agree with the referee's. Its score decides nothing until somebody has looked."
-        case "$(field "$s" "v['score'] > $CONTINUE_ABOVE")" in
+    stockfish_settings "$(ladder_match "$1")" "$CANDIDATE" "$NET" "$CANDIDATE_SWITCHES" "$1"
+}
+
+run_ladder() {
+    local level text
+    find_candidate
+    check_opponent "$LADDER_REFERENCE" "$OTHER_LADDER"
+    for level in $LADDER_LEVELS; do
+        text="$(ladder_text "$level")"
+        play_against_stockfish "$(ladder_conf "$level")" "$(ladder_match "$level")" "candidate's ladder, level $level" "$NET" "$NET_SHA" "$text"
+        [ -n "$COUNTS" ] || stop "Stopping: $WAITING."
+        case "$(above_limit "$COUNTS")" in
             True) ;;
             False)
-                say "Score is not above $CONTINUE_ABOVE, so the candidate's ladder stops at $elo."
+                say "Score is not above $CONTINUE_ABOVE, so the candidate's ladder stops at $level."
                 return 0
                 ;;
-            *) stop "Cannot read the score of $id." ;;
+            *) stop "Cannot read the score of $COUNTS." ;;
         esac
     done
-    say "The candidate scored above $CONTINUE_ABOVE at every level. The ladder ends at $elo: the plan has no higher level."
+    say "The candidate scored above $CONTINUE_ABOVE at every level. The ladder ends at $level: the plan has no higher level."
+}
+
+# ---- the pair at 2200
+
+PAIR_LEVEL="2200"
+
+pair_text() { # <match id> <the ladder's match that it is compared with>
+    cat <<CONF
+# The pair at $PAIR_LEVEL: the network alone, with no technique on, in the match that
+# the candidate's ladder played at $PAIR_LEVEL. Same Stockfish, time, seed and
+# openings as $2 (results/$2/match.conf),
+# so the two results differ only in the two joined techniques.
+# Rules: matches/README.md, "The pair at 2200".
+# Written by scripts/run-v02-net.sh. Network sha256: $NET_SHA
+# Build sha256: $BUILD_SHA
+# Saved to git before the match is played. Do not edit afterwards.
+CONF
+    stockfish_settings "$1" "$NAME_WITHOUT" "$NET" "" "$PAIR_LEVEL"
+}
+
+# For the log: one of the two results, with its margins.
+at_the_pair_level() { # <match id>
+    local s="results/$1/summary.json"
+    echo "$(field "$s" "v['engine1']") scored $(score_of "$1") in $(field "$s" "v['games_played']") games, Elo $(elo_of "$s" elo) (95% interval $(elo_of "$s" elo_low) to $(elo_of "$s" elo_high))"
+}
+
+run_pair() {
+    local id="net-a1-vs-sf19-elo$PAIR_LEVEL-fast" ladder text
+    find_candidate
+    if [ -z "$CANDIDATE_SWITCHES" ]; then
+        say "The pair at $PAIR_LEVEL is not played: the join did not pass (it says: $(outcome "$JOIN_ID")). So the candidate is the network alone, and the ladder's own match at $PAIR_LEVEL is that match."
+        return 0
+    fi
+    find_level "$PAIR_LEVEL"
+    [ -n "$COUNTS" ] ||
+        stop "The pair at $PAIR_LEVEL is played after the candidate's ladder, and the ladder has no result at $PAIR_LEVEL yet: $WAITING."
+    ladder="$COUNTS"
+    check_opponent "results/$ladder" "the two results at $PAIR_LEVEL would differ in more than the two techniques"
+    text="$(pair_text "$id" "$ladder")"
+    play_against_stockfish "matches/net-a1-vs-sf$PAIR_LEVEL-fast.conf" "$id" "the pair at $PAIR_LEVEL (the network alone)" "$NET" "$NET_SHA" "$text"
+    [ -n "$COUNTS" ] || stop "Stopping: $WAITING."
+    say "At $PAIR_LEVEL, the two results that differ only in the two joined techniques: $(at_the_pair_level "$ladder"); $(at_the_pair_level "$COUNTS"). Nothing is claimed beyond these intervals."
 }
 
 # ---- play the parts that were asked for
@@ -450,10 +293,11 @@ for part in "$@"; do
     case "$part" in
         check)
             [ -x "$FASTCHESS" ] || stop "Not found: $FASTCHESS, the referee."
-            check_opponent
+            check_opponent "$LADDER_REFERENCE" "$OTHER_LADDER"
             ;;
         join) run_join ;;
         ladder) run_ladder ;;
+        pair) run_pair ;;
         *) run_step "$part" ;;
     esac
 done

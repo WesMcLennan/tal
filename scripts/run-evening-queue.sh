@@ -9,14 +9,16 @@
 # alone, on its power cable and with the lid open: a closed lid puts it to
 # sleep, and no script can prevent that.
 #
-# Order of play (matches/README.md, "The plan for the search steps on top of
-# the network"):
+# Order of play (matches/README.md, the end of "The plan for Phase 2, round 2"):
 #   1. the join: null-move pruning and late-move reductions with the network
 #   2. the candidate's ladder against Stockfish 19, from 2200 upwards
-#   3. step 3, reverse futility pruning
-#   4. step 5, static exchange evaluation
-#   5. the slow match that the v0.1.0 plan still owes (scripts/run-ladder.sh)
-#   6. step 4, aspiration windows
+#   3. the pair at 2200: the network alone, in the ladder's match at 2200
+#   4. network attempt 2 against the kept network, if there is a new network
+#      (scripts/run-net-round2.sh)
+#   5. step 3, reverse futility pruning
+#   6. step 5, static exchange evaluation
+#   7. the slow match that the v0.1.0 plan still owes (scripts/run-ladder.sh)
+#   8. step 4, aspiration windows
 #
 # The order is not a match setting. Every match's settings are committed
 # before its first game by the scripts called here, and every match uses its
@@ -117,8 +119,9 @@ done
     refuse "git cannot save anything while $git_lock is there. If no other git command is at work here, one was cut off and left it: remove the file."
 
 scripts/run-v02-net.sh check 9>&- || refuse "the line above says why."
+scripts/run-net-round2.sh 2 check 9>&- || refuse "the line above says why."
 
-# The slow match is the only one that scripts/run-v02-net.sh knows nothing about.
+# The slow match is the only one that these two scripts know nothing about.
 SLOW_SETTINGS="matches/slow-sf2000.conf"
 SLOW_BUILD="builds/tal-v0.1.0"
 git ls-files --error-unmatch "$SLOW_SETTINGS" >/dev/null 2>&1 && git diff --quiet HEAD -- "$SLOW_SETTINGS" ||
@@ -263,6 +266,8 @@ say "started"
 
 part "the join" scripts/run-v02-net.sh join
 part "the candidate's ladder" scripts/run-v02-net.sh ladder
+part "the pair at 2200" scripts/run-v02-net.sh pair
+part "network attempt 2" scripts/run-net-round2.sh 2
 part "step 3, reverse futility pruning" scripts/run-v02-net.sh rfp
 part "step 5, static exchange evaluation" scripts/run-v02-net.sh see
 part "the slow ladder match of v0.1.0" scripts/run-ladder.sh
