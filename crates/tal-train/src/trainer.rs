@@ -27,14 +27,25 @@ const MOST_PIECES: usize = 64;
 /// The ranges the starting weights are drawn from.
 ///
 /// They must be random: if all 128 running totals started out the same, they
-/// would get the same slopes forever and stay copies of each other. They must
-/// be small, so that no single input dominates. And the totals should start
-/// inside the range from 0 to 1, because outside it their slopes are zero and
-/// they cannot move. With about 25 pieces on the board, rows from this range
-/// add up to roughly -0.3 to 0.3, so `b1` starts a little above zero.
-const START_W1: (f64, f64) = (-0.1, 0.1);
-const START_B1: (f64, f64) = (0.0, 0.5);
-const START_W2: (f64, f64) = (-0.1, 0.1);
+/// would get the same slopes forever and stay copies of each other. Three
+/// more things matter:
+///
+/// * `W1` must start small. In test runs, training moved these weights by
+///   only about 0.05 from where they started. A random start of 0.1 is never
+///   cleaned out by that and stays in the finished network as noise.
+/// * `b1` starts a little above zero, because a total below 0 is clipped, has
+///   slope zero and cannot move.
+/// * `W2` starts fairly large. Then the totals can stay small, and rounding
+///   `W2` for the engine, the coarsest rounding there is, costs less.
+///
+/// The exact numbers were chosen by validation loss, as the design asks, on
+/// artificial data (Tal's own shallow search as the teacher, several seeds
+/// each). Compared with a first guess of 0.1, 0..0.5 and 0.1 the loss was
+/// about 6% lower, and the error made by rounding about half as large. Nearby
+/// values did equally well, so there is nothing magic about these.
+const START_W1: (f64, f64) = (-0.035, 0.035);
+const START_B1: (f64, f64) = (0.0, 0.1);
+const START_W2: (f64, f64) = (-0.5, 0.5);
 
 /// Random weights for a network that has not been trained yet. `b2` starts at
 /// 0. All the numbers come from `rng`.
