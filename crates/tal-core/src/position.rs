@@ -318,6 +318,31 @@ impl Position {
         }
     }
 
+    /// "Passes": the same position, but with the other side to move.
+    ///
+    /// Passing is not legal in chess. The search uses it as a thought
+    /// experiment (see "null-move pruning" in `search`): if a side could skip
+    /// its turn and still be fine, its position must be very good. Must not
+    /// be called when the side to move is in check.
+    pub fn play_null(&self) -> Position {
+        let mut next = *self;
+        if next.ep != NO_SQUARE {
+            next.hash ^= ZOBRIST.ep_file[file_of(next.ep) as usize];
+            next.ep = NO_SQUARE;
+        }
+        next.side = next.side.flip();
+        next.hash ^= ZOBRIST.side;
+        next.halfmove = next.halfmove.saturating_add(1);
+        next
+    }
+
+    /// Does `color` have anything besides its king and pawns?
+    #[inline]
+    pub fn has_non_pawn_material(&self, color: Color) -> bool {
+        let pawns_and_king = self.by_type[PieceType::Pawn.idx()] | self.by_type[PieceType::King.idx()];
+        self.by_color[color.idx()] & !pawns_and_king != 0
+    }
+
     /// Works the hash out from scratch. `make_move` keeps the hash up to date
     /// step by step; the tests use this to check that the two always agree.
     pub fn compute_hash(&self) -> u64 {
@@ -631,6 +656,35 @@ mod tests {
         for fen in bad {
             assert!(Position::from_fen(fen).is_err(), "should reject: {fen}");
         }
+    }
+
+    #[test]
+    fn passing_keeps_the_hash_correct() {
+        for fen in [
+            START_FEN,
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            // An en passant capture is available here; passing gives it up.
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            let passed = pos.play_null();
+            assert_eq!(passed.hash(), passed.compute_hash(), "{fen}");
+            assert_eq!(passed.side_to_move(), pos.side_to_move().flip());
+            assert_eq!(passed.ep_square(), NO_SQUARE);
+            assert_eq!(passed.occupancy(), pos.occupancy());
+            // Passing twice gets back to the same position, unless an en
+            // passant chance was given up on the way.
+            if pos.ep_square() == NO_SQUARE {
+                assert_eq!(passed.play_null().hash(), pos.hash(), "{fen}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_pawn_material_is_counted_per_side() {
+        let pos = Position::from_fen("4k3/pppp4/8/8/8/8/PPPP4/R3K3 w - - 0 1").unwrap();
+        assert!(pos.has_non_pawn_material(Color::White));
+        assert!(!pos.has_non_pawn_material(Color::Black));
     }
 
     #[test]

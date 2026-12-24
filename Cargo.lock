@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "tal"
-version = "0.1.0"
+version = "0.2.0-dev"
 dependencies = [
  "tal-core",
 ]
 
 [[package]]
 name = "tal-core"
-version = "0.1.0"
+version = "0.2.0-dev"

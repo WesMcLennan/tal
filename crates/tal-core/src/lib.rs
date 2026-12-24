@@ -18,6 +18,7 @@
 //! * `eval`     - scoring a position without looking ahead
 //! * `tt`       - the transposition table (memory of positions already searched)
 //! * `timeman`  - deciding how long to think
+//! * `see`      - working out who wins a series of captures on one square
 //! * `search`   - looking ahead to choose a move
 
 #![forbid(unsafe_code)]
@@ -29,6 +30,7 @@ pub mod movegen;
 pub mod perft;
 pub mod position;
 pub mod search;
+pub mod see;
 pub mod timeman;
 pub mod tt;
 pub mod types;

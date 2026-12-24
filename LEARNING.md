@@ -205,10 +205,85 @@ everything.
 One caution: Stockfish's strength dial (`UCI_Elo`) is not a human rating.
 "Tal beat Stockfish set to 1320" does not mean "Tal is rated above 1320".
 
+## 10. The v0.2 candidates (`search.rs`, `see.rs`)
+
+Version 0.1.0 looks at far more positions than it needs to. These five
+techniques all do the same kind of thing: **spend less time on moves that
+almost certainly do not matter, so the same clock buys a deeper look at the
+ones that do.** Each has a switch and stays off until a match shows it helps.
+
+First, one idea they all lean on. During a search Tal carries two numbers:
+**alpha**, the best score it is already sure of, and **beta**, the most the
+opponent will ever allow. A move scoring above beta is "too good": the
+opponent would have steered away earlier, so Tal can stop looking at that
+position. That stop is called a **cutoff**.
+
+**Null-move pruning.** Imagine Tal skips its turn and lets the opponent move
+twice. That is not legal, it is a thought experiment. If Tal's position is
+still above beta even after giving away a free move, a real move would
+surely do at least as well, so Tal stops there. The check is done with a
+much shallower search, so it is cheap. The danger is **zugzwang**: rare
+positions, almost always with only kings and pawns left, where every move
+makes things worse and passing would be best. So Tal never tries it with
+only king and pawns, never in check, and never twice in a row.
+
+**Principal variation search and late-move reductions** (one switch). Tal
+sorts moves so the most promising come first. So after the first move, it
+only asks a cheap yes-or-no question about each later move: "does this beat
+the best so far?" Usually the answer is no, and that is quick to prove. Only
+on a yes does it search the move properly. That is principal variation
+search. Late-move reductions go further: moves far down the list are also
+searched less deeply. If one of them surprises Tal with a yes, it is
+searched again at full depth, so nothing is lost but a little time.
+Captures, promotions, checks and moves while in check are never reduced,
+because that is where tactics hide.
+
+**Reverse futility pruning.** Near the end of a search, if Tal's position is
+already far above beta without making any move at all, it stops. "Far" means
+one pawn for every ply (half-move) of depth left. Only used in yes-or-no
+searches, never in check.
+
+**Aspiration windows.** Tal searches one ply deeper each pass, and the score
+rarely changes much between passes. So it guesses the next score will be
+within a quarter of a pawn of the last one and searches only that narrow
+range, which lets more moves be dismissed quickly. If the guess is wrong,
+it widens the range and tries again.
+
+**Static exchange evaluation (SEE).** "If I take here, and they take back,
+and I take back... who comes out ahead?" SEE answers that with arithmetic
+alone: it lists who can capture on the square, cheapest piece first, and
+lets each side stop when going on would lose material. Tal uses the answer
+to skip captures that simply lose material in quiescence search, and to try
+them last in the main search.
+
+### How each one is tested
+
+A plain 200-game match cannot see a gain of 20 Elo: its error margin is
+about 45. So these use a **sequential test** (SPRT, "sequential probability
+ratio test"). After every pair of games the referee asks: do the results so far look
+more like "no gain at all" or like "a gain of 20 Elo"? It keeps a running
+evidence score. When the score is strongly one way or the other, it stops.
+A big gain is confirmed in a couple of hundred games; a useless change is
+thrown out without wasting thousands.
+
+Both sides are the same program with one switch different, so the switch is
+the only possible cause of a difference.
+
+Two checks guard the test itself:
+
+- **`bench`.** Typing `bench` makes Tal search twelve fixed positions and
+  print how many positions it visited. With every new switch off, the count
+  must be exactly what v0.1.0 would visit. That shows the new code changes
+  nothing until it is switched on.
+- **Step 0.** The development build with all switches off plays v0.1.0 for
+  400 games. They should come out level. If not, the test setup is broken
+  and nothing measured with it can be trusted.
+
 ## What Tal does not have yet
 
 Each of these is a known technique that would make it stronger. They are
 left out on purpose so that each can be added later and measured on its own:
-check extensions, null-move pruning, late-move reductions, static exchange
-evaluation, pawn-structure and king-safety evaluation, faster slider attacks,
-and any form of learning.
+check extensions, a hash table with several entries per slot,
+pawn-structure and king-safety evaluation, faster slider attacks, and any
+form of learning. The five techniques in section 10 are written but count
+as "not in Tal" until their tests pass.
