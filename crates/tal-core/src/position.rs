@@ -320,13 +320,39 @@ impl Position {
     /// that turns them into fully legal moves.
     #[inline]
     pub fn play(&self, mv: Move) -> Option<Position> {
+        if self.leaves_own_king_attacked(mv) {
+            return None;
+        }
         let mut next = *self;
         next.make_move(mv);
-        if next.is_square_attacked(next.king_square(self.side), next.side) {
-            None
-        } else {
-            Some(next)
+        Some(next)
+    }
+
+    /// Would this move leave the mover's own king attacked?
+    ///
+    /// The answer needs only three things about the board after the move:
+    /// where the king is, which squares are occupied, and which enemy pieces
+    /// are left. All three are easy to work out from the board as it is now.
+    /// So this is asked before the move is made, and a move that turns out to
+    /// be illegal is never made at all.
+    ///
+    /// Castling moves two pieces, and the rook is ignored here. That is fine:
+    /// the move generator only offers castling onto a safe square.
+    #[inline]
+    fn leaves_own_king_attacked(&self, mv: Move) -> bool {
+        let us = self.side;
+        let to = bit(mv.to());
+        let mut occupied = (self.occupancy() & !bit(mv.from())) | to;
+        let mut enemies = self.color_bb(us.flip()) & !to;
+        if mv.is_en_passant() {
+            // The captured pawn stands one rank behind the square we move to.
+            let captured = if us == Color::White { to >> 8 } else { to << 8 };
+            occupied &= !captured;
+            enemies &= !captured;
         }
+        let king_now = self.king_square(us);
+        let king = if mv.from() == king_now { mv.to() } else { king_now };
+        self.attackers_to(king, occupied) & enemies != 0
     }
 
     /// "Passes": the same position, but with the other side to move.
@@ -746,6 +772,52 @@ mod tests {
         let after = before.play(Move::new(e2, e4, FLAG_DOUBLE_PUSH)).unwrap();
         assert_eq!(after.ep_square(), parse_square("e3").unwrap());
         assert_eq!(after.hash(), after.compute_hash());
+    }
+
+    /// The obvious way to see whether a move is legal: make it, then look
+    /// whether the mover's king can be taken.
+    fn is_legal_once_made(pos: &Position, mv: Move) -> bool {
+        let mut next = *pos;
+        next.make_move(mv);
+        !next.is_square_attacked(next.king_square(pos.side), next.side)
+    }
+
+    /// Checks every pseudo-legal move here and up to `depth` moves later.
+    /// Returns how many (legal, illegal) moves there were.
+    fn check_legality(pos: &Position, depth: u32) -> (u32, u32) {
+        let (mut legal, mut illegal) = (0, 0);
+        let mut list = MoveList::new();
+        crate::movegen::generate_pseudo_legal(pos, &mut list, false);
+        for mv in list.iter() {
+            let next = pos.play(mv);
+            assert_eq!(next.is_some(), is_legal_once_made(pos, mv), "{mv} in {}", pos.to_fen());
+            match next {
+                None => illegal += 1,
+                Some(next) if depth > 0 => {
+                    let below = check_legality(&next, depth - 1);
+                    legal += 1 + below.0;
+                    illegal += below.1;
+                }
+                Some(_) => legal += 1,
+            }
+        }
+        (legal, illegal)
+    }
+
+    #[test]
+    fn asking_before_the_move_agrees_with_making_it_and_looking() {
+        for fen in [
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", // pins along the ranks
+            "8/8/8/K2pP2r/8/8/8/4k3 w - d6 0 1",         // en passant would open the rank
+            "8/8/8/8/k2Pp2R/8/8/4K3 b - d3 0 1",         // the same for Black
+            "4k3/8/8/8/1b5r/8/8/R3K2R w KQ - 0 1",       // in check from a bishop
+            "R3k2r/8/8/1B6/8/8/8/4K3 b k - 0 1",         // in check twice at once
+        ] {
+            let (legal, illegal) = check_legality(&Position::from_fen(fen).unwrap(), 2);
+            assert!(legal > 0 && illegal > 0, "nothing to learn from {fen}");
+        }
     }
 
     /// The slow and obvious way to find the attackers of a square: go to every
