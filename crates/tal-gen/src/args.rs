@@ -226,7 +226,9 @@ SETTINGS THAT MUST BE GIVEN
                         again makes the same games again.
   --blocklist <file>    The list of positions that must never be used for
                         training, because Tal is tested on them. Made with
-                        'tal-data blocklist'.
+                        'tal-data blocklist'. Their mirror images (colours
+                        swapped, board flipped) are left out too: a network
+                        cannot tell the two apart.
   --no-blocklist        Use no list. This has to be said out loud, so that it
                         cannot happen by accident.
 

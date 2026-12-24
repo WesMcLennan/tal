@@ -136,6 +136,40 @@ fn positions_on_the_block_list_are_left_out_and_counted() {
     assert_eq!(folder.manifest("all.bin")["dropped_blocklist"], "0");
 }
 
+/// The FEN of a position's mirror image: the ranks in reverse order, capital
+/// letters for small ones, and the other side to move.
+fn mirrored(fen: &str) -> String {
+    let parts: Vec<&str> = fen.split(' ').collect();
+    let swap = |c: char| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
+    let ranks: Vec<String> = parts[0].split('/').rev().map(|rank| rank.chars().map(swap).collect()).collect();
+    format!("{} {} - - 0 1", ranks.join("/"), if parts[1] == "w" { "b" } else { "w" })
+}
+
+#[test]
+fn the_mirror_image_of_a_position_on_the_block_list_is_left_out_too() {
+    // The network cannot tell the two apart, so it must not see either.
+    let folder = Folder::new("mirror");
+    let same = "--games 4 --seed 11 --nodes 400";
+    succeed(folder.tal_gen(&format!("selfplay --out all.bin --no-blocklist {same}")));
+    let all = folder.records("all.bin");
+
+    // The list has nothing on it but the mirror images of four positions that
+    // are known to occur, two with White to move and two with Black.
+    let with_side = |black: bool| all.iter().filter(move |record| record.black_to_move == black);
+    let known: Vec<Record> = [false, true].iter().flat_map(|&black| with_side(black).step_by(40).take(2)).copied().collect();
+    let key_of_image = |record: &Record| position_key(&Position::from_fen(&mirrored(&record.to_fen())).unwrap()).unwrap();
+    let list = BlockList::from_keys(known.iter().map(key_of_image).collect());
+    assert_eq!(list.len(), 4);
+    assert!(all.iter().all(|record| !list.contains_record(record)), "choose another seed");
+    list.save(&folder.path("list.bin")).unwrap();
+
+    succeed(folder.tal_gen(&format!("selfplay --out filtered.bin --blocklist list.bin {same}")));
+    let is_known = |record: &Record| known.iter().any(|other| record_key(other) == record_key(record));
+    let expected: Vec<Record> = all.iter().copied().filter(|record| !is_known(record)).collect();
+    assert_eq!(folder.records("filtered.bin"), expected);
+    assert_eq!(folder.manifest("filtered.bin")["dropped_blocklist"], (all.len() - expected.len()).to_string());
+}
+
 /// A network full of small random numbers. It plays badly, but its scores
 /// differ from position to position, which is all this needs.
 fn some_network() -> Network {

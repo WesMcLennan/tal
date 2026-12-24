@@ -8,8 +8,9 @@ use tal_core::position::Position;
 use tal_core::search::Score;
 use tal_core::types::{Color, Move};
 use tal_data::blocklist::BlockList;
-use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_WIN};
+use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
 
+use crate::mirror::mirror_image;
 use crate::player::{Player, Thought};
 
 /// A game that is still going after this many half-moves is stopped and
@@ -80,7 +81,9 @@ pub enum DropReason {
     MateScore,
     /// The score is beyond `SCORE_LIMIT`.
     ScoreBeyondLimit,
-    /// The position is on the block-list: it occurs in the test openings.
+    /// The position is on the block-list, or its mirror image is: it occurs
+    /// in the test openings, or the network could not tell it from one that
+    /// does.
     BlockList,
     /// The label engine saw a forced checkmate.
     LabelMateScore,
@@ -215,12 +218,19 @@ fn judge(pos: &Position, thought: &Thought, blocklist: &BlockList) -> Result<Ver
     if !within_score_limit(score) {
         return drop(DropReason::ScoreBeyondLimit);
     }
-    if blocklist.contains_position(pos)? {
+    if is_blocked(pos, blocklist)? {
         return drop(DropReason::BlockList);
     }
     // A stored depth of 255 means "255 or more".
     let depth = thought.depth.min(255) as u8;
     Ok(Verdict::Save(Candidate { pos: *pos, score, depth }))
+}
+
+/// True if the network must not see this position, because it or its mirror
+/// image is on the block-list (see `mirror.rs`).
+fn is_blocked(pos: &Position, blocklist: &BlockList) -> Result<bool, String> {
+    let record = Record::from_position(pos, 0, RESULT_UNKNOWN, 0, 0)?;
+    Ok(blocklist.contains_record(&record) || blocklist.contains_record(&mirror_image(&record)))
 }
 
 /// True if a move takes a piece or promotes a pawn.

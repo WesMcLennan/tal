@@ -56,6 +56,7 @@ impl Manifest<'_> {
         page.line("threads", settings.threads);
         match &settings.blocklist {
             Some(file) => {
+                page.remark("No position on this list was saved, and no mirror image of one either.");
                 page.line("blocklist", file.display());
                 page.line("blocklist_positions", self.blocklist.len());
                 page.line("blocklist_checksum", format!("{:016x}", blocklist_checksum(self.blocklist)));
