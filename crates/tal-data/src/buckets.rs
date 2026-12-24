@@ -56,6 +56,11 @@ impl Fingerprint {
     pub fn add(&mut self, record: &[u8; RECORD_BYTES]) {
         self.0 = self.0.wrapping_add(checksum(record));
     }
+
+    /// The number for two heaps put together.
+    pub fn and(self, other: Fingerprint) -> Fingerprint {
+        Fingerprint(self.0.wrapping_add(other.0))
+    }
 }
 
 impl fmt::Display for Fingerprint {
@@ -195,6 +200,8 @@ mod tests {
         let mut turned = records.clone();
         turned.reverse();
         assert_eq!(of(&turned), whole);
+        // Two heaps put together are the whole heap again.
+        assert_eq!(of(&records[..40]).and(of(&records[40..])), whole);
         // One record lost, one given twice instead of another, one damaged.
         assert_ne!(of(&records[1..]), whole);
         let mut doubled = records.clone();

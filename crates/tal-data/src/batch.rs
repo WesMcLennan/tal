@@ -1,0 +1,393 @@
+//! A batch: one file of positions from games Tal played against itself.
+//!
+//! `tal-gen selfplay` makes them. It plays some thousand games and writes
+//! their positions into one file, in the order they were played, with a
+//! manifest next to it. A night of work is a row of such batches. `pool.rs`
+//! turns them into one file for the trainer.
+//!
+//! Here each batch is checked: is it complete, and is it undamaged? Its
+//! manifest looks different from those of this program. Every line is
+//! `name = value`, and lines that start with `#` are remarks. No line says
+//! VALID. tal-gen says that in another way: it writes the manifest only after
+//! the last game, if all its counts add up, and only then does the data file
+//! get its name. Until then the name ends in `.part`.
+//!
+//! So a batch is good if its manifest is whole and describes exactly this
+//! file. The counts in the manifest are added up again, and the checksum in
+//! it is compared with the file.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tal_core::types::PieceType;
+
+use crate::manifest::{bare_name, beside, VALID};
+use crate::record::{Record, RECORD_BYTES, RESULT_UNKNOWN, SOURCE_STOCKFISH_LABELLED, SOURCE_TAL_SELFPLAY};
+use crate::record_file::RecordFile;
+use crate::sha256::{sha256, Sha256};
+
+/// A batch whose manifest is in order. Whether the data fits it only shows
+/// when it is read.
+#[derive(Clone, Debug)]
+pub struct Batch {
+    pub path: PathBuf,
+    /// The name of the file, without folders.
+    pub name: String,
+    pub claims: Claims,
+    /// The SHA-256 of the manifest. It holds every setting of the games, so
+    /// this pins them all down.
+    pub manifest_sha256: String,
+}
+
+/// What tal-gen says about a batch, as far as it is needed here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claims {
+    pub records: u64,
+    /// FNV-1a of the whole data file.
+    pub checksum: u64,
+    /// The program and the seed of the games.
+    pub made_by: String,
+    /// Who gave the positions their scores.
+    pub scored_by: String,
+    /// The same as a number: the `source` of every record.
+    pub source: u8,
+}
+
+impl Batch {
+    /// Looks at a batch without reading its records: the name, the size and
+    /// the manifest.
+    pub fn open(path: &Path) -> Result<Batch, String> {
+        let name = bare_name(path);
+        if name.ends_with(".part") {
+            return Err(format!(
+                "{} is not finished. tal-gen gives a file a name without .part only when it is complete",
+                path.display()
+            ));
+        }
+        let records = RecordFile::open(path)?.total();
+        let manifest = beside(path);
+        let trouble = |problem: String| format!("{}: {problem}", manifest.display());
+        let bytes = fs::read(&manifest).map_err(|e| {
+            format!(
+                "cannot read {}: {e}. Without its manifest, nothing shows whether {name} is complete",
+                manifest.display()
+            )
+        })?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| trouble("this is not a text file".to_string()))?;
+        let claims = Claims::from_text(text).map_err(trouble)?;
+        if claims.records != records {
+            return Err(trouble(format!(
+                "it speaks of {} records, but {name} holds {records}. They do not belong together",
+                claims.records
+            )));
+        }
+        Ok(Batch { path: path.to_path_buf(), name, claims, manifest_sha256: sha256(&bytes) })
+    }
+
+    /// Reads the whole batch, hands every record to `visit`, and answers with
+    /// the SHA-256 of the file. Fails if the data is not what the manifest
+    /// describes. This is not known before the end, so nothing that `visit`
+    /// has seen may be used after a failure.
+    pub fn read(&self, mut visit: impl FnMut(&Record, &[u8; RECORD_BYTES])) -> Result<String, String> {
+        let trouble = |problem: String| format!("{}: {problem}", self.path.display());
+        let mut file = RecordFile::open(&self.path)?;
+        let mut sha256 = Sha256::new();
+        let mut checksum = RunningChecksum::new();
+        while let Some(record) = file.next_record()? {
+            check(&record, self.claims.source)
+                .map_err(|problem| trouble(format!("record {}: {problem}", file.total() - file.left())))?;
+            // Exactly the 32 bytes the record was made from.
+            let bytes = record.to_bytes();
+            sha256.update(&bytes);
+            checksum.update(&bytes);
+            visit(&record, &bytes);
+        }
+        if checksum.0 != self.claims.checksum {
+            return Err(trouble(format!(
+                "this is not the data its manifest describes: the checksum is {:016x}, not {:016x}. Something \
+                 damaged or changed it",
+                checksum.0, self.claims.checksum
+            )));
+        }
+        Ok(sha256.finish())
+    }
+}
+
+/// Refuses records that tal-gen cannot have written for this batch.
+fn check(record: &Record, source: u8) -> Result<(), String> {
+    let mut kings = [0; 2];
+    record.for_each_piece(|color, kind, _| kings[color.idx()] += u32::from(kind == PieceType::King));
+    if kings != [1, 1] {
+        return Err(format!("White has {} kings and Black has {}", kings[0], kings[1]));
+    }
+    if record.source != source {
+        return Err(format!("its source is {}, but the manifest means source {source}", record.source));
+    }
+    if record.result == RESULT_UNKNOWN {
+        return Err("the result of the game is missing".to_string());
+    }
+    Ok(())
+}
+
+impl Claims {
+    /// Reads a manifest of tal-gen and adds up its counts.
+    fn from_text(text: &str) -> Result<Claims, String> {
+        let lines = Lines::from_text(text)?;
+        let program = lines.get("program")?;
+        let version = program.strip_prefix("tal-gen ").and_then(|rest| rest.strip_suffix(" selfplay"));
+        if !version.is_some_and(|version| !version.is_empty() && !version.contains(' ')) {
+            return Err(format!("the data was made by '{program}', not by 'tal-gen <version> selfplay'"));
+        }
+        // There is no such line today. But if there ever is one, or somebody
+        // marked a bad batch with it, then it counts.
+        if let Some(status) = lines.find("status").filter(|status| *status != VALID) {
+            return Err(format!("the status is {status}, not {VALID}"));
+        }
+        lines.add_up()?;
+
+        let checksum = lines.get("data_checksum_fnv1a")?;
+        let checksum = Some(checksum)
+            .filter(|text| text.len() == 16)
+            .and_then(|text| u64::from_str_radix(text, 16).ok())
+            .ok_or_else(|| format!("'data_checksum_fnv1a = {checksum}' is not a checksum"))?;
+        let engine = lines.get("label_engine")?;
+        let (scored_by, source) = if engine.starts_with("none (") {
+            ("Tal itself".to_string(), SOURCE_TAL_SELFPLAY)
+        } else {
+            // The engine may have been started by its full path, and folder
+            // names do not belong into the pool's manifest.
+            let (engine, name_line) = (bare_name(Path::new(engine)), lines.get("label_engine_name_line")?);
+            let depth = lines.number("label_depth")?;
+            (format!("{engine} ({name_line}) at depth {depth}"), SOURCE_STOCKFISH_LABELLED)
+        };
+        Ok(Claims {
+            records: lines.number("positions_saved")?,
+            checksum,
+            made_by: format!("{program}, seed {}", lines.number("seed")?),
+            scored_by,
+            source,
+        })
+    }
+}
+
+/// The lines of a manifest of tal-gen, without the remarks.
+struct Lines<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Lines<'a> {
+    fn from_text(text: &'a str) -> Result<Lines<'a>, String> {
+        let mut lines: Lines = Lines(Vec::new());
+        // In a name with a blank too many, for example, nobody would find a
+        // status that says INVALID.
+        let is_name = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            let (name, value) = line
+                .split_once(" = ")
+                .filter(|(name, _)| is_name(name))
+                .ok_or_else(|| format!("the line '{line}' is not 'name = value', so tal-gen did not write this"))?;
+            if lines.find(name).is_some() {
+                return Err(format!("there are two lines called '{name}'"));
+            }
+            lines.0.push((name, value));
+        }
+        Ok(lines)
+    }
+
+    fn find(&self, name: &str) -> Option<&'a str> {
+        self.0.iter().find(|(other, _)| *other == name).map(|(_, value)| *value)
+    }
+
+    fn get(&self, name: &str) -> Result<&'a str, String> {
+        self.find(name).ok_or_else(|| format!("there is no line '{name}'"))
+    }
+
+    fn number(&self, name: &str) -> Result<u64, String> {
+        let value = self.get(name)?;
+        value.parse().map_err(|_| format!("'{name} = {value}' is not a whole number"))
+    }
+
+    /// The sum of all counts whose names begin with `start`.
+    fn sum(&self, start: &str) -> Result<u128, String> {
+        let names = self.0.iter().map(|(name, _)| *name).filter(|name| name.starts_with(start));
+        names.map(|name| self.number(name).map(u128::from)).sum()
+    }
+
+    /// tal-gen writes a manifest only if its counts add up. If they do not,
+    /// this is not what it wrote.
+    fn add_up(&self) -> Result<(), String> {
+        // With 128 bits, no number in the file can be too large to calculate
+        // with.
+        let count = |name| self.number(name).map(u128::from);
+        let games = count("games_played")?;
+        let considered = count("positions_considered")?;
+        let saved = count("positions_saved")?;
+        if games == 0 || saved == 0 {
+            return Err("the batch is empty".to_string());
+        }
+        for (what, found, expected) in [
+            ("the games played are not the games asked for", games, count("games")?),
+            (
+                "the wins, losses and draws are not all games",
+                count("white_wins")? + count("black_wins")? + count("draws")?,
+                games,
+            ),
+            ("the reasons why games ended do not cover all games", self.sum("ended_")?, games),
+            (
+                "the random opening moves and the positions considered are not all half-moves",
+                games * count("opening_half_moves")? + considered,
+                count("half_moves_total")?,
+            ),
+            (
+                "the positions saved and dropped are not all positions considered",
+                saved + self.sum("dropped_")?,
+                considered,
+            ),
+            ("the size does not fit the positions saved", count("data_bytes")?, saved * RECORD_BYTES as u128),
+        ] {
+            if found != expected {
+                return Err(format!("the numbers do not add up: {what} ({found}, not {expected})"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// FNV-1a of data that arrives in pieces. `tal_core::nnue::checksum` gives
+/// the same number, but wants all of the data at once.
+struct RunningChecksum(u64);
+
+impl RunningChecksum {
+    fn new() -> RunningChecksum {
+        RunningChecksum(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Rng;
+    use tal_core::nnue::checksum;
+
+    #[test]
+    fn a_checksum_in_pieces_is_the_same_as_in_one_go() {
+        let mut rng = Rng::new(5);
+        let data: Vec<u8> = (0..5_000).map(|_| rng.next_u64() as u8).collect();
+        for _ in 0..20 {
+            let mut running = RunningChecksum::new();
+            let mut rest = data.as_slice();
+            while !rest.is_empty() {
+                let (piece, others) = rest.split_at(rng.below(rest.len() as u64 + 1) as usize);
+                running.update(piece);
+                rest = others;
+            }
+            assert_eq!(running.0, checksum(&data));
+        }
+        assert_eq!(RunningChecksum::new().0, checksum(b""));
+    }
+
+    /// The lines of a manifest that are looked at, with numbers that add up.
+    const GOOD: &str = "\
+# a remark
+
+program = tal-gen 0.2.0-dev selfplay
+games = 3
+seed = 1001
+search_switches = Features { quiescence: true, see: false }
+label_engine = /home/ann/bin/stockfish
+label_engine_name_line = id name Stockfish 19
+label_depth = 8
+opening_half_moves = 8
+games_played = 3
+white_wins = 1
+black_wins = 0
+draws = 2
+ended_checkmate = 1
+ended_repetition = 2
+half_moves_total = 324
+positions_considered = 300
+positions_saved = 240
+dropped_in_check = 20
+dropped_capture_or_promotion = 40
+data_bytes = 7680
+data_checksum_fnv1a = 00000000000000ab
+";
+
+    #[test]
+    fn a_good_manifest_is_understood() {
+        let claims = Claims::from_text(GOOD).unwrap();
+        let expected = Claims {
+            records: 240,
+            checksum: 0xab,
+            made_by: "tal-gen 0.2.0-dev selfplay, seed 1001".to_string(),
+            scored_by: "stockfish (id name Stockfish 19) at depth 8".to_string(),
+            source: SOURCE_STOCKFISH_LABELLED,
+        };
+        assert_eq!(claims, expected);
+
+        // Without a label engine, those lines are missing.
+        let own = GOOD.replace("/home/ann/bin/stockfish", "none (the scores are Tal's own)");
+        let own: String = own.split_inclusive('\n').filter(|line| !line.starts_with("label_engine_")).collect();
+        let claims = Claims::from_text(&own).unwrap();
+        assert_eq!((claims.scored_by.as_str(), claims.source), ("Tal itself", SOURCE_TAL_SELFPLAY));
+
+        // A status would do no harm if it is the right one.
+        assert!(Claims::from_text(&format!("{GOOD}status = VALID\n")).is_ok());
+    }
+
+    #[test]
+    fn a_manifest_with_anything_wrong_is_refused() {
+        for (old, new, clue) in [
+            ("tal-gen 0.2.0-dev selfplay", "tal-gen 0.2.0-dev", "made by 'tal-gen 0.2.0-dev'"),
+            ("tal-gen 0.2.0-dev selfplay", "tal-gen selfplay", "made by"),
+            ("tal-gen 0.2.0-dev selfplay", "tal-gen  selfplay", "made by"),
+            ("tal-gen 0.2.0-dev selfplay", "tal-gen 0.2.0-dev or not selfplay", "made by"),
+            ("tal-gen 0.2.0-dev selfplay", "tal-data 0.2.0-dev", "made by"),
+            ("# a remark", "status = INCOMPLETE", "the status is INCOMPLETE, not VALID"),
+            ("# a remark", "status = valid", "the status is valid, not VALID"),
+            ("# a remark", "[pool]", "the line '[pool]' is not 'name = value'"),
+            ("# a remark", "status: INVALID", "the line 'status: INVALID' is not"),
+            ("# a remark", "status  = INVALID", "the line 'status  = INVALID' is not"),
+            ("# a remark", " status = INVALID", "the line ' status = INVALID' is not"),
+            ("# a remark", "Status = INVALID", "the line 'Status = INVALID' is not"),
+            ("# a remark", "seed = 1001", "two lines called 'seed'"),
+            ("seed = 1001", "seed = ", "'seed = ' is not a whole number"),
+            ("games = 3", "games = 4", "(3, not 4)"),
+            ("draws = 2", "draws = 1", "wins, losses and draws"),
+            ("ended_repetition = 2", "ended_repetition = 3", "why games ended"),
+            ("half_moves_total = 324", "half_moves_total = 325", "all half-moves"),
+            ("dropped_in_check = 20", "dropped_in_check = 21", "saved and dropped"),
+            ("dropped_in_check = 20", "dropped_in_check = many", "not a whole number"),
+            ("data_bytes = 7680", "data_bytes = 7648", "the size does not fit"),
+            // Sums that do not fit into 64 bits.
+            ("dropped_in_check = 20", "dropped_in_check = 18446744073709551615", "saved and dropped"),
+            ("opening_half_moves = 8", "opening_half_moves = 18446744073709551615", "all half-moves"),
+            ("00000000000000ab", "ab", "is not a checksum"),
+            ("00000000000000ab", "00000000000000ag", "is not a checksum"),
+        ] {
+            assert!(GOOD.contains(old), "{old}");
+            let problem = Claims::from_text(&GOOD.replace(old, new)).unwrap_err();
+            assert!(problem.contains(clue), "'{old}' -> '{new}' should say '{clue}', not: {problem}");
+        }
+        // Every line but the remark and the search switches has to be there.
+        // A reason that is missing shows because the others do not add up.
+        for line in GOOD.lines().skip(2).filter(|line| !line.starts_with("search_switches")) {
+            let without = GOOD.replacen(&format!("{line}\n"), "", 1);
+            assert!(Claims::from_text(&without).is_err(), "nobody missed '{line}'");
+        }
+        assert!(Claims::from_text("").unwrap_err().contains("no line 'program'"));
+    }
+
+    #[test]
+    fn an_empty_batch_is_refused() {
+        let empty = GOOD
+            .replace("positions_saved = 240", "positions_saved = 0")
+            .replace("dropped_in_check = 20", "dropped_in_check = 260")
+            .replace("data_bytes = 7680", "data_bytes = 0");
+        assert!(Claims::from_text(&empty).unwrap_err().contains("empty"));
+    }
+}

@@ -48,7 +48,7 @@ pub struct Samples {
 /// The positions these tests put on the block-list: the usual starting
 /// position, everything that can come from it in one move, and the mirror
 /// images of all of these.
-fn blocked_positions() -> Vec<Position> {
+pub fn blocked_positions() -> Vec<Position> {
     let start = Position::startpos();
     let after_one_move = legal_moves(&start).iter().map(|mv| start.play(mv).unwrap()).collect::<Vec<_>>();
     let positions = [vec![start], after_one_move].concat();

@@ -59,12 +59,21 @@ impl RecordFile {
     /// The next record, or `None` after the last one. A damaged record is an
     /// error.
     pub fn next_record(&mut self) -> Result<Option<Record>, String> {
+        let Some(bytes) = self.next_bytes()? else {
+            return Ok(None);
+        };
+        Record::from_bytes(&bytes).map(Some).map_err(|e| format!("{}, record {}: {e}", self.name, self.passed))
+    }
+
+    /// The 32 bytes of the next record as they are, or `None` after the last
+    /// one. Nobody has looked at them: they may be damaged.
+    pub fn next_bytes(&mut self) -> Result<Option<[u8; RECORD_BYTES]>, String> {
         if self.left() == 0 {
             return Ok(None);
         }
         self.passed += 1;
         let mut bytes = [0; RECORD_BYTES];
         self.input.read_exact(&mut bytes).map_err(|e| format!("cannot read {}: {e}", self.name))?;
-        Record::from_bytes(&bytes).map(Some).map_err(|e| format!("{}, record {}: {e}", self.name, self.passed))
+        Ok(Some(bytes))
     }
 }

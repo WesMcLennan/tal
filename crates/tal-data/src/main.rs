@@ -16,7 +16,7 @@ use tal_data::input::InputFile;
 use tal_data::point_of_view::ScoresFrom;
 use tal_data::shuffle::VALIDATION_SET;
 use tal_data::stream::Report;
-use tal_data::{openings, shuffle, stats, survey};
+use tal_data::{openings, pool, shuffle, stats, survey};
 
 const OVERVIEW: &str = "\
 tal-data: prepares training data for Tal's neural network.
@@ -28,10 +28,13 @@ Commands:
   survey-lichess   describe the Lichess evaluations file, without writing data
   filter-lichess   turn the Lichess evaluations file into training examples
   shuffle          put the filtered examples into one file, in random order
+  pool             put Tal's games against itself into one file, in random order
   stats            describe a file of training examples
   dump             print the first examples of a file, to check them by eye
 
-They are listed in the order they are used. Every option takes a value.
+They are listed in the order they are used. The Lichess file and Tal's own games
+are two separate sources: 'pool' does for the games what the three commands
+before it do for the Lichess file. Every option takes a value.
 Unknown options are refused. No command ever overwrites a file. Exit code 0
 means success, 1 means the job failed, 2 means the command line was wrong.
 ";
@@ -134,6 +137,44 @@ tal-data shuffle --in FOLDER --seed N --out FILE
   --out FILE    the pool, for example data/lichess-pool.bin
 ";
 
+const POOL_HELP: &str = "\
+tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
+              BATCH...
+
+  Turns batches of Tal's games against itself, as written by tal-gen, into one
+  file in random order, the pool that tal-train reads. All batches have to be
+  given at once. Their order does not matter: they are sorted by name.
+
+  * Every batch must fit the manifest next to it. Files that are not finished
+    (.part), damaged, or given twice are refused.
+  * Positions on the block-list are dropped. A batch may be older than the list.
+  * Repeated positions are dropped, all but the first. A position and its
+    mirror image count as the same, because the network cannot tell them apart.
+    The report says how many repeats had a score more than 100 centipawns (one
+    pawn) away from the one that was kept. This shows how much the scores can
+    be trusted.
+  * The rest is shuffled. The same batches, block-list and seed always give
+    the same pool, byte for byte.
+
+  The trainer judges the network by the last records of the pool, which it does
+  not train on. They mean little if they come from the same games as the rest.
+  With --validation-files, whole batches are kept apart and put at the end. The
+  report says which number tal-train then needs as --val. Pools that keep the
+  same batches apart, with the same block-list and seed, end with exactly the
+  same records. So networks trained on them can be compared by their loss there.
+
+  FILE.manifest.txt says how the pool was made. 30 million records take about
+  250 MB of memory. The batches that are kept apart need their size on top.
+
+  BATCH...               the files, for example data/selfplay/*.bin
+  --out FILE             the pool, for example data/selfplay-pool.bin
+  --seed N               decides the order
+  --blocklist FILE       the list made by 'tal-data blocklist'
+  --validation-files N   keep this many batches apart, the last ones by name
+                         (default: 0). Names are compared letter by letter, so
+                         sf10-seed1.bin comes before sf8-seed1.bin
+";
+
 const STATS_HELP: &str = "\
 tal-data stats <records.bin> [--blocklist FILE]
 
@@ -163,7 +204,7 @@ struct Command {
     run: fn(&Args) -> Result<(), Failure>,
 }
 
-const COMMANDS: [Command; 6] = [
+const COMMANDS: [Command; 7] = [
     Command { name: "blocklist", options: &["--out", "--results"], help: BLOCKLIST_HELP, run: blocklist },
     Command {
         name: "survey-lichess",
@@ -189,6 +230,12 @@ const COMMANDS: [Command; 6] = [
         run: filter_lichess,
     },
     Command { name: "shuffle", options: &["--in", "--seed", "--out"], help: SHUFFLE_HELP, run: shuffle },
+    Command {
+        name: "pool",
+        options: &["--out", "--seed", "--blocklist", "--validation-files"],
+        help: POOL_HELP,
+        run: pool,
+    },
     Command { name: "stats", options: &["--blocklist"], help: STATS_HELP, run: stats },
     Command { name: "dump", options: &["--count"], help: DUMP_HELP, run: dump },
 ];
@@ -242,6 +289,19 @@ fn shuffle(args: &Args) -> Result<(), Failure> {
     let seed = number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?;
     let out = args.required("--out").map_err(usage)?;
     show(&shuffle::run(Path::new(folder), seed, Path::new(out), VALIDATION_SET).map_err(Failure::Job)?)
+}
+
+fn pool(args: &Args) -> Result<(), Failure> {
+    let batches = args.one_or_more_words("the batch files made by tal-gen").map_err(usage)?;
+    let validation_files = args.optional("--validation-files").unwrap_or("0");
+    let settings = pool::Settings {
+        out: args.required("--out").map_err(usage)?.into(),
+        seed: number("--seed", args.required("--seed").map_err(usage)?).map_err(usage)?,
+        blocklist: args.required("--blocklist").map_err(usage)?.into(),
+        validation_files: number("--validation-files", validation_files).map_err(usage)?,
+        pile_size: pool::PILE_SIZE,
+    };
+    show(&pool::run(batches, &settings).map_err(Failure::Job)?)
 }
 
 fn stats(args: &Args) -> Result<(), Failure> {

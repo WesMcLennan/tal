@@ -4,6 +4,7 @@
 // Each test file uses only some of this.
 #![allow(dead_code)]
 
+pub mod batches;
 pub mod samples;
 
 use std::ffi::OsStr;
@@ -110,6 +111,44 @@ pub fn mirrored(fen: &str) -> String {
     let swapped = |c: char| if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { c.to_ascii_uppercase() };
     let ranks: Vec<String> = fields[0].split('/').rev().map(|rank| rank.chars().map(swapped).collect()).collect();
     format!("{} {} - -", ranks.join("/"), if fields[1] == "w" { "b" } else { "w" })
+}
+
+/// The board as the player to move sees it, as text. If that is Black, it is
+/// the board of the mirror image, in which White is to move.
+pub fn as_the_mover_sees_it(fen: &str) -> String {
+    let position = if fen.contains(" b ") { mirrored(fen) } else { fen.to_string() };
+    position.split(' ').next().unwrap().to_string()
+}
+
+/// Checks that things are in random order. `order` says for each one where it
+/// stood before, among `total` things.
+#[track_caller]
+pub fn check_random_order(order: &[usize], total: usize) {
+    let count = order.len() as f64;
+    assert!(count > 10_000.0, "{count} are too few to tell");
+    // In a random order something stood later than the one before it about
+    // half of the time. The limits below are five times the usual spread. In
+    // the old order, or if piles had only been put one after the other, it
+    // would be nearly always.
+    let rising = order.windows(2).filter(|pair| pair[0] < pair[1]).count() as f64;
+    assert!((rising - count / 2.0).abs() < 5.0 * (count / 12.0).sqrt(), "{rising} of {count}");
+    // And the first half has as much from the old first half as from the
+    // second.
+    let half = order.len() / 2;
+    let early = order[..half].iter().filter(|place| **place < total / 2).count() as f64;
+    assert!((early - count / 4.0).abs() < 5.0 * count.sqrt() / 4.0, "{early} of {half}");
+}
+
+/// Takes a file of records apart.
+pub fn records(bytes: &[u8]) -> Vec<[u8; 32]> {
+    let (records, rest) = bytes.as_chunks::<32>();
+    assert!(rest.is_empty(), "{} bytes are left over", rest.len());
+    records.to_vec()
+}
+
+pub fn sorted(mut records: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
+    records.sort_unstable();
+    records
 }
 
 /// How many lines there are, counting a last one without a line break.
