@@ -21,6 +21,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 
+use tal_core::nnue::RunningChecksum;
 use tal_core::types::PieceType;
 use tal_data::blocklist::BlockList;
 use tal_data::record::{
@@ -389,32 +390,6 @@ fn quick_checksum(examples: &[RawRecord]) -> u64 {
     })
 }
 
-/// The same checksum as `tal_core::nnue::checksum` (FNV-1a, 64 bits), for
-/// data that arrives in portions.
-pub struct RunningChecksum(u64);
-
-impl RunningChecksum {
-    pub fn new() -> RunningChecksum {
-        RunningChecksum(0xcbf2_9ce4_8422_2325)
-    }
-
-    pub fn add(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-
-    pub fn value(&self) -> u64 {
-        self.0
-    }
-}
-
-impl Default for RunningChecksum {
-    fn default() -> Self {
-        RunningChecksum::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,16 +711,5 @@ mod tests {
             assert!(data.check(&without, Some(&list)).is_ok(), "parts that leave it out are fine");
             assert!(data.check(&whole, Some(&BlockList::empty())).is_ok(), "it is not on this list");
         }
-    }
-
-    #[test]
-    fn the_running_checksum_equals_the_one_in_the_core() {
-        let bytes: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 251) as u8).collect();
-        let mut running = RunningChecksum::new();
-        for portion in bytes.chunks(37) {
-            running.add(portion);
-        }
-        assert_eq!(running.value(), checksum(&bytes));
-        assert_eq!(RunningChecksum::new().value(), checksum(&[]));
     }
 }

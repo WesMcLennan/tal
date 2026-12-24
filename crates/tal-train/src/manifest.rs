@@ -19,7 +19,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::data::{DataFile, RunningChecksum};
+use tal_core::nnue::RunningChecksum;
+
+use crate::data::DataFile;
 use crate::sha256::Sha256;
 
 /// The name of the notes about a whole folder.

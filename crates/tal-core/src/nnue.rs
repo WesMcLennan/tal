@@ -315,12 +315,38 @@ pub fn sub_row(acc: &mut [i16; HIDDEN], row: &[i16; HIDDEN]) {
 /// FNV-1a, a simple published checksum (Fowler, Noll and Vo). It catches
 /// damaged or cut-off files. It is not protection against tampering.
 pub fn checksum(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut sum = RunningChecksum::new();
+    sum.add(bytes);
+    sum.value()
+}
+
+/// The same checksum for data that arrives in pieces. For files that are too big
+/// to be in memory all at once.
+#[derive(Clone, Debug)]
+pub struct RunningChecksum(u64);
+
+impl RunningChecksum {
+    pub fn new() -> RunningChecksum {
+        RunningChecksum(0xcbf2_9ce4_8422_2325)
     }
-    hash
+
+    /// Adds more data. How it is cut into pieces makes no difference.
+    pub fn add(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// The checksum of everything added so far.
+    pub fn value(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for RunningChecksum {
+    fn default() -> RunningChecksum {
+        RunningChecksum::new()
+    }
 }
 
 /// Reads little-endian numbers from a byte slice, one after another.
@@ -629,5 +655,18 @@ mod tests {
         assert_eq!(checksum(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(checksum(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(checksum(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn the_checksum_does_not_depend_on_how_the_data_is_cut_up() {
+        let data: Vec<u8> = (0..=255).collect();
+        for size in [1, 7, 128, 255, 256] {
+            let mut in_pieces = RunningChecksum::new();
+            for piece in data.chunks(size) {
+                in_pieces.add(piece);
+                in_pieces.add(&[]);
+            }
+            assert_eq!(in_pieces.value(), checksum(&data), "pieces of {size}");
+        }
     }
 }

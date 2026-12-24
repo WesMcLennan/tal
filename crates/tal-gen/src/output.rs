@@ -14,6 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use tal_core::nnue::RunningChecksum;
 use tal_data::record::{Record, RECORD_BYTES};
 
 /// The three files that belong to one run.
@@ -86,7 +87,7 @@ impl Output {
 
     /// Checksum of the data so far.
     pub fn checksum(&self) -> u64 {
-        self.checksum.value
+        self.checksum.value()
     }
 
     /// Everything went well: writes the manifest and gives the data file its
@@ -128,28 +129,6 @@ fn create_new(path: &Path) -> Result<File, String> {
 
 fn cannot_write(path: &Path, problem: std::io::Error) -> String {
     format!("cannot write {}: {problem}", path.display())
-}
-
-/// The FNV-1a checksum of data that arrives in pieces.
-///
-/// Gives exactly the number that `tal_core::nnue::checksum` gives for all the
-/// data at once (there is a test). That one needs the whole file in memory,
-/// which could be several gigabytes.
-struct RunningChecksum {
-    value: u64,
-}
-
-impl RunningChecksum {
-    fn new() -> RunningChecksum {
-        RunningChecksum { value: 0xcbf2_9ce4_8422_2325 }
-    }
-
-    fn add(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.value ^= u64::from(*byte);
-            self.value = self.value.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -237,15 +216,5 @@ pub mod tests {
         let folder = Folder::new("no-folder");
         let problem = Output::create(Paths::new(&folder.0.join("missing/data.bin"))).err().unwrap();
         assert!(problem.contains("cannot create"), "{problem}");
-    }
-
-    #[test]
-    fn the_checksum_does_not_depend_on_how_the_data_is_cut_up() {
-        let data: Vec<u8> = (0..=255).collect();
-        let mut in_pieces = RunningChecksum::new();
-        for piece in data.chunks(7) {
-            in_pieces.add(piece);
-        }
-        assert_eq!(in_pieces.value, checksum(&data));
     }
 }
