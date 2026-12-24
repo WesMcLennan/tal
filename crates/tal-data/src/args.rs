@@ -59,6 +59,14 @@ impl Args {
         }
     }
 
+    /// The file names, for commands that take one or more.
+    pub fn one_or_more_words(&self, what: &str) -> Result<&[String], String> {
+        match self.words.as_slice() {
+            [] => Err(format!("missing: {what}")),
+            words => Ok(words),
+        }
+    }
+
     /// For commands that take options only.
     pub fn no_words(&self) -> Result<(), String> {
         match self.words.first() {
@@ -105,6 +113,13 @@ mod tests {
         assert!(parse("").unwrap().required("--seed").unwrap_err().contains("required"));
         assert!(parse("").unwrap().one_word("a file").is_err());
         assert!(parse("a b").unwrap().one_word("a file").unwrap_err().contains("'b'"));
+    }
+
+    #[test]
+    fn some_commands_take_many_words() {
+        let args = parse("b --seed 7 a c").unwrap();
+        assert_eq!(args.one_or_more_words("files").unwrap(), ["b", "a", "c"]);
+        assert_eq!(parse("--seed 7").unwrap().one_or_more_words("files"), Err("missing: files".to_string()));
     }
 
     #[test]

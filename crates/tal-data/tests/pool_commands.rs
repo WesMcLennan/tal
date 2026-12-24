@@ -3,7 +3,9 @@
 
 mod common;
 use common::samples::{blocklist, Samples};
-use common::{filter_args, mirrored, tal_data, Answer, Folder};
+use common::{
+    as_the_mover_sees_it, check_random_order, filter_args, records, sorted, tal_data, Answer, Folder,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -32,17 +34,6 @@ fn fill_buckets(folder: &Folder, lines: usize) -> Vec<[u8; 32]> {
 
 fn shuffle(folder: &Folder, seed: &str, out: &str) -> Answer {
     tal_data(&["shuffle", "--in", &folder.arg("buckets"), "--seed", seed, "--out", &folder.arg(out)], b"")
-}
-
-fn records(bytes: &[u8]) -> Vec<[u8; 32]> {
-    let (records, rest) = bytes.as_chunks::<32>();
-    assert!(rest.is_empty(), "{} bytes are left over", rest.len());
-    records.to_vec()
-}
-
-fn sorted(mut records: Vec<[u8; 32]>) -> Vec<[u8; 32]> {
-    records.sort_unstable();
-    records
 }
 
 #[test]
@@ -75,20 +66,7 @@ fn the_pool_is_really_in_random_order() {
             _ => None,
         })
         .collect();
-    let count = order.len() as f64;
-    assert!(count > 10_000.0);
-
-    // In a random order a record comes later in the input than the one before
-    // it about half of the time. The limits below are five times the usual
-    // spread. In the order of the input, or if the buckets had only been put
-    // one after the other, it would be nearly always.
-    let rising = order.windows(2).filter(|pair| pair[0] < pair[1]).count() as f64;
-    assert!((rising - count / 2.0).abs() < 5.0 * (count / 12.0).sqrt(), "{rising} of {count}");
-    // And the first half of the pool has as much from the first half of the
-    // input as from the second.
-    let half = order.len() / 2;
-    let early = order[..half].iter().filter(|place| **place < expected.len() / 2).count() as f64;
-    assert!((early - count / 4.0).abs() < 5.0 * count.sqrt() / 4.0, "{early} of {half}");
+    check_random_order(&order, expected.len());
 }
 
 /// Puts these records into the folder "buckets", as the filter would.
@@ -210,13 +188,6 @@ fn positions_that_are_not_new_are_counted() {
     // Nothing at the end, and nothing before it.
     assert_eq!((count(0), count(9)), (Ok(0), Ok(0)));
     assert!(count(10).unwrap_err().contains("holds only 9 records"));
-}
-
-/// A position as the player to move sees it, as text. If that is Black, it is
-/// the mirror image, in which White is to move.
-fn as_the_mover_sees_it(fen: &str) -> String {
-    let position = if fen.contains(" b ") { mirrored(fen) } else { fen.to_string() };
-    position.split(' ').next().unwrap().to_string()
 }
 
 #[test]

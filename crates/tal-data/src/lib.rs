@@ -22,6 +22,8 @@
 //! * `filter`    - turning the Lichess file into training examples
 //! * `buckets`   - the 64 files between filtering and shuffling
 //! * `shuffle`   - from the buckets to one file in random order
+//! * `batch`     - one file of positions from Tal's games against itself
+//! * `pool`      - from many such batches to one file in random order
 //! * `record_file` - reading a file of examples, one after the other
 //! * `overlap`   - how many validation positions also occur in the training data
 //! * `stats`     - looking into a finished file of examples
@@ -35,6 +37,7 @@
 //! never training data.
 
 pub mod args;
+pub mod batch;
 pub mod blocklist;
 pub mod buckets;
 pub mod filter;
@@ -47,6 +50,7 @@ pub mod openings;
 pub mod overlap;
 pub mod pgn;
 pub mod point_of_view;
+pub mod pool;
 pub mod pretty;
 pub mod record;
 pub mod record_file;
