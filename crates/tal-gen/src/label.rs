@@ -20,6 +20,9 @@
 //! | before each game: `ucinewgame`, then `isready` | `readyok` |
 //! | for each position: `position fen ...`, then `go depth 8` | `info ...` lines, then `bestmove ...` |
 //!
+//! `tal-exam` has the same conversation with the engine that judges Tal's moves.
+//! There every position is a "game" of its own (`score_alone`).
+//!
 //! No other option is ever set. In particular none of those that make an
 //! engine play worse on purpose: a teacher should do its best.
 //!
@@ -100,9 +103,9 @@ impl LabelEngine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("cannot start the label engine '{program}': {e}"))?;
+            .map_err(|e| format!("cannot start the engine '{program}': {e}"))?;
         let (Some(to_engine), Some(answers)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(format!("cannot talk to the label engine '{program}'"));
+            return Err(format!("cannot talk to the engine '{program}'"));
         };
         let from_engine = listen(answers)?;
         let mut engine = LabelEngine {
@@ -133,19 +136,31 @@ impl LabelEngine {
         candidates: &[Candidate],
         dropped: &mut Vec<DropReason>,
     ) -> Result<Vec<Candidate>, String> {
-        self.say("ucinewgame")?;
-        self.wait_until_ready()?;
+        self.forget()?;
         let mut kept = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let (score, best_move) = self
-                .ask_about(&candidate.pos)
-                .map_err(|problem| format!("{problem} (asked about {})", candidate.pos.to_fen()))?;
+            let (score, best_move) = self.ask_about(&candidate.pos)?;
             match usable_score(score, best_move) {
                 Ok(score) => kept.push(Candidate { pos: candidate.pos, score, depth: self.depth }),
                 Err(reason) => dropped.push(reason),
             }
         }
         Ok(kept)
+    }
+
+    /// The engine's score for one position, from the point of view of the side
+    /// to move. It has to forget everything first, so the score does not depend
+    /// on what it was asked before. There must be a legal move: an engine cannot
+    /// say anything useful about a game that is over.
+    pub fn score_alone(&mut self, pos: &Position) -> Result<Score, String> {
+        self.forget()?;
+        Ok(self.ask_about(pos)?.0)
+    }
+
+    /// Makes the engine forget everything it has been asked so far.
+    fn forget(&mut self) -> Result<(), String> {
+        self.say("ucinewgame")?;
+        self.wait_until_ready()
     }
 
     /// The opening of the conversation.
@@ -199,6 +214,10 @@ impl LabelEngine {
     /// are always given, and also how training records store them, so nothing
     /// is turned round.
     fn ask_about(&mut self, pos: &Position) -> Result<(Score, Move), String> {
+        self.ask(pos).map_err(|problem| format!("{problem} (asked about {})", pos.to_fen()))
+    }
+
+    fn ask(&mut self, pos: &Position) -> Result<(Score, Move), String> {
         self.say(&format!("position fen {}", pos.to_fen()))?;
         self.say(&format!("go depth {}", self.depth))?;
         let mut last_score = None;
@@ -301,7 +320,7 @@ impl LabelEngine {
     }
 
     fn problem(&self, what: &str) -> String {
-        format!("the label engine '{}' failed: {what}", self.program)
+        format!("the engine '{}' failed: {what}", self.program)
     }
 }
 

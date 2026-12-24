@@ -211,7 +211,7 @@ fn an_engine_that_cannot_be_used_is_refused_before_any_game() {
     let mut command = run(&folder, "a.bin");
     command.args(["--label-depth", "6", "--label-engine", "no-such-engine"]);
     let complaint = fail(command, 1);
-    assert!(complaint.contains("cannot start the label engine 'no-such-engine'"), "{complaint}");
+    assert!(complaint.contains("cannot start the engine 'no-such-engine'"), "{complaint}");
 }
 
 #[test]
