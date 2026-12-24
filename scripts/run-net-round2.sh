@@ -96,11 +96,13 @@ check_listed "$N" "$NEW" "$NEW_SHA"
 
 # By the plan a network whose validation loss is not lower than attempt 1's does
 # not play. Then its file should not be in nets/ at all. In case it is, this
-# looks at the figure in its row: the first number in the column for the loss.
+# looks at the figure in its row. The column for the loss says "0.00584 / 0.01516"
+# there: the network's, and then that of the hand-typed evaluation. Anything else
+# is not guessed at. It could be the figures of all three training runs.
 LOSS_OF_ATTEMPT_1="0.00584"
-loss="$(cut -d'|' -f7 <<<"$ROW" | grep -oE '[0-9]+[.][0-9]+' | sed -n 1p || true)"
+loss="$(cut -d'|' -f7 <<<"$ROW" | tr -d ' *`' | grep -xE '[0-9]+[.][0-9]+(/[0-9]+[.][0-9]+)?' | cut -d/ -f1 || true)"
 if [ -z "$loss" ]; then
-    say "The row of attempt $N in nets/README.md gives no validation loss that can be read, so the loss rule was not checked here."
+    say "The validation loss in the row of attempt $N in nets/README.md does not read like 0.00584 / 0.01516, so the loss rule was not checked here."
 elif ! awk -v loss="$loss" -v limit="$LOSS_OF_ATTEMPT_1" 'BEGIN { exit !(loss + 0 < limit + 0) }'; then
     say "Attempt $N does not play by the loss rule: by nets/README.md its validation loss is $loss, not lower than attempt 1's $LOSS_OF_ATTEMPT_1. Nothing to play."
     exit 0
@@ -359,6 +361,10 @@ CONF
 OUTSIDE="net-a$N-vs-sf19-elo$LAST_LEVEL-fast"
 text="$(outside_text "$OUTSIDE")"
 play_against_stockfish "matches/net-a$N-vs-sf$LAST_LEVEL-fast.conf" "$OUTSIDE" "outside check" "$NEW" "$NEW_SHA" "$text"
+if [ -z "$COUNTS" ]; then
+    echo "OUTSIDE CHECK: no result yet: $WAITING." >>"$VERDICT_FILE"
+    stop "Stopping: $WAITING."
+fi
 s="results/$COUNTS/summary.json"
 outside="scored $(score_of "$COUNTS") against Stockfish 19 set to $LAST_LEVEL ($(played "$s") games); the candidate, with the network of attempt 1, scored $(score_of "$ladder") in the same match ($ladder). $(problems "$s")"
 [ "$COUNTS" = "$OUTSIDE" ] ||

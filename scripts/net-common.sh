@@ -391,8 +391,9 @@ scored() { # <match id>
 # Plays a match against Stockfish by the plan's rule for disturbed matches: such
 # a match decides nothing and is played once more at once, under its name with
 # "-replay" added and with the same settings and seed. The replay counts,
-# whatever its score. If it was disturbed too, this stops the script.
-# Afterwards COUNTS is the id of the match that counts.
+# whatever its score. Afterwards COUNTS is the id of the match that counts. If
+# there is none, because the replay was disturbed too, for example, COUNTS is
+# empty and WAITING says why. Then the script has to stop.
 play_against_stockfish() { # <settings file> <match id> <what it is, for the log> <Tal's network> <its sha256> <text of its settings>
     local conf="$1" id="$2" what="$3" why own
     settings "$conf" <<<"$6"
@@ -410,7 +411,7 @@ play_against_stockfish() { # <settings file> <match id> <what it is, for the log
         fi
     fi
     find_result "$id" "$4" "$5"
-    [ -n "$COUNTS" ] || stop "Stopping: $WAITING."
+    [ -n "$COUNTS" ] || return 0
     own="$(field "results/$COUNTS/summary.json" "sum(1 for p in v['problems'] if p['engine'] == v['engine1'] and p['kind'] != 'loss on time')")"
     [ "$own" = "0" ] ||
         say "Crashes or illegal moves by Tal in $COUNTS: $own. By the plan each of them is a loss, as the referee scored it, and the match counts."

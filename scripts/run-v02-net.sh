@@ -232,6 +232,7 @@ run_ladder() {
     for level in $LADDER_LEVELS; do
         text="$(ladder_text "$level")"
         play_against_stockfish "$(ladder_conf "$level")" "$(ladder_match "$level")" "candidate's ladder, level $level" "$NET" "$NET_SHA" "$text"
+        [ -n "$COUNTS" ] || stop "Stopping: $WAITING."
         case "$(above_limit "$COUNTS")" in
             True) ;;
             False)
@@ -282,6 +283,7 @@ run_pair() {
     check_opponent "results/$ladder" "the two results at $PAIR_LEVEL would differ in more than the two techniques"
     text="$(pair_text "$id" "$ladder")"
     play_against_stockfish "matches/net-a1-vs-sf$PAIR_LEVEL-fast.conf" "$id" "the pair at $PAIR_LEVEL (the network alone)" "$NET" "$NET_SHA" "$text"
+    [ -n "$COUNTS" ] || stop "Stopping: $WAITING."
     say "At $PAIR_LEVEL, the two results that differ only in the two joined techniques: $(at_the_pair_level "$ladder"); $(at_the_pair_level "$COUNTS"). Nothing is claimed beyond these intervals."
 }
 

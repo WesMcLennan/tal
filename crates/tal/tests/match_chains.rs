@@ -1277,12 +1277,14 @@ fn only_what_goes_wrong_with_stockfish_makes_a_match_disturbed() {
         assert_eq!(matches_played(&project), expected, "{problems:?}: {log}");
         // A crash or an illegal move by Tal is a loss like any other. The log says
         // so in plain words, besides who it was.
-        let by_tal = problems.iter().filter(|(engine, ending, _)| *engine == tal && *ending != "time forfeit").map(|p| p.2).sum::<usize>();
+        let by_tal: usize = problems.iter().filter(|(engine, ending, _)| *engine == tal && *ending != "time forfeit").map(|p| p.2).sum();
         let plainly = format!(
             "Crashes or illegal moves by Tal in {id}: {by_tal}. By the plan each of them is a loss, as the referee scored it, \
              and the match counts."
         );
-        assert_eq!(without_times(&log).contains(&plainly.as_str()), by_tal > 0, "{problems:?}: {log}");
+        let about_tal = without_times(&log).into_iter().filter(|line| line.starts_with("Crashes or illegal moves by Tal"));
+        let expected = if by_tal > 0 { vec![plainly] } else { vec![] };
+        assert_eq!(about_tal.collect::<Vec<_>>(), expected, "{problems:?}: {log}");
         assert!(by_tal == 0 || log.contains("crashes or illegal moves: 3 (3 by Tal-net-with-nullmove-lmr)"), "{log}");
     }
 }
@@ -1391,9 +1393,11 @@ fn the_pair_at_2200_differs_from_the_ladder_only_in_the_two_techniques() {
 
 #[test]
 fn a_disturbed_pair_is_played_once_more() {
+    // The ladder goes up, and its next match breaks off. The pair needs only the
+    // result at 2200.
     let project = after_the_join(End::Pass);
-    make_up_level(&project, 2200, 100, 0);
-    play_parts(&project, &["ladder"]);
+    make_up_level(&project, 2200, 180, 0);
+    assert_eq!(project.run("run-v02-net.sh", &["ladder"], AS_MADE_UP).code, Some(4));
     let record = format!("results/{}/match.conf", candidate_match(2200));
 
     // The result at 2200 has to be the candidate's, with the techniques on.
@@ -1401,16 +1405,31 @@ fn a_disturbed_pair_is_played_once_more() {
     project.write(&record, right.replace("UseNullMove=true", "UseNullMove=false").as_bytes());
     expect_no_part(&project, &["pair"], "was not played with the settings that the plan gives the candidate now");
     project.write(&record, right.as_bytes());
+    // And it has to be the planned network's.
+    let record = format!("results/{}/versions.txt", candidate_match(2200));
+    let right = project.read(&record);
+    project.write(&record, right.replace(PLANNED_NETWORK_SHA256, MATERIAL_SHA256).as_bytes());
+    expect_no_part(&project, &["pair"], &format!("by {record}, {} was not played by builds/tal-p2r1", candidate_match(2200)));
+    project.write(&record, right.as_bytes());
 
     let replay = &format!("{PAIR}-replay");
     make_up_score(&project, PAIR, 180, 0);
     lose_by(&project, PAIR, 2, "time forfeit", 5);
     make_up_score(&project, replay, 60, 0);
+    let twice = project.copy();
     let log = play_parts(&project, &["pair"]);
-    assert_eq!(matches_played(&project), [JOIN, &candidate_match(2200), PAIR, replay]);
+    assert_eq!(matches_played(&project), [JOIN, &candidate_match(2200), &candidate_match(2400), PAIR, replay]);
     assert!(log.contains(&format!("DISTURBED: {PAIR}. Stockfish lost 5 games on time")), "{log}");
     assert!(log.contains("Tal-net-without-nullmove-lmr scored 0.3 in 200 games"), "{log}");
     assert_eq!(settings_of(&project, &format!("{PAIR_CONF}-replay")), with(pair_settings(), &[("MATCH_ID", replay)]));
+
+    // If the replay is disturbed too, there is no result to put beside the
+    // ladder's.
+    lose_by(&twice, replay, 2, "abandoned", 1);
+    let run = twice.run("run-v02-net.sh", &["pair"], AS_MADE_UP);
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    let both = format!("Stopping: {PAIR} was disturbed, and so was its replay. Neither decides anything, and the cause has to be found.");
+    assert_eq!(without_times(&run.out).last(), Some(&both.as_str()), "{}", run.out);
 }
 
 /// If the join did not pass, the candidate is the network alone. Then the match of
@@ -1892,7 +1911,13 @@ fn without_a_network_there_is_nothing_to_play() {
     // If the file is there although its loss is not lower, no game is spent on it.
     // The figure of attempt 1 is 0.00584.
     add_the_new_network(&project);
-    for (loss, plays) in [("0.00583 / 0.01516", true), ("**0.00584** / 0.01516", false), ("0.0061 / 0.01516", false)] {
+    for (loss, plays) in [
+        ("0.00583 / 0.01516", true),
+        ("**0.00584** / 0.01516", false),
+        ("0.0061 / 0.01516", false),
+        ("0.00599", false),
+        ("`0.00571`", true),
+    ] {
         list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, loss)]);
         for args in [&["2"][..], &["2", "check"]] {
             if !plays {
@@ -1903,10 +1928,14 @@ fn without_a_network_there_is_nothing_to_play() {
         }
     }
 
-    // If the row gives no figure, nobody can compare it, and the log says so.
-    list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, "see below")]);
-    let unknown = "The row of attempt 2 in nets/README.md gives no validation loss that can be read, so the loss rule was not checked here.";
-    expect_no_attempt(&project, &["2", "check"], 0, unknown);
+    // If the row says something else there, the script does not guess, and the log
+    // says so. It could be the figures of all three training runs, for example.
+    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516"] {
+        list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, other)]);
+        let log = play_attempt(&project, &["2", "check"], 0);
+        assert!(log.contains("does not read like 0.00584 / 0.01516, so the loss rule was not checked here."), "{log}");
+        assert!(log.contains("attempt 2 has everything it needs"), "{log}");
+    }
 
     // If the file has only gone missing, the log does not say that it was never
     // there.
@@ -2167,11 +2196,16 @@ fn a_disturbed_outside_check_is_played_once_more() {
     let end = format!("This is the replay, {replay}. The first match was disturbed: its score of 0.55 decides nothing");
     assert!(line.ends_with(&end), "{line}");
 
-    // If that one is disturbed too, there is no outside check in the verdict.
+    // If that one is disturbed too, there is no result, and the verdict says why.
     lose_by(&twice, replay, 2, "abandoned", 1);
-    let log = play_attempt(&twice, &["2"], 1);
-    assert!(log.contains("Neither decides anything, and the cause has to be found."), "{log}");
-    assert_eq!(verdict_of_attempt_2(&twice).lines().count(), 2);
+    let both = format!("{outside} was disturbed, and so was its replay. Neither decides anything, and the cause has to be found.");
+    for _ in 0..2 {
+        let log = play_attempt(&twice, &["2"], 1);
+        assert_eq!(without_times(&log).last(), Some(&format!("Stopping: {both}").as_str()), "{log}");
+        let verdict = verdict_of_attempt_2(&twice);
+        let lines: Vec<_> = verdict.lines().collect();
+        assert_eq!((lines.len(), lines[2]), (3, format!("OUTSIDE CHECK: no result yet: {both}").as_str()), "{verdict}");
+    }
 }
 
 #[test]
