@@ -16,7 +16,7 @@ Numbers in RESULTS.md come from a script, never from a tally by eye. This is
 that script. Where it takes them from:
 
 * match.conf     the settings the match was played with
-* versions.txt   the programs, the networks and the git commits
+* versions.txt   the programs, the networks, their sizes and the git commits
 * summary.json   the score, the Elo difference, the verdict of a sequential
                  test, and the problems (made by scripts/summarize-match.py)
 * games.pgn      the times and the speeds. The results in it are counted too,
@@ -341,9 +341,9 @@ def engine_facts(number, conf, versions):
     network = None
     if noted.get(f"network {number}"):
         path, _, sha256 = noted[f"network {number}"].partition(" sha256 ")
-        network = {"file": path, "sha256": sha256 or None}
+        network = {"file": path, "sha256": sha256 or None, "bytes": bytes_in(noted.get(f"net {number} size"))}
     elif "EvalFile" in options_in(options):
-        network = {"file": options_in(options)["EvalFile"], "sha256": None}
+        network = {"file": options_in(options)["EvalFile"], "sha256": None, "bytes": None}
     commit = noted.get("built from")
     calls_itself = noted.get("reports as")
     return {
@@ -351,11 +351,18 @@ def engine_facts(number, conf, versions):
         "program": noted.get("program") or conf.get(f"ENGINE{number}_CMD"),
         "calls_itself": re.sub(r"^id name ", "", calls_itself) if calls_itself else None,
         "sha256": noted.get("sha256"),
+        "bytes": bytes_in(noted.get("size")),
         "commit": commit.replace("git commit ", "") if commit else None,
         "options": options,
         "network": network,
         "warning": noted.get("warning"),
     }
+
+
+def bytes_in(text):
+    """The number in "569840 bytes", or None."""
+    match = re.match(r"^(\d+) bytes$", text or "")
+    return int(match[1]) if match else None
 
 
 def options_in(text):
@@ -669,6 +676,11 @@ def settings_part(facts):
             return "none set"
         return f"`{engine['network']['file']}`, sha256 {known(engine['network']['sha256'], '`{}`')}"
 
+    def size(*files):
+        """The bytes of all these files together."""
+        sizes = [file["bytes"] for file in files]
+        return known(None if None in sizes else sum(sizes), "{:,} bytes")
+
     rows = [
         row("Name in this match", lambda e: code(e["name"])),
         row("Program", lambda e: known(e["program"], "`{}`")),
@@ -679,6 +691,14 @@ def settings_part(facts):
     ]
     if any(engine["network"] for engine in engines):
         rows.append(row("Neural network", network))
+    # The first matches have no sizes on record.
+    if any(engine["bytes"] for engine in engines):
+        rows.append(row("Size of the program", size))
+        if any(engine["network"] for engine in engines):
+            # Stockfish has networks too, but they are inside its program file.
+            rows.append(row("Size of the network file",
+                            lambda e: size(e["network"]) if e["network"] else "no network file"))
+            rows.append(row("Size of both together", lambda e: size(e, e["network"]) if e["network"] else size(e)))
     if any(engine["warning"] for engine in engines):
         rows.append(row("Warning when it was loaded", lambda e: e["warning"] or "none"))
 
@@ -959,12 +979,15 @@ engine 1:     Tal-x
   program:    builds/tal-x
   reports as: id name Tal 0.0.1
   sha256:     aaaaaaaaaaaaaaaa
+  size:       1000000 bytes
   network 1:  nets/x.talnet sha256 bbbbbbbbbbbbbbbb
+  net 1 size: 234567 bytes
   built from: git commit fedcba9876543210
 engine 2:     Fish-1500
   program:    /somewhere/stockfish
   reports as: id name Stockfish 19
   sha256:     cccccccccccccccc
+  size:       99771448 bytes
 referee:      fastchess 1.8.3
 """
 
@@ -1052,6 +1075,9 @@ def self_test():
     check("warnings", good["warnings"], [])
     for part in ("**Tal scored 83.3% against Stockfish 19 set to 1500 at time control 10+0.1**: 2 wins, 1 draw and "
                  "0 losses in 3 games.", "+280 (95% interval +12 to beyond measuring)", "sha256 `bbbbbbbbbbbbbbbb`",
+                 "| Size of the program | 1,000,000 bytes | 99,771,448 bytes |",
+                 "| Size of the network file | 234,567 bytes | no network file |",
+                 "| Size of both together | 1,234,567 bytes | 99,771,448 bytes |",
                  "| `made-up` | Stockfish 19, `UCI_Elo` 1500 | 10+0.1 | 3 | 2 / 1 / 0 | 83.3% |",
                  "of which 11 minutes without a game (2 Jan 23:58 to 3 Jan 00:10)", "**6.00 (+50.0%)**",
                  "| 2 | 3 Jan 00:10 to 3 Jan 00:10 |", "`Fish-1500`: 1 loss on time.",
@@ -1059,6 +1085,11 @@ def self_test():
                  "Kind of gain: code change / training / measurement only"):
         check(f"the section says {part!r}", part in text, True)
     check("the JSON can be read back", json.loads(as_json([good]))[0]["result"]["wins"], 2)
+    without = "\n".join(line for line in TEST_VERSIONS.splitlines() if "size:" not in line)
+    check("a record without sizes", "Size" in report(facts(TEST_SUMMARY, versions=without)), False)
+    text = report(facts(TEST_SUMMARY, versions=TEST_VERSIONS.replace("  net 1 size: 234567 bytes\n", "")))
+    check("one size is missing", ["| Size of the network file | not recorded | no network file |" in text,
+                                  "| Size of both together | not recorded | 99,771,448 bytes |" in text], [True, True])
 
     bad = facts({**TEST_SUMMARY, "wins": 3, "problems": []})
     check("two disagreements", [warning.split(".")[0] for warning in bad["warnings"]],
