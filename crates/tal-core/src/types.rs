@@ -280,8 +280,14 @@ impl MoveList {
 
     #[inline]
     pub fn push(&mut self, mv: Move) {
-        self.moves[self.len] = mv;
-        self.len += 1;
+        // Positions are checked when they are read in, so the list cannot
+        // really fill up. The guard means that even if it somehow did, the
+        // engine would drop a move rather than crash.
+        debug_assert!(self.len < self.moves.len(), "move list overflow");
+        if self.len < self.moves.len() {
+            self.moves[self.len] = mv;
+            self.len += 1;
+        }
     }
 
     #[inline]

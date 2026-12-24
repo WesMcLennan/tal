@@ -223,7 +223,8 @@ impl Position {
         }
         self.hash ^= ZOBRIST.castling[self.castling as usize];
 
-        self.halfmove += 1;
+        self.halfmove = self.halfmove.saturating_add(1);
+        let mut ep_candidate = NO_SQUARE;
 
         if mv.is_capture() {
             // En passant is the one capture where the captured pawn is not on
@@ -244,14 +245,11 @@ impl Position {
         if pt == PieceType::Pawn {
             self.halfmove = 0;
             if flag == FLAG_DOUBLE_PUSH {
-                // Only remember the en passant square if an enemy pawn is
-                // actually placed to capture there. Otherwise two positions
-                // that are really the same would get different hashes, and
-                // draws by repetition could be missed.
+                // Possibly an en passant chance for the opponent. Whether it
+                // is a real one is decided at the end, once the move is done.
                 let ep_sq = (from + to) / 2;
                 if PAWN_ATTACKS[us.idx()][ep_sq as usize] & self.pieces(them, PieceType::Pawn) != 0 {
-                    self.ep = ep_sq;
-                    self.hash ^= ZOBRIST.ep_file[file_of(ep_sq) as usize];
+                    ep_candidate = ep_sq;
                 }
             }
         }
@@ -271,8 +269,36 @@ impl Position {
         self.side = them;
         self.hash ^= ZOBRIST.side;
         if us == Color::Black {
-            self.fullmove += 1;
+            self.fullmove = self.fullmove.saturating_add(1);
         }
+
+        // Only remember the en passant square if the opponent really has a
+        // legal en passant capture. Otherwise two positions that are the same
+        // for every practical purpose would get different hashes, and a draw
+        // by repetition could be counted one short.
+        if ep_candidate != NO_SQUARE {
+            self.ep = ep_candidate;
+            if self.has_legal_en_passant() {
+                self.hash ^= ZOBRIST.ep_file[file_of(ep_candidate) as usize];
+            } else {
+                self.ep = NO_SQUARE;
+            }
+        }
+    }
+
+    /// With `self.ep` set: can the side to move actually capture there
+    /// without leaving its own king in check?
+    fn has_legal_en_passant(&self) -> bool {
+        let us = self.side;
+        let them = us.flip();
+        let mut capturers = PAWN_ATTACKS[them.idx()][self.ep as usize] & self.pieces(us, PieceType::Pawn);
+        while capturers != 0 {
+            let from = pop_lsb(&mut capturers);
+            if self.play(Move::new(from, self.ep, FLAG_EN_PASSANT)).is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Plays a move and returns the new position, or `None` if the move is
@@ -387,6 +413,20 @@ impl Position {
         if pos.by_type[PieceType::Pawn.idx()] & (RANK_1 | RANK_8) != 0 {
             return Err(String::from("pawns cannot stand on the first or last rank"));
         }
+        // No real game can have more material than this: 8 pawns, and extra
+        // queens, rooks, bishops or knights only by promoting a pawn. Refusing
+        // anything beyond it also guarantees the move list can never overflow.
+        for color in [Color::White, Color::Black] {
+            let count = |pt: PieceType| pos.pieces(color, pt).count_ones() as i32;
+            let pawns = count(PieceType::Pawn);
+            let promoted = (count(PieceType::Queen) - 1).max(0)
+                + (count(PieceType::Rook) - 2).max(0)
+                + (count(PieceType::Bishop) - 2).max(0)
+                + (count(PieceType::Knight) - 2).max(0);
+            if pawns > 8 || pawns + promoted > 8 {
+                return Err(String::from("one side has more pieces than is possible in a real game"));
+            }
+        }
 
         pos.side = match parts[1] {
             "w" => Color::White,
@@ -435,12 +475,19 @@ impl Position {
             }
         }
 
+        // Absurdly large counters are capped rather than rejected.
         pos.halfmove = match parts.get(4) {
-            Some(text) => text.parse().map_err(|_| format!("bad half-move clock '{text}' in FEN"))?,
+            Some(text) => text
+                .parse::<u32>()
+                .map_err(|_| format!("bad half-move clock '{text}' in FEN"))?
+                .min(1_000) as u16,
             None => 0,
         };
         pos.fullmove = match parts.get(5) {
-            Some(text) => text.parse().map_err(|_| format!("bad move number '{text}' in FEN"))?,
+            Some(text) => text
+                .parse::<u32>()
+                .map_err(|_| format!("bad move number '{text}' in FEN"))?
+                .clamp(1, 10_000) as u16,
             None => 1,
         };
 
@@ -448,6 +495,12 @@ impl Position {
         let waiting = pos.side.flip();
         if pos.is_square_attacked(pos.king_square(waiting), pos.side) {
             return Err(String::from("the side that is not to move is in check"));
+        }
+
+        // Same rule as in `make_move`: keep the en passant square only if a
+        // capture there is fully legal.
+        if pos.ep != NO_SQUARE && !pos.has_legal_en_passant() {
+            pos.ep = NO_SQUARE;
         }
 
         pos.hash = pos.compute_hash();
@@ -578,6 +631,56 @@ mod tests {
         for fen in bad {
             assert!(Position::from_fen(fen).is_err(), "should reject: {fen}");
         }
+    }
+
+    #[test]
+    fn impossible_amounts_of_material_are_rejected() {
+        let bad = [
+            "knQ1QQQQ/ppQ4Q/QQ5Q/3Q3Q/Q6Q/Q6Q/Q6Q/1QQQQQQK w - - 0 1", // dozens of queens
+            "4k3/pppppppp/p7/8/8/8/8/4K3 w - - 0 1",                   // nine pawns
+            "4k3/8/8/8/8/8/PPPPPPPP/QQ2K3 w - - 0 1",                  // 8 pawns and 2 queens
+        ];
+        for fen in bad {
+            assert!(Position::from_fen(fen).is_err(), "should reject: {fen}");
+        }
+        // Nine queens is possible (all eight pawns promoted).
+        assert!(Position::from_fen("qqqqqqqq/q7/8/8/8/8/8/4K2k w - - 0 1").is_ok());
+    }
+
+    #[test]
+    fn huge_move_counters_are_capped_not_crashed_on() {
+        let pos = Position::from_fen("4k3/8/8/8/8/8/8/R3K3 w - - 65535 65535").unwrap();
+        assert!(pos.halfmove_clock() <= 1_000);
+        let a1 = A1;
+        let next = pos.play(Move::new(a1, a1 + 8, FLAG_QUIET)).unwrap();
+        assert!(next.halfmove_clock() >= pos.halfmove_clock());
+    }
+
+    #[test]
+    fn en_passant_square_is_dropped_when_the_capture_would_be_illegal() {
+        // After e2-e4 the black pawn on d4 stands next to it, but capturing
+        // en passant would open the d-file onto Black's own king. So there is
+        // no real en passant chance, and the square must not be recorded.
+        let before = Position::from_fen("3k4/8/8/8/3p4/8/4P3/3RK3 w - - 0 1").unwrap();
+        let e2 = parse_square("e2").unwrap();
+        let e4 = parse_square("e4").unwrap();
+        let after = before.play(Move::new(e2, e4, FLAG_DOUBLE_PUSH)).unwrap();
+        assert_eq!(after.ep_square(), NO_SQUARE);
+        assert_eq!(after.hash(), after.compute_hash());
+        // Reading the same position from text agrees, even if the text claims e3.
+        let read = Position::from_fen("3k4/8/8/8/3pP3/8/8/3RK3 b - e3 0 1").unwrap();
+        assert_eq!(read.ep_square(), NO_SQUARE);
+        assert_eq!(read.hash(), after.hash());
+    }
+
+    #[test]
+    fn en_passant_square_is_kept_when_the_capture_is_legal() {
+        let before = Position::from_fen("4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1").unwrap();
+        let e2 = parse_square("e2").unwrap();
+        let e4 = parse_square("e4").unwrap();
+        let after = before.play(Move::new(e2, e4, FLAG_DOUBLE_PUSH)).unwrap();
+        assert_eq!(after.ep_square(), parse_square("e3").unwrap());
+        assert_eq!(after.hash(), after.compute_hash());
     }
 
     #[test]

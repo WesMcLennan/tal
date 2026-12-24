@@ -264,8 +264,9 @@ impl<E: Evaluator> Searcher<E> {
                 pv: &self.pv.moves[0][..self.pv.len[0]],
             });
 
-            // A forced mate has been found: looking deeper will not change it.
-            if best_score.abs() >= MATE_BOUND {
+            // A forced mate has been found, and the search has gone at least as
+            // deep as the mate is long, so no shorter mate was missed.
+            if best_score.abs() >= MATE_BOUND && MATE - best_score.abs() <= depth as i32 {
                 break;
             }
             if let Some(soft) = limits.soft_ms {
@@ -368,12 +369,21 @@ impl<E: Evaluator> Searcher<E> {
         }
 
         // Have we searched this position before?
+        //
+        // Care is needed near the 50-move rule. The table recognises a position
+        // by its pieces, not by how many moves have passed since the last
+        // capture or pawn move. A score found when that count was low can be
+        // badly wrong when a draw is only a move or two away. So if the draw
+        // could be reached within this search, the stored score is not trusted
+        // (and no score is stored). The remembered best move is still used to
+        // decide what to try first, which is always safe.
+        let fifty_move_safe = pos.halfmove_clock() as i32 + depth < 100;
         let original_alpha = alpha;
         let mut hash_move = Move::NULL;
         if self.features.hash_table {
             if let Some(entry) = self.tt.probe(pos.hash(), ply) {
                 hash_move = entry.mv;
-                if entry.depth as i32 >= depth {
+                if fifty_move_safe && entry.depth as i32 >= depth {
                     let score = entry.score as i32;
                     match entry.bound {
                         Bound::Exact => return score,
@@ -436,7 +446,7 @@ impl<E: Evaluator> Searcher<E> {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
-        if self.features.hash_table {
+        if self.features.hash_table && fifty_move_safe {
             let (bound, mv) = if best_score >= beta {
                 (Bound::Lower, best_move)
             } else if best_score > original_alpha {
@@ -719,6 +729,36 @@ mod tests {
             Score::Centipawns(cp) => assert!(cp > 300, "score was {cp}"),
             Score::Mate(n) => assert!(n > 0),
         }
+    }
+
+    #[test]
+    fn hash_table_does_not_hide_the_fifty_move_rule() {
+        // White is winning easily (rook and pawn against a bare king).
+        // First search with the 50-move counter at 0, which fills the hash
+        // table with happy scores. Then search the same pieces with the
+        // counter at 98: now any move that is not a pawn move lets Black draw
+        // at once. The table must not talk the search out of seeing that.
+        let mut searcher = Searcher::new(PstEval::new(), 8);
+        let limits = Limits { depth: Some(8), ..Limits::default() };
+        let fresh = Position::from_fen("8/8/8/3k4/8/8/4P3/R3K3 w - - 0 1").unwrap();
+        searcher.search(&fresh, &[], &limits, &NoLimit, &mut |_| {});
+
+        let nearly_drawn = Position::from_fen("8/8/8/3k4/8/8/4P3/R3K3 w - - 98 90").unwrap();
+        let result = searcher.search(&nearly_drawn, &[], &limits, &NoLimit, &mut |_| {});
+        let best = result.best_move.unwrap();
+        assert_eq!(
+            nearly_drawn.piece_type_on(best.from()),
+            Some(PieceType::Pawn),
+            "played {best}, which allows a 50-move draw"
+        );
+    }
+
+    #[test]
+    fn keeps_looking_for_the_shortest_mate() {
+        // Two rooks against a bare king: there is a mate in 2. The search
+        // must not stop at the first, longer mate it happens to see.
+        let result = search_fen("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1", 8, Features::default());
+        assert_eq!(result.score, Score::Mate(2));
     }
 
     #[test]

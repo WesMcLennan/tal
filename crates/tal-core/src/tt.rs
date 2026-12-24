@@ -6,9 +6,12 @@
 //! score was found, how deep the search went, and which move was best.
 //!
 //! It is a fixed-size array. A position's hash picks its slot. Two different
-//! positions can land on the same slot; then the newer or deeper result
-//! usually replaces the old one. The full hash is stored in the slot, so a
-//! lookup can tell whether the slot really holds the position it wants.
+//! positions can land on the same slot; then the newer one simply replaces
+//! the older one. (Known weakness: a shallow result can push out a valuable
+//! deep one. Keeping several entries per slot is the usual cure, and is a
+//! candidate for a later, measured improvement.) The full hash is stored in
+//! the slot, so a lookup can tell whether the slot really holds the position
+//! it wants.
 
 use crate::search::MATE_BOUND;
 use crate::types::Move;

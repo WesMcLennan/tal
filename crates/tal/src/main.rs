@@ -50,6 +50,10 @@ struct Engine {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     overhead_ms: u64,
+    /// False after a `position` command we could not understand. Until a good
+    /// one arrives, `go` answers "no move" instead of thinking about some
+    /// other, stale position.
+    position_ok: bool,
 }
 
 impl Engine {
@@ -60,6 +64,7 @@ impl Engine {
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
             overhead_ms: DEFAULT_OVERHEAD_MS,
+            position_ok: true,
         }
     }
 
@@ -91,6 +96,7 @@ impl Engine {
                 self.finish_search();
                 self.searcher.lock().unwrap().new_game();
                 self.game = Game::startpos();
+                self.position_ok = true;
             }
             "setoption" => self.set_option(&tokens),
             "position" => self.set_position(&tokens),
@@ -153,26 +159,31 @@ impl Engine {
         // Forms: position startpos [moves ...]
         //        position fen <fen text> [moves ...]
         self.finish_search();
+        self.position_ok = false;
         let moves_at = tokens.iter().position(|&t| t == "moves").unwrap_or(tokens.len());
         let start = match tokens.get(1) {
             Some(&"startpos") => Position::startpos(),
-            Some(&"fen") => match Position::from_fen(&tokens[2..moves_at].join(" ")) {
+            Some(&"fen") if moves_at >= 2 => match Position::from_fen(&tokens[2..moves_at].join(" ")) {
                 Ok(pos) => pos,
                 Err(problem) => {
                     println!("info string could not read position: {problem}");
                     return;
                 }
             },
-            _ => return,
+            _ => {
+                println!("info string could not read position: expected 'startpos' or 'fen'");
+                return;
+            }
         };
         let mut game = Game::new(start);
         for text in tokens.iter().skip(moves_at + 1) {
             if let Err(problem) = game.play_uci(text) {
                 println!("info string {problem}");
-                break;
+                return;
             }
         }
         self.game = game;
+        self.position_ok = true;
     }
 
     fn go(&mut self, tokens: &[&str], received: Instant) {
@@ -188,12 +199,22 @@ impl Engine {
         let mut nodes: Option<u64> = None;
         let mut perft_depth: Option<u32> = None;
         let mut infinite = false;
+        let mut clock_mentioned = false;
+
+        if !self.position_ok {
+            println!("info string no valid position has been set");
+            println!("bestmove 0000");
+            return;
+        }
 
         // Some apps send a negative clock when time has run out; treat as zero.
         let number = |i: usize| -> Option<u64> {
             tokens.get(i + 1).and_then(|t| t.parse::<i64>().ok()).map(|n| n.max(0) as u64)
         };
         for (i, &token) in tokens.iter().enumerate() {
+            if matches!(token, "wtime" | "btime" | "winc" | "binc" | "movestogo" | "movetime") {
+                clock_mentioned = true;
+            }
             match token {
                 "wtime" => wtime = number(i),
                 "btime" => btime = number(i),
@@ -239,6 +260,13 @@ impl Engine {
             let (soft, hard) = allocate(&clock);
             limits.soft_ms = Some(soft);
             limits.hard_ms = Some(hard);
+        }
+        // A clock was mentioned but we could not get a time limit out of it
+        // (our own clock missing, or a number we could not read). Thinking
+        // with no limit would lose on time, so answer quickly instead.
+        if clock_mentioned && !infinite && limits.hard_ms.is_none() && depth.is_none() && nodes.is_none() {
+            println!("info string no usable clock for the side to move; using 100 ms");
+            limits.hard_ms = Some(100);
         }
 
         self.stop.store(false, Ordering::Relaxed);
@@ -312,10 +340,19 @@ fn main() {
         return;
     }
 
+    // Read raw bytes and convert leniently, so one line of garbage cannot
+    // shut the engine down.
     let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+    let mut input = stdin.lock();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match input.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
         let received = Instant::now();
+        let line = String::from_utf8_lossy(&bytes);
         if !engine.handle(line.trim(), received) {
             return;
         }
