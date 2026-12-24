@@ -11,8 +11,8 @@
 //! Two environment variables (settings a program inherits from whoever
 //! started it) control it:
 //!
-//! * `FAKE_ENGINE` says how to behave: one of the words in `score_for`,
-//!   `greet` and `answer` below.
+//! * `FAKE_ENGINE` says how to behave: one of the words in `main`, `greet`,
+//!   `score_for` and `answer` below.
 //! * `FAKE_ENGINE_LOG` can name a file. Every line it is sent is added there.
 //!
 //! Anything it does not expect makes it stop with an error, so a test in which
@@ -32,6 +32,10 @@ fn main() {
     let behaviour = std::env::var("FAKE_ENGINE").expect("FAKE_ENGINE must say how to behave");
     let log = std::env::var("FAKE_ENGINE_LOG").ok();
     say("Fake Engine 1, which plays no chess at all");
+    if behaviour == "never-starts" {
+        say("no network, no chess");
+        exit(6);
+    }
 
     let mut position: Option<Position> = None;
     let mut asked = 0; // How many positions since the last "ucinewgame".
@@ -73,6 +77,9 @@ fn greet(behaviour: &str) {
     match behaviour {
         "quits" => exit(5),
         "mute" => fall_silent(),
+        "chatters" => loop {
+            say("Nice weather today");
+        },
         "no-name" => {}
         "many-names" => say(&format!("id name Fake Engine {}", std::process::id())),
         _ => say("id name Fake Engine 1"),
@@ -125,7 +132,10 @@ fn answer(behaviour: &str, pos: &Position, depth: u32, asked: i32) {
 
     say("info string depth 99 score cp 7777");
     match trouble {
-        "dies" => exit(7),
+        "dies" => {
+            say("info string about to die");
+            exit(7);
+        }
         "hangs" => fall_silent(),
         "babbles" => say("Unknown command: 'go'. Type help for more information."),
         "garbles" => say(&format!("info depth {depth} score cp many nodes 40 pv {mv}")),

@@ -150,8 +150,10 @@ fn nothing_is_said_beyond_what_is_needed() {
 fn an_engine_that_cannot_be_used_is_refused_before_any_game() {
     let folder = Folder::new("start");
     for (behaviour, clue) in [
-        ("quits", "stopped running (exit status: 5)"),
+        ("never-starts", "stopped running (exit status: 6). The last thing it said was 'no network, no chess'"),
+        ("quits", "stopped running (exit status: 5). The last thing it said was 'Fake Engine 1, which plays"),
         ("mute", "said nothing for 3 seconds"),
+        ("chatters", "without coming to the point"),
         ("no-name", "did not say its name"),
         ("no-threads", "no option 'Threads'"),
         ("no-hash", "no option 'Hash'"),
@@ -178,7 +180,7 @@ fn an_engine_that_misbehaves_stops_the_run() {
     let folder = Folder::new("trouble");
     let third_position = &retell(PstEval::new, SEED, 1, NODES)[0].fens[2];
     for (behaviour, clue) in [
-        ("dies", "stopped running (exit status: 7)"),
+        ("dies", "stopped running (exit status: 7). The last thing it said was 'info string about to die'"),
         ("hangs", "said nothing for 3 seconds"),
         ("babbles", "it said 'Unknown command: 'go'. Type help for more information.'"),
         ("garbles", "a number is missing or unreadable"),

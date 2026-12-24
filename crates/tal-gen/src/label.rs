@@ -34,10 +34,10 @@
 //! # When something is wrong
 //!
 //! Wrong labels would spoil the training without anyone noticing. So the run
-//! stops as soon as the engine dies, falls silent, answers with something we
-//! do not understand, searches less deeply than asked, or suggests a move
-//! that is illegal in the position we asked about (which would mean that it
-//! is looking at a different one).
+//! stops as soon as the engine dies, falls silent, talks without end, answers
+//! with something we do not understand, searches less deeply than asked, or
+//! suggests a move that is illegal in the position we asked about (which
+//! would mean that it is looking at a different one).
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -59,6 +59,10 @@ pub const LABEL_THREADS: u32 = 1;
 /// Its memory, in megabytes. Short searches need very little.
 pub const LABEL_HASH_MB: u32 = 16;
 
+/// An engine that has said this many lines without coming to the point never
+/// will. Real ones need a few dozen.
+const MOST_LINES: u32 = 100_000;
+
 /// A running label engine.
 pub struct LabelEngine {
     /// What the user called it, for messages.
@@ -70,6 +74,10 @@ pub struct LabelEngine {
     child: Child,
     to_engine: ChildStdin,
     from_engine: Receiver<io::Result<String>>,
+    /// How many lines it has said since we last said something.
+    lines_heard: u32,
+    /// The last thing it said. If it dies, this may explain why.
+    last_words: String,
 }
 
 impl LabelEngine {
@@ -93,6 +101,8 @@ impl LabelEngine {
             child,
             to_engine,
             from_engine,
+            lines_heard: 0,
+            last_words: String::new(),
         };
         engine.introduce()?;
         Ok(engine)
@@ -215,6 +225,7 @@ impl LabelEngine {
 
     /// Sends one line to the engine.
     fn say(&mut self, line: &str) -> Result<(), String> {
+        self.lines_heard = 0;
         let sent = writeln!(self.to_engine, "{line}").and_then(|()| self.to_engine.flush());
         match sent {
             Ok(()) => Ok(()),
@@ -225,8 +236,12 @@ impl LabelEngine {
 
     /// Waits for the engine's next line. Spaces around it are removed.
     fn hear(&mut self) -> Result<String, String> {
+        self.lines_heard += 1;
+        if self.lines_heard > MOST_LINES {
+            return Err(self.problem(&format!("it said {MOST_LINES} lines without coming to the point")));
+        }
         match self.from_engine.recv_timeout(self.patience) {
-            Ok(Ok(line)) => Ok(line.trim().to_string()),
+            Ok(Ok(line)) => Ok(self.remember(&line)),
             Ok(Err(e)) => Err(self.problem(&format!("cannot read its answer: {e}"))),
             Err(RecvTimeoutError::Timeout) => Err(self.problem(&format!(
                 "it has said nothing for {} seconds. Is it a UCI chess engine?",
@@ -234,6 +249,16 @@ impl LabelEngine {
             ))),
             Err(RecvTimeoutError::Disconnected) => Err(self.gone()),
         }
+    }
+
+    /// Keeps a line in case it turns out to be the engine's last words.
+    /// Returns it without the spaces around it.
+    fn remember(&mut self, line: &str) -> String {
+        let line = line.trim().to_string();
+        if !line.is_empty() {
+            self.last_words = line.clone();
+        }
+        line
     }
 
     /// The message for an engine that is no longer there.
@@ -245,7 +270,12 @@ impl LabelEngine {
             Ok(status) => status.to_string(),
             Err(e) => e.to_string(),
         };
-        self.problem(&format!("it stopped running ({how})"))
+        // It may have said something that nobody has read yet.
+        for _ in 0..MOST_LINES {
+            let Ok(Ok(line)) = self.from_engine.recv_timeout(Duration::from_secs(1)) else { break };
+            self.remember(&line);
+        }
+        self.problem(&format!("it stopped running ({how}). The last thing it said was '{}'", self.last_words))
     }
 
     fn unexpected(&self, line: &str, wanted: &str) -> String {
@@ -269,9 +299,11 @@ impl Drop for LabelEngine {
 /// Reads the engine's answers on a thread of their own and passes them on.
 ///
 /// Reading a line means waiting until there is one, however long that takes.
-/// With a thread in between, the one who is waiting can give up.
+/// With a thread in between, the one who is waiting can give up. At most
+/// 1,000 lines are kept waiting, so an engine that never stops talking cannot
+/// fill up the computer's memory.
 fn listen(answers: ChildStdout) -> Result<Receiver<io::Result<String>>, String> {
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::sync_channel(1_000);
     thread::Builder::new()
         .name(String::from("label-engine-reader"))
         .spawn(move || {
