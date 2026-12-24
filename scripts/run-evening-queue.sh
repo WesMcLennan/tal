@@ -19,6 +19,13 @@
 #   6. step 5, static exchange evaluation
 #   7. the slow match that the v0.1.0 plan still owes (scripts/run-ladder.sh)
 #   8. step 4, aspiration windows
+# and then, by "The plan for the v0.3 search steps" (scripts/run-v03-steps.sh):
+#   9. v0.3 step 1, skipping hopeless moves
+#  10. v0.3 step 2, the better history table
+#  11. v0.3 step 3, better use of the clock
+#  12. the ladder of the next candidate, if at least one of these three passed
+# The last four need a new frozen program. If it is not there when the queue gets
+# to them, they are left out, and the log says so.
 #
 # The order is not a match setting. Every match's settings are committed
 # before its first game by the scripts called here, and every match uses its
@@ -120,6 +127,11 @@ done
 
 scripts/run-v02-net.sh check 9>&- || refuse "the line above says why."
 scripts/run-net-round2.sh 2 check 9>&- || refuse "the line above says why."
+
+# The v0.3 steps come last, and nothing else on the list needs them. So nothing that
+# is missing for them keeps the queue from starting. It is only said here.
+scripts/run-v03-steps.sh check 9>&- ||
+    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. There is time to put it right until the queue gets there. Everything before them is played all the same."
 
 # The slow match is the only one that these two scripts know nothing about.
 SLOW_SETTINGS="matches/slow-sf2000.conf"
@@ -262,6 +274,19 @@ part() {
     stopped_names="$stopped_names; $name"
 }
 
+# Says why the v0.3 steps cannot begin: their frozen program is not there yet, or its
+# fingerprint has not been filled in. Says nothing if both are there.
+no_v03_program() {
+    (
+        source scripts/net-common.sh
+        if [ -z "$V03_BUILD_SHA" ]; then
+            echo "the fingerprint of $V03_BUILD is not filled in (V03_BUILD_SHA in scripts/net-common.sh)"
+        elif [ ! -x "$V03_BUILD" ]; then
+            echo "$V03_BUILD is not there"
+        fi
+    )
+}
+
 say "started"
 
 part "the join" scripts/run-v02-net.sh join
@@ -272,5 +297,15 @@ part "step 3, reverse futility pruning" scripts/run-v02-net.sh rfp
 part "step 5, static exchange evaluation" scripts/run-v02-net.sh see
 part "the slow ladder match of v0.1.0" scripts/run-ladder.sh
 part "step 4, aspiration windows" scripts/run-v02-net.sh aspiration
+
+missing="$(no_v03_program)"
+if [ -z "$missing" ]; then
+    part "v0.3 step 1, skipping hopeless moves" scripts/run-v03-steps.sh hopeless
+    part "v0.3 step 2, the better history table" scripts/run-v03-steps.sh history
+    part "v0.3 step 3, better use of the clock" scripts/run-v03-steps.sh clock
+    part "the next candidate's ladder" scripts/run-v03-steps.sh ladder
+else
+    say "LEFT OUT: the three v0.3 steps and the next candidate's ladder, because $missing. When that is put right, start the queue again, or run: scripts/run-v03-steps.sh hopeless history clock ladder"
+fi
 
 say "complete. $(tally)"
