@@ -8,9 +8,9 @@ use tal_core::position::Position;
 use tal_core::search::Score;
 use tal_core::types::{Color, Move};
 use tal_data::blocklist::BlockList;
+use tal_data::mirror::mirror;
 use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
 
-use crate::mirror::mirror_image;
 use crate::player::{Player, Thought};
 
 /// A game that is still going after this many half-moves is stopped and
@@ -227,10 +227,12 @@ fn judge(pos: &Position, thought: &Thought, blocklist: &BlockList) -> Result<Ver
 }
 
 /// True if the network must not see this position, because it or its mirror
-/// image is on the block-list (see `mirror.rs`).
+/// image is on the block-list. (`mirror.rs` in `tal-data` explains why the
+/// mirror image counts. A list made by `tal-data blocklist` holds the mirror
+/// images already. Looking for both here protects with any other list too.)
 fn is_blocked(pos: &Position, blocklist: &BlockList) -> Result<bool, String> {
     let record = Record::from_position(pos, 0, RESULT_UNKNOWN, 0, 0)?;
-    Ok(blocklist.contains_record(&record) || blocklist.contains_record(&mirror_image(&record)))
+    Ok(blocklist.contains_record(&record) || blocklist.contains_record(&mirror(&record)))
 }
 
 /// True if a move takes a piece or promotes a pawn.

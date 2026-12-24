@@ -111,11 +111,28 @@ mod tests {
     #[test]
     fn a_position_and_its_mirror_image_worked_out_by_hand() {
         for (fen, other) in [
+            // All 32 pieces. The start looks the same from both sides.
+            (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b - - 0 1",
+            ),
+            // White has moved a pawn to e4, or Black one to e5.
+            (
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b - - 0 1",
+                "rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w - - 0 1",
+            ),
+            (
+                "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w - - 0 2",
+                "rnbqkbnr/ppppp1pp/5p2/8/4P3/8/PPPP1PPP/RNBQKBNR b - - 0 2",
+            ),
             (
                 "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w - - 0 3",
                 "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b - - 0 3",
             ),
             ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "8/4p1p1/8/1r3P1K/kp5R/3P4/2P5/8 b - - 0 1"),
+            ("6k1/5ppp/3r4/8/2B5/8/PP6/1K5R b - - 0 30", "1k5r/pp6/8/2b5/8/3R4/5PPP/6K1 w - - 0 30"),
+            // The two kings, and a rook and a pawn that are not in the middle.
+            ("4k3/7p/8/8/8/8/8/R3K3 b - - 0 9", "r3k3/8/8/8/8/8/7P/4K3 w - - 0 9"),
         ] {
             let (one, two) = (Position::from_fen(fen).unwrap(), Position::from_fen(other).unwrap());
             assert_eq!(mirror(&record(&one)).to_fen(), other);
@@ -160,7 +177,9 @@ mod tests {
         let rook_behind = key("4k3/8/8/8/8/8/8/R3K3 b - - 0 1");
         assert_ne!(rook_ahead, rook_behind);
         assert_eq!(rook_behind, key("r3k3/8/8/8/8/8/8/4K3 w - - 0 1"));
-        // Swapping the colours without flipping the board is not enough.
+        // Swapping the colours without flipping the board is not enough, and
+        // neither is flipping the board without swapping the colours.
         assert_ne!(rook_ahead, key("4K3/8/8/8/8/8/8/r3k3 b - - 0 1"));
+        assert_ne!(rook_ahead, key("R3K3/8/8/8/8/8/8/4k3 b - - 0 1"));
     }
 }

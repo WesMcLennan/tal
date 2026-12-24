@@ -16,7 +16,6 @@
 //! * `player`     - choosing a move by searching a fixed number of positions
 //! * `opening`    - the random first moves of each game
 //! * `game`       - playing a game to its end and picking positions to save
-//! * `mirror`     - the mirror image of a position, for the block-list
 //! * `label`      - asking another engine to score the saved positions
 //! * `run`        - many games at once, written down in a fixed order
 //! * `totals`     - adding up what happened, and checking that it adds up
@@ -31,7 +30,6 @@ pub mod evaluation;
 pub mod game;
 pub mod label;
 pub mod manifest;
-pub mod mirror;
 pub mod opening;
 pub mod output;
 pub mod player;

@@ -7,7 +7,7 @@
 //! * **The same position in both parts.** A few always are, because games
 //!   begin alike. But if the same data was joined into the file twice, nearly
 //!   all of them are. Mirror images count too, because the network cannot
-//!   tell them apart (see `mirror`).
+//!   tell them apart (see `mirror` in `tal-data`).
 //! * **The same game in both parts.** Two positions from one game, a move
 //!   apart, have nearly all their pieces on the same squares and nearly the
 //!   same score. Whoever has seen one knows the other. This is the bigger
@@ -33,9 +33,8 @@
 use std::collections::HashMap;
 
 use tal_core::movegen::legal_moves;
+use tal_data::mirror::seen_by_the_network;
 use tal_data::record::{Record, RESULT_UNKNOWN};
-
-use crate::mirror::seen_by_the_network;
 
 /// At most this many validation examples are looked at for their next moves,
 /// because trying all the moves takes time. The share found in a sample of
@@ -126,7 +125,10 @@ impl Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artificial::make_examples;
+    use crate::network::{Inputs, THEM, US};
     use tal_core::position::Position;
+    use tal_data::mirror::mirror;
 
     /// Records of positions. The move counter and the score are different
     /// every time, because the network does not see them.
@@ -149,6 +151,26 @@ mod tests {
             comparison.training_example(&record);
         }
         comparison.result()
+    }
+
+    #[test]
+    fn the_network_gets_the_same_inputs_for_a_mirror_image() {
+        let sorted = |record: &Record| {
+            let inputs = Inputs::from_record(record);
+            [US, THEM].map(|half| {
+                let mut on = inputs.seen_by(half).to_vec();
+                on.sort_unstable();
+                on
+            })
+        };
+        let mut black = 0;
+        make_examples(2000, 5, |original| {
+            assert_eq!(sorted(&mirror(original)), sorted(original), "{}", original.to_fen());
+            black += u32::from(original.black_to_move);
+            Ok(())
+        })
+        .unwrap();
+        assert!((500..1500).contains(&black), "{black} of 2000 with Black to move");
     }
 
     #[test]
