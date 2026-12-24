@@ -244,7 +244,7 @@ pub fn newest(run: &Path) -> Result<PathBuf, String> {
     }
     match best {
         Some(passes) => Ok(run.join(file_name(passes))),
-        None => Err(format!("there is no checkpoint in {}", run.display())),
+        None => Err(format!("there is no checkpoint in {}, so there is nothing to go on from", run.display())),
     }
 }
 

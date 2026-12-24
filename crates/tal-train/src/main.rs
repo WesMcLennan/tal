@@ -17,7 +17,7 @@ use tal_train::export::write_network;
 use tal_train::flags::Flags;
 use tal_train::settings::Given;
 use tal_train::train::{self, grouped, Options, ARTIFICIAL_WARNING};
-use tal_train::validation::{average_loss, hand_typed_answer};
+use tal_train::validation::Baselines;
 
 const HELP: &str = "\
 tal-train: trains Tal's neural network (see docs/phase2-design.md, section 6)
@@ -69,7 +69,7 @@ tal-train check-net --checkpoint <file> --net <file.talnet> --data <file>
 
 tal-train baseline --data <file>
     Prints the validation loss of the old hand-typed evaluation, to compare a
-    network with.
+    network with, and that of always answering \"equal\".
       --val <count>        validation examples, from the end of the file
                            (default 1000000)
       --lambda <number>    as for train (default 1)
@@ -262,13 +262,19 @@ fn baseline_command(words: &[String]) -> Result<(), Trouble> {
         let mut data = DataFile::open(&data)?;
         let split = Split::new(data.examples(), settings.train, settings.validation)?;
         let part = data.check_part(split.validation.clone(), None)?;
-        let loss = average_loss(&mut data, split.validation, settings.lambda, threads, hand_typed_answer)?;
+        let baselines = Baselines::measure(&mut data, split.validation, settings.lambda, threads)?;
         println!(
-            "Validation loss of the hand-typed evaluation: {loss:.8} ({} examples from the end of {}, lambda {})",
+            "Validation loss on the last {} examples of {} (lambda {}):",
             grouped(part.examples),
             data.name(),
             settings.lambda
         );
+        for line in baselines.lines() {
+            println!("{line}");
+        }
+        if let Some(warning) = baselines.warning() {
+            eprintln!("{warning}");
+        }
         if part.sources[0] > 0 {
             eprintln!("{ARTIFICIAL_WARNING}");
         }

@@ -97,6 +97,13 @@ fn table(folder: &TempFolder, run: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// What the `baseline` command says about the hand-typed evaluation.
+fn hand_typed_loss(folder: &TempFolder, line: &str) -> f64 {
+    let out = succeeds(folder, line);
+    let line = out.lines().find(|line| line.contains("the hand-typed evaluation")).expect(&out);
+    line.split_whitespace().last().unwrap().parse().unwrap()
+}
+
 /// Compares the checkpoints of two runs byte for byte, pass by pass.
 fn assert_same_checkpoints(folder: &TempFolder, a: &str, b: &str, passes: u32) {
     for pass in 0..=passes {
@@ -157,8 +164,7 @@ fn a_network_can_be_trained_to_copy_the_hand_typed_evaluation() {
 
     // The teacher is the hand-typed evaluation, so its own loss is zero. A
     // wrong sign, a wrong scale or a mixed-up point of view would show.
-    let baseline = succeeds(&folder, "baseline --data data.bin --val 3000 --threads 2");
-    assert!(baseline.starts_with("Validation loss of the hand-typed evaluation: 0.00000000 "), "{baseline}");
+    assert_eq!(hand_typed_loss(&folder, "baseline --data data.bin --val 3000 --threads 2"), 0.0);
 
     succeeds(&folder, "train --data data.bin --run run --seed 1 --val 3000 --batch 512 --passes 6 --threads 3");
     let table = table(&folder, "run");
@@ -270,7 +276,8 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
     let _turn = one_at_a_time();
     let folder = TempFolder::new("killed");
     make_data(&folder, 40_500);
-    let settings = "--data data.bin --seed 3 --val 500 --batch 500 --block 10000 --passes 12 --threads 2";
+    // Enough passes that the run cannot be over before it is killed.
+    let settings = "--data data.bin --seed 3 --val 500 --batch 500 --block 10000 --passes 30 --threads 2";
     succeeds(&folder, &format!("train --run whole {settings}"));
 
     // Start the same run again, wait until it has finished a few passes, and
@@ -288,11 +295,14 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
         assert!(program.try_wait().unwrap().is_none(), "the program ended by itself");
         std::thread::sleep(Duration::from_millis(1));
     }
+    // While it is running, nobody else may touch its folder.
+    let error = fails(&folder, 1, "train --run killed --data data.bin --resume --threads 1");
+    assert!(error.contains("another tal-train is working in killed"), "{error}");
     std::thread::sleep(Duration::from_millis(20));
     program.kill().unwrap();
     program.wait().unwrap();
     let newest = Checkpoint::load(&checkpoint::newest(&folder.path("killed")).unwrap()).unwrap();
-    assert!((3..12).contains(&newest.passes_done), "killed too late: {} passes were done", newest.passes_done);
+    assert!((3..30).contains(&newest.passes_done), "killed too late: {} passes were done", newest.passes_done);
 
     // The worst a crash can leave behind, on top of that: half a checkpoint
     // under its unfinished name, and half a line in the log.
@@ -303,11 +313,11 @@ fn a_run_killed_in_the_middle_ends_like_one_without_a_break() {
     fs::write(&log, text).unwrap();
 
     succeeds(&folder, "train --run killed --data data.bin --resume --threads 2");
-    assert_same_checkpoints(&folder, "whole", "killed", 12);
+    assert_same_checkpoints(&folder, "whole", "killed", 30);
     assert!(!folder.path("killed").join(checkpoint::UNFINISHED).exists());
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains(&format!("\n# Going on after pass {} ", newest.passes_done)), "{text}");
-    assert!(text.trim_end().ends_with("# Finished after 12 passes"), "{text}");
+    assert!(text.trim_end().ends_with("# Finished after 30 passes"), "{text}");
 }
 
 #[test]
@@ -345,7 +355,7 @@ fn a_run_can_only_go_on_as_it_began() {
     // A run folder without its record of settings.
     let config = fs::read(folder.path("run/config.txt")).unwrap();
     fs::remove_file(folder.path("run/config.txt")).unwrap();
-    assert!(fails(&folder, 1, resume).contains("config.txt is missing"));
+    assert!(fails(&folder, 1, resume).contains("cannot open run/config.txt"));
     fs::write(folder.path("run/config.txt"), config).unwrap();
 
     // None of these refusals may have touched the run.
@@ -459,7 +469,12 @@ fn the_run_folder_says_exactly_what_was_done() {
     assert!(log.contains("ARTIFICIAL TEST DATA"));
     assert!(log.contains("1,900 of 2,000 for training, 499 of 500 for validation"), "{log}");
     assert!(log.contains("500 examples between the training and the validation part are not used"), "{log}");
-    assert!(log.contains("# For comparison, the hand-typed evaluation has a validation loss of 0.0"), "{log}");
+    let hand_typed = log.lines().find(|line| line.starts_with("#   the hand-typed evaluation ")).unwrap();
+    let hand_typed: f64 = hand_typed.split_whitespace().last().unwrap().parse().unwrap();
+    // 499 of its 500 answers are the teacher's own. The last example has a
+    // result too, so its target is not the score alone.
+    assert!(hand_typed < 0.001, "{log}");
+    assert!(log.contains("#   always answering \"equal\" "), "{log}");
     let table = table(&folder, "records");
     assert_eq!(table.len(), 3);
     for (pass, line) in table.iter().enumerate() {
@@ -528,12 +543,35 @@ fn lambda_mixes_in_the_game_results() {
 
     // The baseline uses the same mix. Here the scores are its own, so all of
     // its loss comes from the results.
-    let baseline = succeeds(&folder, "baseline --data data.bin --val 1000 --lambda 0 --threads 1");
-    assert!(baseline.contains(" 0.00000000 "), "{baseline}");
+    let baseline = "baseline --data data.bin --val 1000 --lambda 0 --threads 1";
+    assert_eq!(hand_typed_loss(&folder, baseline), 0.0);
     records[8999].result = if records[8999].score > 0 { RESULT_LOSS } else { RESULT_WIN };
     write_records(&folder, "data.bin", &records);
-    let baseline = succeeds(&folder, "baseline --data data.bin --val 1000 --lambda 0 --threads 1");
-    assert!(!baseline.contains(" 0.00000000 ") && baseline.contains("lambda 0)"), "{baseline}");
+    assert!(hand_typed_loss(&folder, baseline) > 0.0);
+}
+
+#[test]
+fn scores_from_the_wrong_point_of_view_are_noticed_at_the_start() {
+    // Without this warning such a run would look perfectly healthy: the
+    // network copies the wrong scores and its loss goes down nicely.
+    let _turn = one_at_a_time();
+    let folder = TempFolder::new("wrong-view");
+    make_data(&folder, 2800);
+    let good = command(&folder, &format!("train --run good {QUICK}")).output().unwrap();
+    assert!(!String::from_utf8(good.stderr).unwrap().contains("wrong side's point of view"));
+
+    let mut records = read_records(&folder, "data.bin");
+    for record in &mut records {
+        record.score = if record.black_to_move { -record.score } else { record.score };
+    }
+    write_records(&folder, "data.bin", &records);
+    for line in [format!("train --run bad {QUICK}"), "baseline --data data.bin --val 500 --threads 1".to_string()] {
+        let outcome = run(&folder, &line);
+        assert_eq!(outcome.code, Some(0));
+        assert!(outcome.err.contains("wrong side's point of view"), "{}", outcome.err);
+    }
+    let log = |run: &str| fs::read_to_string(folder.path(run).join("log.txt")).unwrap();
+    assert!(log("bad").contains("wrong side's point of view") && !log("good").contains("wrong side's point of view"));
 }
 
 #[test]

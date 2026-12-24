@@ -13,7 +13,7 @@
 //! them, only the names of files.
 
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ use crate::data::{DataFile, PartSummary, Split, SOURCE_NAMES};
 use crate::optimizer::{learning_rate, AdamW};
 use crate::settings::{Given, Settings};
 use crate::trainer::{starting_weights, Trainer};
-use crate::validation::{average_loss, decimal_answer, hand_typed_answer};
+use crate::validation::{average_loss, decimal_answer, Baselines};
 
 /// Everything about a run that does not change its result.
 #[derive(Clone, Debug)]
@@ -70,16 +70,17 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
     };
     // Worked out before the folder is made, so that data the evaluations
     // cannot handle does not leave a half-started run behind.
-    let hand_typed = average_loss(&mut data, split.validation.clone(), settings.lambda, options.threads, hand_typed_answer)?;
+    let baselines = Baselines::measure(&mut data, split.validation.clone(), settings.lambda, options.threads)?;
     state.validation_loss = validation_loss(&mut data, &split, &state, options.threads)?;
 
     let cannot_make = |e| format!("cannot make the run folder {}: {e}", options.run.display());
     fs::create_dir_all(&options.run).map_err(cannot_make)?;
     let config = config_text(&state, &data, &split, options.threads, &blocklist, manifest.as_deref());
     let config_path = options.run.join("config.txt");
-    File::create_new(&config_path)
-        .and_then(|mut file| file.write_all(config.as_bytes()))
-        .map_err(|e| format!("cannot write {}: {e}", config_path.display()))?;
+    let cannot_write = |e| format!("cannot write {}: {e}", config_path.display());
+    let mut config_file = File::create_new(&config_path).map_err(cannot_write)?;
+    reserve(&config_file, &options.run)?;
+    config_file.write_all(config.as_bytes()).map_err(cannot_write)?;
 
     let mut log = Log::create(&options.run)?;
     log.line("# Training log of tal-train: one line for each pass over the training examples.")?;
@@ -92,9 +93,14 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
         log.line(&format!("# {note}"))?;
     }
     log.line(&format!("# Threads: {}", options.threads))?;
-    log.line(&format!(
-        "# For comparison, the hand-typed evaluation has a validation loss of {hand_typed:.8}"
-    ))?;
+    log.line("# For comparison, the validation loss of two simple ways of scoring:")?;
+    for line in baselines.lines() {
+        log.line(&format!("# {line}"))?;
+    }
+    if let Some(warning) = baselines.warning() {
+        eprintln!("{warning}");
+        log.line(&format!("# {warning}"))?;
+    }
     log.line(TABLE_HEADER)?;
     log.line(&table_line(0, None, state.validation_loss))?;
     state.save(&options.run)?;
@@ -103,6 +109,11 @@ pub fn start(options: &Options, given: &Given) -> Result<(), String> {
 
 /// Goes on with a run that was interrupted or stopped.
 pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
+    let config_path = options.run.join("config.txt");
+    let config_file = File::open(&config_path)
+        .map_err(|e| format!("cannot open {}, so there is no run to go on with: {e}", config_path.display()))?;
+    reserve(&config_file, &options.run)?;
+
     let path = checkpoint::newest(&options.run)?;
     let state = Checkpoint::load(&path).map_err(|e| {
         format!("{e}\nTo go on from the pass before it, delete that file. Everything after it is then done again")
@@ -116,10 +127,6 @@ pub fn resume(options: &Options, given: &Given) -> Result<(), String> {
         return Ok(());
     }
     check_stop_after(options, &state.settings, state.passes_done)?;
-    let config_path = options.run.join("config.txt");
-    if !config_path.is_file() {
-        return Err(format!("{} is missing, so this is not a complete run folder", config_path.display()));
-    }
 
     let mut data = DataFile::open(&options.data)?;
     if data.bytes() != state.data_bytes {
@@ -389,6 +396,22 @@ fn read_manifest(data: &Path, home: Option<&str>) -> Result<Option<String>, Stri
         })),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Makes sure that no other `tal-train` is working in the same run folder.
+/// The two would write into each other's files.
+///
+/// The mark is a lock on `config.txt`. It lasts for as long as the file stays
+/// open, which is until the program ends. The system then takes it away, even
+/// after a crash, so it can never be left behind by mistake.
+fn reserve(config: &File, run: &Path) -> Result<(), String> {
+    match config.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => {
+            Err(format!("another tal-train is working in {} right now. Wait for it or stop it first", run.display()))
+        }
+        Err(TryLockError::Error(e)) => Err(format!("cannot reserve {} for this program: {e}", run.display())),
     }
 }
 

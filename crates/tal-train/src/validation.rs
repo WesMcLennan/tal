@@ -63,6 +63,48 @@ pub fn average_loss(
     Ok(sum / examples)
 }
 
+/// The loss of two simple ways of scoring. They give a network's loss a
+/// meaning: it has to be well below the first number to be of any use, and
+/// the second one shows how much the old evaluation already knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Baselines {
+    /// Somebody who knows nothing about chess and always answers "equal".
+    pub always_equal: f64,
+    /// The hand-typed evaluation that Tal has used so far.
+    pub hand_typed: f64,
+}
+
+/// Shown if the hand-typed evaluation does worse than knowing nothing.
+pub const DATA_WARNING: &str = "WARNING: the hand-typed evaluation predicts this data no better than always \
+     answering \"equal\". Something is probably wrong with the data, for example scores from the wrong side's \
+     point of view. A network would copy such a mistake and still show a low loss.";
+
+impl Baselines {
+    pub fn measure(data: &mut DataFile, range: Range<u64>, lambda: f64, threads: usize) -> Result<Baselines, String> {
+        Ok(Baselines {
+            always_equal: average_loss(data, range.clone(), lambda, threads, |_| Ok(0.0))?,
+            hand_typed: average_loss(data, range, lambda, threads, hand_typed_answer)?,
+        })
+    }
+
+    /// Both numbers as text.
+    pub fn lines(&self) -> [String; 2] {
+        [
+            format!("  always answering \"equal\"    {:.8}", self.always_equal),
+            format!("  the hand-typed evaluation   {:.8}", self.hand_typed),
+        ]
+    }
+
+    /// `DATA_WARNING` if the numbers say that something is wrong.
+    ///
+    /// The hand-typed evaluation is simple but not stupid: it counts material.
+    /// If counting material makes the predictions worse, then the scores do
+    /// not mean what the trainer thinks they mean.
+    pub fn warning(&self) -> Option<&'static str> {
+        (self.hand_typed >= self.always_equal).then_some(DATA_WARNING)
+    }
+}
+
 /// The network in decimals, exactly as it is used in training.
 pub fn decimal_answer(weights: &Params<f32, HIDDEN>, record: &Record) -> f64 {
     f64::from(weights.forward(&Inputs::from_record(record)).out)
@@ -148,6 +190,38 @@ mod tests {
         assert!(average_loss(&mut data, 0..5000, 1.0, 2, flipped).unwrap() > 0.05);
         let doubled = |r: &Record| hand_typed_answer(r).map(|x| 2.0 * x);
         assert!(average_loss(&mut data, 0..5000, 1.0, 2, doubled).unwrap() > 0.001);
+    }
+
+    #[test]
+    fn scores_from_the_wrong_point_of_view_cause_a_warning() {
+        let folder = TempFolder::new("validation-warning");
+        let mut records = Vec::new();
+        make_examples(3000, 3, |r| {
+            records.push(*r);
+            Ok(())
+        })
+        .unwrap();
+        let measure = |records: &[Record]| Baselines::measure(&mut file_of(&folder, records), 0..3000, 1.0, 2).unwrap();
+        let good = measure(&records);
+        assert_eq!((good.hand_typed, good.warning()), (0.0, None));
+        assert!(good.always_equal > 0.05 && good.always_equal < 0.25);
+
+        // Scores from White's point of view instead of the side to move's:
+        // the mistake that is easiest to make when reading other people's
+        // files. Half of the positions then have the wrong sign.
+        let mut white = records.clone();
+        for r in &mut white {
+            r.score = if r.black_to_move { -r.score } else { r.score };
+        }
+        let white = measure(&white);
+        assert!(white.warning().is_some(), "{white:?}");
+        assert_eq!(white.always_equal, good.always_equal);
+
+        // Scores in pawns instead of centipawns.
+        for r in &mut records {
+            r.score /= 100;
+        }
+        assert!(measure(&records).warning().is_some());
     }
 
     #[test]
