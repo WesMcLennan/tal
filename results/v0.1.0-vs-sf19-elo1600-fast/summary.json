@@ -1,0 +1,138 @@
+{
+  "match": "v0.1.0-vs-sf19-elo1600-fast",
+  "engine1": "Tal-0.1.0",
+  "engine2": "Stockfish19-Elo1600",
+  "games_expected": 200,
+  "games_played": 200,
+  "games_unfinished": 0,
+  "wins": 164,
+  "draws": 13,
+  "losses": 23,
+  "problems": [
+    {
+      "game": 56,
+      "round": "29",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (7ms overrun)"
+    },
+    {
+      "game": 89,
+      "round": "45",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (8ms overrun)"
+    },
+    {
+      "game": 107,
+      "round": "54",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (118ms overrun)"
+    },
+    {
+      "game": 110,
+      "round": "55",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (47ms overrun)"
+    },
+    {
+      "game": 113,
+      "round": "56",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (105ms overrun)"
+    },
+    {
+      "game": 119,
+      "round": "60",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (87ms overrun)"
+    },
+    {
+      "game": 137,
+      "round": "69",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (50ms overrun)"
+    },
+    {
+      "game": 141,
+      "round": "71",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (109ms overrun)"
+    },
+    {
+      "game": 143,
+      "round": "72",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (71ms overrun)"
+    },
+    {
+      "game": 150,
+      "round": "75",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (6ms overrun)"
+    },
+    {
+      "game": 151,
+      "round": "76",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (8ms overrun)"
+    },
+    {
+      "game": 156,
+      "round": "78",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (5ms overrun)"
+    },
+    {
+      "game": 166,
+      "round": "83",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (24ms overrun)"
+    },
+    {
+      "game": 168,
+      "round": "84",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (9ms overrun)"
+    },
+    {
+      "game": 170,
+      "round": "85",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "White loses on time (7ms overrun)"
+    },
+    {
+      "game": 178,
+      "round": "89",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (20ms overrun)"
+    },
+    {
+      "game": 181,
+      "round": "91",
+      "kind": "loss on time",
+      "engine": "Stockfish19-Elo1600",
+      "detail": "Black loses on time (7ms overrun)"
+    }
+  ],
+  "games_replayed_after_interruption": 0,
+  "score": 0.8525,
+  "elo": 304.76094694014154,
+  "elo_low": 248.12504817140342,
+  "elo_high": 378.5546391794309,
+  "matches_referee_count": true
+}

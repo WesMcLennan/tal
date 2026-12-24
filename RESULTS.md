@@ -1,6 +1,7 @@
 # Results
 
-Every match Tal has played in testing, including the bad ones.
+Every recorded match Tal has played, including the bad ones. (A few
+throwaway games played while building the match scripts were not kept.)
 
 ## How to read this
 
@@ -8,7 +9,10 @@ Every match Tal has played in testing, including the bad ones.
 - **Elo difference** is the score turned into a strength gap. Positive means
   the first engine named was stronger in that match.
 - **95% interval** is the error margin: if the same match were replayed many
-  times, the true gap would fall inside it about 19 times out of 20.
+  times and an interval worked out each time, about 19 in 20 of those
+  intervals would contain the true gap. This is only rough when one side
+  wins almost every game: near 100% the simple method used here gives a
+  lower end that is too confident. Where that applies, a note says so.
 - Stockfish's `UCI_Elo` setting is **not** a human rating, and it was tuned
   at a slower time control than the fast one used here. "Beat Stockfish set
   to 1320" does not mean "Tal is rated above 1320".
@@ -45,7 +49,9 @@ What this does and does not show:
   helps at this speed. It stays in v0.1.0 because it was part of the
   design agreed beforehand, not because this match proved anything.
 - For move ordering the first engine scored so close to 100% that only a
-  lower limit on the gap can be measured.
+  lower limit on the gap can be measured, and even that is shaky: a more
+  cautious method (a Wilson interval) puts the lower end near +400, not
+  +555. "Large and clear" is supported. The exact size is not.
 - **Disturbance during the hash-table match:** at about 01:41 another
   program (a short calculation started by a helper chat) ran for under a
   minute on the same laptop. Matches are meant to have the processor to
@@ -88,6 +94,40 @@ Level 1320:
 - Stockfish lost two games on time (5 and 13 milliseconds over). Both count
   as Tal wins in the table.
 - At 99% the gap is too large for this match to measure well: the interval
-  has a lower end but no upper end. All it shows is that Tal 0.1.0 is far
+  has a lower end but no upper end, and a more cautious method (a Wilson
+  interval) puts the lower end near +570, not +645. All it shows is that Tal 0.1.0 is far
   stronger than this setting at this speed. Over 70%, so the ladder moves to
   1600.
+
+Level 1600, first run: **disturbed, does not count for the ladder.**
+
+| Match | Opponent | Time | Games | W / D / L | Score | Elo difference |
+|---|---|---|---|---|---|---|
+| `v0.1.0-vs-sf19-elo1600-fast` (disturbed) | Stockfish 19, `UCI_Elo` 1600 | 10+0.1 | 200 | 164 / 13 / 23 | 85.2% | +305 (95% interval +248 to +379) |
+
+What went wrong, plainly: from about game 81 on, helper programs that we
+started ourselves (AI agents reading code and searching the web) were running
+on the same laptop. They took processor time from both engines.
+
+| Part of the match | Tal's search speed | W / D / L | Score | Stockfish losses on time |
+|---|---|---|---|---|
+| Games 1 to 80 (laptop quiet) | 5.5 million positions a second | 67 / 6 / 7 | 87.5% | 1 |
+| Games 81 to 200 (helpers running) | 3.3 million positions a second | 97 / 7 / 16 | 83.8% | 16 |
+
+- 17 of Tal's 164 wins were Stockfish running out of time, 16 of
+  them in the disturbed part. Tal itself had no losses on time, crashes or
+  illegal moves.
+- Counting only the 183 games that ended normally: 147 / 13 / 23, 83.9%.
+- A match played at about 60% of normal speed, with one side forfeiting on
+  time, is not the match that was agreed. So this run is kept here as a record of what
+  happened, and level 1600 is replayed with identical settings
+  (`matches/ladder-sf1600-fast-replay.conf`) on an otherwise idle laptop. The
+  replay is the result that counts, whichever way it comes out.
+- The first few games of the 1800 match were also played while helpers were
+  running, before the ladder was paused at 03:10. That match then continued
+  from where it stopped.
+- The 20-game trial and the second and third feature checks were also played
+  while helper chats were working on the laptop (see the note above about
+  the hash-table match). Tal's speed in the trial was about 15% lower than in
+  the undisturbed 1320 match. Those results stand as recorded, with this
+  caution attached.

@@ -33,7 +33,9 @@ a depth-3 tree, and the start position was also counted to depth 6
 (119,060,324, correct).
 
 **Speed.** About 60 million positions per second in perft and roughly 8
-million per second in search on this laptop (Apple A18 Pro).
+million per second in search, each from one informal run on this laptop
+(Apple A18 Pro) with nothing else going on; neither run was logged. In the
+recorded matches, with two games at once, search ran at 5 to 6 million.
 
 **One compile error.** A borrowed list was used in the last expression of a
 function, which Rust's lifetime rules reject. Rewritten as a plain loop.
@@ -43,8 +45,10 @@ function, which Rust's lifetime rules reject. Rewritten as a plain loop.
 Before any recorded match, a second AI model (Claude Opus) that had not
 written the code reviewed all of it. It was told the perft counts already
 matched and to look for what perft cannot catch. It found one real search bug
-and several gaps in handling bad input. All were reproduced, fixed and given
-a test before version 0.1.0 was frozen.
+and several gaps in handling bad input. All were reproduced and fixed before
+version 0.1.0 was frozen. The fixes in the engine core have automated tests.
+The three input-handling fixes in the UCI program were checked by hand with
+a command, and have no automated test yet.
 
 **The real bug: the hash table could hide the 50-move rule.** The table
 recognises a position by where the pieces are. It does not know how many
@@ -78,9 +82,56 @@ weaknesses. Both are strength changes, so each should be added separately and
 measured with a match, not slipped in.
 
 **What the review found clean:** search signs and mate scores, repetition
-detection, the search thread (3,000 random commands gave exactly one answer
-per `go`), time use at very low clocks, and evaluation table orientation.
+detection, the search thread (the reviewer reported that a few thousand
+random commands gave exactly one answer per `go`; its test script was not
+kept), time use at very low clocks, and evaluation table orientation.
 
 **Lesson.** Perft matching on the first try proved the rules of chess were
 right. It said nothing about the search or about bad input. The review was
 worth doing before the results counted.
+
+## 2026-12-23: we disturbed our own measurement
+
+**What happened.** While the 200-game match against Stockfish at 1600 was
+playing, we started helper programs on the same laptop: first one AI agent
+reviewing code and one searching the web, then nine more at once. None of
+them compiled anything or ran an engine, which was the rule at the time. It
+was not enough. Just reading files, running small commands and drawing
+their output on screen took enough processor time to slow both chess
+engines from 5.5 million positions a second to 3.3 million.
+
+**How it was noticed.** Not by any check we had planned. The summary showed
+17 losses on time by Stockfish, against 2 in the whole match before. That
+looked wrong, so Tal's own speed was worked out from the node counts saved
+with every move. It dropped at exactly the minute the first helper started.
+
+**What it means.** From game 81 on, that match was played at a different
+effective speed, and 16 of Tal's wins in that part were Stockfish forfeits.
+The earlier small matches overlapped with helper chats too, to a lesser
+degree. So the first 1600 result is marked as disturbed and is replayed
+with identical settings on an idle laptop. Both are in `RESULTS.md`.
+
+**What changed.**
+
+- The rule is now: while a match is playing, nothing else runs. No agents,
+  no helper chats, no compiling. The main chat only looks in when a match
+  finishes.
+- Agent work and matches take turns. Matches run in one unattended chain
+  (`scripts/run-overnight.sh`); agents work only between chains.
+- `scripts/run-match.sh` refuses to start a second match alongside another.
+- Lesson for the test plan: speed should be checked, not assumed. The node
+  counts in the saved games make that possible after the fact.
+
+**The second review, and the first compile.** Ten agents checked the v0.2
+code before it was ever compiled: three reviewers with different jobs, each
+followed by a checker told to disprove the findings, plus an auditor for the
+published numbers, a beginner-reader for the guide, and a test writer with
+its own checker. The review found no search bugs. It found one compile
+error, one value that claimed more than the pruning rule had tested, and
+several ways the test scripts could have hidden a crash or mixed two
+builds. The auditor recounted every published result from the saved games
+and found no wrong number, but found six sentences that claimed more than
+the evidence supports; those are reworded. When the processor was free the
+code compiled first time and all 86 tests passed. With every new switch
+off, it visits exactly the same 236,965,677 positions as v0.1.0 on twelve
+fixed positions, so the new code does nothing until switched on.

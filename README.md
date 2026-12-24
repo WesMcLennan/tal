@@ -16,13 +16,14 @@ engine: every number it uses was typed in by a person or an AI assistant, not
 learned from games. Learning is the plan for a later phase and will be
 reported here only once it measurably works.
 
-Current strength: not properly measured yet. In a 20-game safety trial,
-Tal 0.1.0 scored 20 out of 20 against Stockfish 19 set to its lowest strength
-(`UCI_Elo` 1320) at 10 seconds + 0.1 per move. One of those wins was
-Stockfish running out of time. Twenty games cannot give an Elo figure, and
-that setting is not a human rating. A 200-game match is the real measurement.
-See [RESULTS.md](RESULTS.md): every number there says how it was measured,
-how many games, and the error margin.
+Current strength: in a 200-game match at 10 seconds + 0.1 per move, Tal
+0.1.0 scored 99.0% (198 wins, 0 draws, 2 losses) against Stockfish 19 set to
+its lowest strength (`UCI_Elo` 1320). Two of the wins were Stockfish running
+out of time. That gap is too large for the match to measure well, and the
+setting is not a human rating. Matches against stronger settings are being
+played to find the level where the two are close. See
+[RESULTS.md](RESULTS.md): every number there says how it was measured, how
+many games, and the error margin.
 
 Tal is far weaker than the top engines. [Stockfish](https://stockfishchess.org),
 the strongest chess engine, is itself open source. Tal uses Stockfish as a
