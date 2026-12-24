@@ -57,7 +57,7 @@ pub struct Position {
 }
 
 impl Position {
-    fn empty() -> Position {
+    pub(crate) fn empty() -> Position {
         Position {
             by_type: [0; 6],
             by_color: [0; 2],
@@ -366,6 +366,9 @@ impl Position {
         if next.ep != NO_SQUARE {
             next.hash ^= ZOBRIST.ep_file[file_of(next.ep) as usize];
             next.ep = NO_SQUARE;
+        }
+        if next.side == Color::Black {
+            next.fullmove = next.fullmove.saturating_add(1);
         }
         next.side = next.side.flip();
         next.hash ^= ZOBRIST.side;
@@ -692,6 +695,19 @@ mod tests {
         ];
         for fen in bad {
             assert!(Position::from_fen(fen).is_err(), "should reject: {fen}");
+        }
+    }
+
+    #[test]
+    fn a_pass_counts_as_a_move() {
+        // The move number goes up after a move by Black, and only then.
+        for (fen, number_after_passing) in [
+            ("4k3/8/8/8/8/8/4P3/4K3 w - - 3 20", 20),
+            ("4k3/8/8/8/8/8/4P3/4K3 b - - 3 20", 21),
+        ] {
+            let pos = Position::from_fen(fen).unwrap();
+            assert_eq!(pos.play_null().fullmove_number(), number_after_passing, "{fen}");
+            assert_eq!(pos.play_null().halfmove_clock(), 4, "{fen}");
         }
     }
 

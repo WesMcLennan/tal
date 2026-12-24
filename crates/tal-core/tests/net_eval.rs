@@ -112,6 +112,16 @@ fn mirror(pos: &Position) -> Position {
     read(&format!("{} {side} {castling} {en_passant} {} {}", board.join("/"), parts[4], parts[5]))
 }
 
+/// The mirror image of a position with the move number it has in the mirror
+/// image of its game. The number goes up after each move by Black, and in the
+/// mirrored game those are the moves that White made in the real one.
+fn mirror_in_its_game(pos: &Position) -> Position {
+    let fen = mirror(pos).to_fen();
+    let (all_but_the_number, _) = fen.rsplit_once(' ').unwrap();
+    let number = pos.fullmove_number() + u16::from(pos.side_to_move() == Color::Black);
+    read(&format!("{all_but_the_number} {number}"))
+}
+
 /// How often each kind of event happened, so a test can prove that it really
 /// tried what it claims to try.
 #[derive(Debug, Default)]
@@ -165,7 +175,9 @@ fn random_move(rng: &mut Rng, pos: &Position) -> Option<Move> {
 struct Comparer {
     net: Network,
     fast: NetEval,
-    before: Option<Position>,
+    /// The last position scored for each place in the memory that 4.2 of the
+    /// contract describes. Kept here a second time, to check on `fast`.
+    places: [Option<Position>; 16],
     /// What `fast` should report about its own work.
     expected_work: Workload,
     /// 128 is the biggest output weight that the quick output can deal with.
@@ -176,37 +188,44 @@ impl Comparer {
     fn new(net: Network) -> Comparer {
         let fast = NetEval::new(net.clone()).unwrap();
         let needs_slow_output = net.output_weights.iter().flatten().any(|weight| *weight > 128 || *weight < -128);
-        Comparer { net, fast, before: None, expected_work: Workload::default(), needs_slow_output }
+        Comparer { net, fast, places: [None; 16], expected_work: Workload::default(), needs_slow_output }
     }
 
     fn check(&mut self, pos: &Position) -> i32 {
         let expected = self.net.evaluate(pos);
         assert_eq!(self.fast.evaluate(pos), expected, "wrong score for {}", pos.to_fen());
 
-        // Was it done the cheaper way? Count the changed inputs by looking at
-        // all 64 squares one by one, and apply the rule from the contract.
+        // Was it done the cheapest way? Count the changed inputs by looking at
+        // all 64 squares one by one, and apply the rules from the contract.
         let pieces = (0..64).filter(|sq| pos.piece_on(*sq).is_some()).count() as u64;
-        let changed = self.before.map(|before| {
+        let inputs_changed_since = |place: usize| {
+            // A place that was never used counts as an empty board.
+            let Some(old) = &self.places[place] else { return pieces };
             let mut changed = 0;
             for sq in 0..64 {
-                let (old, new) = (before.piece_on(sq), pos.piece_on(sq));
-                if old != new {
-                    changed += u64::from(old.is_some()) + u64::from(new.is_some());
+                let (before, now) = (old.piece_on(sq), pos.piece_on(sq));
+                if before != now {
+                    changed += u64::from(before.is_some()) + u64::from(now.is_some());
                 }
             }
             changed
-        });
-        match changed {
-            Some(changed) if changed <= pieces => {
-                self.expected_work.updates += 1;
-                self.expected_work.changed_inputs += changed;
-            }
-            _ => self.expected_work.recounts += 1,
+        };
+        let half_moves = 2 * usize::from(pos.fullmove_number()) + usize::from(pos.side_to_move() == Color::Black);
+        let (own, before_own) = (half_moves % 16, (half_moves + 15) % 16);
+        let mut changed = inputs_changed_since(before_own);
+        if changed > 3 {
+            changed = changed.min(inputs_changed_since(own));
+        }
+        if changed < pieces {
+            self.expected_work.updates += 1;
+            self.expected_work.changed_inputs += changed;
+        } else {
+            self.expected_work.recounts += 1;
         }
         self.expected_work.slow_outputs += u64::from(self.needs_slow_output);
         assert_eq!(self.fast.workload(), self.expected_work, "at {}", pos.to_fen());
 
-        self.before = Some(*pos);
+        self.places[own] = Some(*pos);
         expected
     }
 }
@@ -310,6 +329,48 @@ fn passing_changes_no_input_but_does_change_the_score() {
 }
 
 #[test]
+fn every_move_tried_costs_only_what_that_move_changes() {
+    // This is what the memory is for. A search tries one move after another
+    // and looks at the replies to each of them before it goes on to the next.
+    // All that must not make the next one more expensive.
+    fn try_every_move(eval: &mut NetEval, pos: &Position, moves_deep: u32, castles: &mut u32) {
+        for mv in legal_moves(pos).iter() {
+            let next = pos.play(mv).unwrap();
+            let work_before = eval.workload();
+            eval.evaluate(&next);
+            let work = eval.workload();
+            assert_eq!(work.updates, work_before.updates + 1, "{mv} in {}", pos.to_fen());
+
+            // From the rules of chess: one square is left and one is reached.
+            // A capture also takes the piece that was captured off the board,
+            // en passant or not. Castling moves two pieces, but may cost
+            // less: after the rook has been tried on the same square, only the
+            // king is new.
+            let changed = work.changed_inputs - work_before.changed_inputs;
+            if mv.flag() == FLAG_KING_CASTLE || mv.flag() == FLAG_QUEEN_CASTLE {
+                assert!((2..=4).contains(&changed), "{changed} for {mv} in {}", pos.to_fen());
+                *castles += 1;
+            } else {
+                let expected = if mv.is_capture() { 3 } else { 2 };
+                assert_eq!(changed, expected, "{mv} in {}", pos.to_fen());
+            }
+            if moves_deep > 1 {
+                try_every_move(eval, &next, moves_deep - 1, castles);
+            }
+        }
+    }
+
+    let mut castles = 0;
+    let mut eval = NetEval::new(random_network(9)).unwrap();
+    for fen in STARTS {
+        let pos = read(fen);
+        eval.evaluate(&pos);
+        try_every_move(&mut eval, &pos, 2, &mut castles);
+    }
+    assert!(eval.workload().updates > 5_000 && castles > 100, "{:?}, {castles} castles", eval.workload());
+}
+
+#[test]
 fn a_fresh_copy_remembers_nothing_and_gives_the_same_scores() {
     let net = random_network(8);
     let mut used = NetEval::new(net.clone()).unwrap();
@@ -400,7 +461,7 @@ fn mirror_images_get_the_same_score_from_both_ways_of_scoring() {
         let mut follows_both = follows_game.fresh();
 
         random_games(&mut Rng(2_000 + seed), 20, &mut seen, |pos| {
-            let twin = mirror(pos);
+            let twin = mirror_in_its_game(pos);
             let score = net.evaluate(pos);
             let fen = pos.to_fen();
             assert_eq!(net.evaluate(&twin), score, "reference, {fen}");
