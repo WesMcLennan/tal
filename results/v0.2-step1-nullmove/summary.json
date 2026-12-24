@@ -1,0 +1,27 @@
+{
+  "match": "v0.2-step1-nullmove",
+  "engine1": "Tal-dev-with-nullmove",
+  "engine2": "Tal-dev-without-nullmove",
+  "games_expected": 4000,
+  "games_played": 144,
+  "games_unfinished": 0,
+  "wins": 75,
+  "draws": 40,
+  "losses": 29,
+  "problems": [],
+  "games_replayed_after_interruption": 0,
+  "games_set_aside_from_unfinished_pairs": 0,
+  "score": 0.6597222222222222,
+  "elo": 115.01101010413362,
+  "elo_low": 67.11939828331576,
+  "elo_high": 167.56293730593393,
+  "sprt": {
+    "verdict": "PASS",
+    "llr": 2.95,
+    "lower": -2.94,
+    "upper": 2.94,
+    "elo0": 0.0,
+    "elo1": 20.0
+  },
+  "matches_referee_count": true
+}

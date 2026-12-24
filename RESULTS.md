@@ -275,3 +275,40 @@ Step 0, the self-check: **passed, the tests may start.**
   20 games (`scripts/report-match.py`): no block of either program was more
   than 10% away from its median. Over all 400 games the development build
   searched 6.97 million positions a second and v0.1.0 7.00 million.
+
+Step 1, null-move pruning (`UseNullMove`): **PASS. Switched on for the later
+steps.**
+
+| Match | First engine | Second engine | Time | Games | W / D / L | Score | Sequential test |
+|---|---|---|---|---|---|---|---|
+| `v0.2-step1-nullmove` | Tal-dev-with-nullmove | Tal-dev-without-nullmove | 8+0.08 | 144 | 75 / 40 / 29 | 66.0% | PASS: evidence score (LLR) 2.95, a pass needs 2.94 |
+
+- What was tested: null-move pruning. Before searching a position properly,
+  the engine lets the side to move "pass" and looks a little less deep. If
+  the position is still good enough after giving the opponent a free move,
+  that line is dropped. It saves a great deal of time, at the risk of
+  misjudging the rare positions where every move makes things worse. This is
+  a **code change**, not training.
+- One program played itself, switch on against switch off. Nothing else
+  differed.
+- The test stopped after 144 of at most 4,000 games because the evidence was
+  strong enough. In plain words: these games fit "a gain of 20 Elo" much
+  better than "no gain at all". A change that brings no gain would still pass
+  a test like this about 5 times in 100.
+- **The size of the gain is not claimed.** A test that stops as soon as it is
+  convinced tends to stop on a lucky run, so by the rule fixed in advance its
+  Elo figure is not quoted here. The size is measured when v0.2.0 replays
+  the ladder.
+- No crashes, illegal moves or losses on time. Our count of the saved games
+  agrees with the referee's own count.
+- This was the first sequential test to end with the real referee, so its
+  ending was checked by hand. The referee's closing lines say LLR 2.95
+  against limits of -2.94 and 2.94, and "H1 was accepted": the same verdict
+  as our script's. The 144 games are 72 whole pairs, and no game was cut off
+  or set aside. The settings the script then wrote for step 2 have null move
+  on for both sides and late-move reductions as the only difference.
+- Played 24 December 2026, 14:12 to 14:39, in one sitting, with no helpers
+  and no other match. The main chat looked in from about 14:13 to 14:15 to
+  write up step 0. Speed check in blocks of 20 games
+  (`scripts/report-match.py`): no block of either side was more than 10% away
+  from its median.
