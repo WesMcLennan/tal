@@ -9,9 +9,11 @@ use std::collections::HashMap;
 use std::fs;
 
 use tal_core::position::Position;
-use tal_data::buckets::bucket_path;
+use tal_data::buckets::{bucket_path, BucketWriter};
+use tal_data::manifest::{Manifest, Program, VALID};
 use tal_data::point_of_view::ScoresFrom;
-use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN};
+use tal_data::record::{Record, RESULT_DRAW, RESULT_LOSS, RESULT_UNKNOWN, RESULT_WIN, SOURCE_LICHESS_EVALS};
+use tal_data::sha256::sha256;
 
 /// Fills the folder "buckets" from `lines` sample lines. Answers with the
 /// records that must be in it, in the order they came in.
@@ -86,6 +88,41 @@ fn the_pool_is_really_in_random_order() {
     assert!((early - count / 4.0).abs() < 5.0 * count.sqrt() / 4.0, "{early} of {half}");
 }
 
+/// Puts these records into the folder "buckets", as the filter would.
+fn deal(folder: &Folder, seed: u64, records: impl Iterator<Item = Record>) {
+    fs::create_dir_all(folder.path("buckets")).unwrap();
+    let mut writer = BucketWriter::create(&folder.path("buckets"), seed).unwrap();
+    records.for_each(|record| writer.add(&record).unwrap());
+    let mut manifest = Manifest::new("filter-lichess", VALID, &Program::running().unwrap());
+    writer.finish().unwrap().describe(&mut manifest);
+    manifest.save(&folder.path("buckets/manifest.txt")).unwrap();
+}
+
+/// The two tests above cannot see small faults, such as one record in every
+/// bucket that never moves, or the same order in all buckets. So here is a
+/// whole pool whose right answer was worked out by another program. That one
+/// is in Python, was written from the text of the design and the published
+/// recipes named in `rng.rs`, and shares no code with this one.
+///
+/// If this test fails after a change that was meant, old pools can no longer
+/// be made again from their seeds. That has to be said wherever they are used.
+#[test]
+fn a_small_pool_comes_out_as_worked_out_elsewhere() {
+    let folder = Folder::new("shuffle-known");
+    // The starting position 1,000 times, with the scores 0 to 999.
+    let numbered = (0..1_000).map(|score| {
+        let pos = Position::startpos();
+        let record = Record::from_position(&pos, score, RESULT_UNKNOWN, 30, SOURCE_LICHESS_EVALS).unwrap();
+        Record { fullmove: 0, ..record }
+    });
+    deal(&folder, 11, numbered);
+    shuffle(&folder, "5", "pool.bin").ok();
+    let pool = folder.read("pool.bin");
+    let scores: Vec<i16> = pool.chunks(32).take(10).map(|r| i16::from_le_bytes([r[24], r[25]])).collect();
+    assert_eq!(scores, [135, 336, 292, 176, 134, 849, 751, 267, 178, 177]);
+    assert_eq!(sha256(&pool), "4b4a99c237ac4e86d43dbeac11a6371b12243a0cb53d92b150ecca2bfaad34db");
+}
+
 #[test]
 fn the_same_seed_gives_the_same_pool() {
     let folder = Folder::new("shuffle-seed");
@@ -108,7 +145,7 @@ fn the_pools_manifest_tells_the_whole_story() {
     let (filtered, shuffled) = text.split_once("\n\n").unwrap();
     assert_eq!(format!("{filtered}\n"), folder.read_text("buckets/manifest.txt"));
     assert!(shuffled.starts_with("[shuffle]\nstatus: VALID\n"), "{shuffled}");
-    let sha256 = tal_data::sha256::sha256(&folder.read("pool.bin"));
+    let sha256 = sha256(&folder.read("pool.bin"));
     for line in [
         "seed: 3".to_string(),
         "pool file: pool.bin".to_string(),
