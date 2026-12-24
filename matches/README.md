@@ -356,7 +356,9 @@ result is known.
   It is listed with its score but does not decide whether the ladder goes
   up. The ladder stops there, and the match is played once more under its
   name with `-replay` added, with the same settings and seed. The replay
-  counts, whatever it says. This holds for the pair at 2200 too.
+  counts, whatever its score. If the replay is disturbed too, the ladder
+  stops and waits until the cause is found. This holds for the pair at 2200
+  too.
 - **A crash or an illegal move by Tal in a match against Stockfish** is a
   loss, as the referee scores it. The match counts and the crash is
   reported with its result.
@@ -444,8 +446,8 @@ from the results of its own games. And if a second network passes, we will
 not know how much of the gain comes from more positions and how much from
 who played the games: both changed together.
 
-**Added on 24 December 2026 at about 21:00, still before any network of
-round 2 was trained.** (The training script had been tried at 19:25 on five
+**Added on 24 December 2026 at 20:35 (commit `2a1692b`), still before any
+network of round 2 was trained.** (The training script had been tried at 19:25 on five
 batches, about a tenth of the data, to see that it runs. Those trial networks
 were deleted and their loss, 0.00805, says nothing about the real one.)
 
