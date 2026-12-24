@@ -1,8 +1,9 @@
 # Tal
 
 Tal is an open source chess engine written in Rust. The goal is an engine
-whose whole history is public: every version, every test match and, later,
-every training run is recorded in this repository, including the bad results.
+that records its history in the open: the source of each version, every
+recorded test match and, later, every training run, including the bad
+results.
 
 It is named in honour of Mikhail Tal, the eighth world chess champion, famous
 for his attacking play. This is a hobby project. It is not affiliated with or
@@ -15,8 +16,13 @@ engine: every number it uses was typed in by a person or an AI assistant, not
 learned from games. Learning is the plan for a later phase and will be
 reported here only once it measurably works.
 
-Current strength: see [RESULTS.md](RESULTS.md). Every number there says how
-it was measured, how many games, and the error margin.
+Current strength: not properly measured yet. In a 20-game safety trial,
+Tal 0.1.0 scored 20 out of 20 against Stockfish 19 set to its lowest strength
+(`UCI_Elo` 1320) at 10 seconds + 0.1 per move. One of those wins was
+Stockfish running out of time. Twenty games cannot give an Elo figure, and
+that setting is not a human rating. A 200-game match is the real measurement.
+See [RESULTS.md](RESULTS.md): every number there says how it was measured,
+how many games, and the error margin.
 
 Tal is far weaker than the top engines. [Stockfish](https://stockfishchess.org),
 the strongest chess engine, is itself open source. Tal uses Stockfish as a
@@ -24,10 +30,11 @@ separate program to test against.
 
 ## Built with AI tools
 
-Tal's code is written with AI coding tools (Anthropic's Claude, through
-Claude Code), directed by the project's author. The code is original: nothing
-is copied from Stockfish or any other engine. Commits made with AI help say
-so in their message.
+Tal's code is written by AI coding tools (Anthropic's Claude, through
+Claude Code), directed by the project's author. No code was deliberately
+copied from Stockfish or any other engine. The piece values (100, 320, 330,
+500, 900) are the widely used ones published by Tomasz Michniewski. Commits
+made with AI help say so in their message.
 
 ## What is inside
 
@@ -37,7 +44,7 @@ so in their message.
 | `crates/tal` | The program chess apps talk to (UCI protocol). |
 | `scripts/` | Building, checking and running matches. |
 | `matches/` | Settings for every test match, saved before the match is played. |
-| `results/` | Every game ever played in testing (PGN), with logs and summaries. |
+| `results/` | The games (PGN), settings and summary of every recorded match. |
 
 [LEARNING.md](LEARNING.md) explains how every part works in plain words.
 
@@ -65,8 +72,9 @@ scripts/check.sh
 ```
 
 runs all tests, including **perft**: counting every position reachable from
-known test positions and comparing with the published numbers. This is how
-the rules of chess are proven to be implemented correctly.
+known test positions and comparing with the published numbers. It is a
+strong check that Tal generates exactly the legal moves. It does not check
+the search, the draw rules or bad input; other tests cover those.
 
 To reproduce a match:
 
