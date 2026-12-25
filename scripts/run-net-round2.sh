@@ -174,6 +174,10 @@ fi
 
 find_candidate
 
+# A player of round 2 is called after its network, and its search is that of the
+# candidate. So if the join passed, "Tal-net-a1" is the player here that the
+# candidate's ladder calls "Tal-net-with-nullmove-lmr". The "Tal-net-a1" of round 1
+# had the two techniques off.
 ME="Tal-net-a$N"
 OTHER="Tal-net-a$KEPT"
 TRIAL="net-a$N-trial"
