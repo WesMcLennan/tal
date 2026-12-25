@@ -1,0 +1,64 @@
+name: Play page
+
+# Builds the page for playing against Tal and puts it online with GitHub Pages:
+#
+#   https://wesmclennan.github.io/tal/
+#
+# The page is one file with the engine and the network inside. This run makes it
+# from the source with scripts/build-web.sh, the same way as on any computer.
+
+on:
+  push:
+    branches: [main]
+    # Only when something changed that the page is made of.
+    paths:
+      - web/**
+      - crates/**
+      - nets/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/build-web.sh
+      - scripts/env.sh
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One page goes online at a time, and a run that has started may finish.
+concurrency:
+  group: play-page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the page
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup target add wasm32-unknown-unknown
+      - run: scripts/build-web.sh
+      - name: The page becomes the front page of the site
+        run: |
+          mkdir site
+          cp web/dist/tal-play.html site/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  online:
+    name: Put it online
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
