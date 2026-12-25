@@ -9,14 +9,15 @@
 </p>
 
 <p align="center">
-  <a href="PLAYING.md">Play against it</a> ·
+  <a href="https://wesmclennan.github.io/tal/"><b>Play it in your browser</b></a> ·
+  <a href="PLAYING.md">Other ways to play</a> ·
   <a href="RESULTS.md">Match results</a> ·
   <a href="LEARNING.md">How it works</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/play.png" width="720" alt="Tal's browser page: the board on the left, the strength slider and the list of moves on the right">
+  <a href="https://wesmclennan.github.io/tal/"><img src="docs/images/play.png" width="720" alt="Tal's browser page: the board on the left, the strength slider and the list of moves on the right"></a>
 </p>
 
 Tal is a chess engine written in Rust. It runs on one CPU core and judges
@@ -79,8 +80,10 @@ position startpos moves e2e4
 go movetime 2000
 ```
 
-The page in the picture is a single HTML file that works offline.
-`scripts/build-web.sh` builds it, and [PLAYING.md](PLAYING.md) has the details.
+The page in the picture is online at <https://wesmclennan.github.io/tal/>. Tal runs
+inside the page, on your own computer or phone, so nothing you play is sent anywhere.
+It is a single HTML file that also works offline: `scripts/build-web.sh` builds it,
+and [PLAYING.md](PLAYING.md) has the details.
 
 ## How it works
 

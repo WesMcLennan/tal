@@ -2,7 +2,12 @@
 
 ## In your browser
 
-This is the quickest way. You need Rust, Python 3 and Rust's browser target:
+This is the quickest way: open <https://wesmclennan.github.io/tal/>. There is nothing
+to install. Tal runs inside the page, on your own computer or phone, and the page
+sends nothing anywhere. GitHub builds that page from this repository every time its
+source changes.
+
+To build the same page yourself you need Rust, Python 3 and Rust's browser target:
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -12,7 +17,8 @@ scripts/build-web.sh
 Then open `web/dist/tal-play.html`. The board, the engine and the network are all
 inside that one file, and it works without an internet connection.
 
-The slider beside the board sets how strong Tal plays. It has five levels. Beginner, Easy, Medium and Hard are weakened on purpose. On
+The slider beside the board sets how strong Tal plays. It has five levels. Beginner,
+Easy, Medium and Hard are weakened on purpose. On
 those, Tal looks only a few moves ahead and misjudges positions by a random amount,
 and on the first three it sometimes forgets to check your reply. Nobody has measured
 how strong the four are yet. On Full strength nothing is held back.
