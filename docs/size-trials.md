@@ -35,10 +35,10 @@
 - **Three quarters of the program's code is not Tal.** It is Rust's own library,
   and more than half of that only looks up function names after a crash. It can go
   **without a download**: a scratch version of Tal that does without the library had
-  117,280 bytes and played the same. The price is a file of code for Macs only, in
-  which the compiler checks less. That is your decision (section 2). (Corrected 24
-  December 2026: this said that it needs a download and an experimental switch. That
-  is true only for one way, rebuilding the library.)
+  117,280 bytes and played the same. No chess app has ever used it. The price is a file
+  of code for Macs only, in which the compiler checks less. That is your decision
+  (section 2). (Corrected 24 December 2026: this said that it needs a download and an
+  experimental switch. That is true only for one way, rebuilding the library.)
 - **The network fits into half the bytes with exactly the same play.** No training
   and no match are needed (section 7). (Corrected 24 December 2026: section 7 said
   that it costs strength. Done later that day.)
@@ -161,7 +161,7 @@ limit for Tal. A whole Tal without that library had 117,280 bytes, see below.)
 
 | Way to shrink the library | Possible with what is installed? | Program, without name table | Extra work |
 |---|---|---|---|
-| Do without it (added 24 December 2026) | **Yes, and without a download.** But it is a change of Tal's source, not a setting | 183,376, and 117,280 after four more steps | none |
+| Do without it (added 24 December 2026) | **Yes, and without a download.** But it is a change of Tal's source, not a setting | 183,376, and 117,280 after four more steps | for the 117,280: +0.8% without, -4.9% with the network |
 | Rebuild it for size and without the crash-report part | **No.** Needs the library's source text (`rust-src`, a download) and an experimental switch | not measured | not measured |
 | Switch crash reports off in the ready-made library | No. The compiler refuses: the library has to be rebuilt for that | | |
 | Pull repeated pieces of library code together ("outlining") | Yes, with an internal switch of the compiler | 453,024 | none |
@@ -179,7 +179,14 @@ limit for Tal. A whole Tal without that library had 117,280 bytes, see below.)
   smaller libraries, for numbers, text and lists. Tal needs little more than that
   from outside: read, write, open a file, a clock, memory and one more thread. Every
   Mac has a system library that does all of it. That version of Tal gave the same
-  `bench` totals and was no slower.
+  `bench` totals.
+- **What else belongs to the figure of 117,280 bytes:** it needs macOS 13 or newer. The
+  second reader measured it 0.8% slower than the normal program without the network and
+  4.9% faster with it. (The gain comes from a shorter way to work out how bishops, rooks
+  and queens move, not from leaving out the library.) Every start takes about 0.055
+  seconds longer. And it is a trial of an idea: no chess app has ever used it, and it has
+  not played a game. (Added in the evening of 24 December 2026. The table above said
+  "none" for the extra work, and the text "no slower". Both were kinder than the source.)
 - **The price:** one new file, probably about 250 lines in our style, that talks to
   the Mac directly. In 22 places of it the compiler has to trust the author instead
   of checking ("unsafe" code). It works on Macs only, until somebody writes the same
@@ -468,7 +475,7 @@ file that the processor runs. Every row includes the rows above it.
 | Step | Program | Machine code |
 |---|---|---|
 | Before (commit `e61564b`) | 587,152 | 338,312 |
-| Reads the small network file as well as the big one | 587,440 | 339,528 |
+| Reads the small network file as well as the big one | 587,440 | 339,464 |
 | No name table | 485,392 | 339,528 |
 | Percentages in whole numbers | 468,800 | 326,856 |
 | The simple function for small letters | **452,288** | 323,016 |
