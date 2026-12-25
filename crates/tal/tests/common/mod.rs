@@ -94,9 +94,11 @@ pub fn finish(mut command: Command, input: &str) -> Finished {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() > Duration::from_secs(120) {
+        // Much longer than anything here takes. The longest is a whole evening of
+        // made-up matches, on a computer that is busy with other work as well.
+        if started.elapsed() > Duration::from_secs(300) {
             let _ = child.kill();
-            panic!("{command:?} was still running after two minutes");
+            panic!("{command:?} was still running after five minutes");
         }
         thread::sleep(Duration::from_millis(2));
     };

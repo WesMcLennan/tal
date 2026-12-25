@@ -63,22 +63,29 @@ the 8th rank. The start position is
 Knights and kings are easy: for each square, the squares they attack never
 change, so Tal works them out once and looks them up. Bishops, rooks and
 queens are harder, because other pieces block them. Tal stores, for every
-square and each of the 8 directions, the full **ray**: all the squares from
-there to the edge of the board. Each of a rook's 4 rays is cut just past the
-first piece in the way. Rook on a1, pawn on a4: going up, it attacks a2, a3
-and a4.
+square, the four straight lines through it: its file, its rank and its two
+diagonals, each cut in two halves at the square. Put a rook on d1, with pieces
+on b1 and g1. Along its rank it attacks c1 and b1 on one side, and e1, f1 and g1
+on the other.
 
-(Faster methods exist, such as "magic bitboards". Tal uses the simple one
-for now because it is easy to check by hand. Swapping it later is a
-self-contained change whose speed-up can be measured.)
+Both sides come out of one subtraction. Take the occupied squares above the
+rook as a number and subtract the nearest occupied square below it. As in sums
+on paper, the subtraction has to borrow, and the borrowing changes exactly the
+squares from one blocker to the other. This known idea is called **obstruction
+difference**. Since 24 December 2026 it replaces walking along the lines square
+by square. Tal plays the same, only faster. A test compares the two ways for
+every possible arrangement of blockers.
 
 ## 2. Generating moves (`movegen.rs`)
 
 Tal first lists **pseudo-legal** moves: right for the piece, but maybe
 leaving your own king in check, like moving a pinned knight. Then, to test
-one, it copies the position, plays the move on the copy, and asks "is my
-king attacked now?". If yes, the move is thrown away. What survives is
-exactly the legal moves.
+one, it asks: would my king be attacked after this? Three things decide that:
+where the king will be, which squares will be occupied, and which enemy pieces
+will be left. All three can be worked out from the board as it is now. If the
+answer is yes, the move is thrown away without ever being played. Otherwise Tal
+copies the position and plays the move on the copy. What survives is exactly
+the legal moves.
 
 Copying the whole position for every move sounds wasteful, but it is tiny:
 about as much data as two lines of text. And with no "undo a move" code,
@@ -384,16 +391,17 @@ the totals stand for, and often nobody can tell.
 slow part is the middle layer: one row of 128 numbers for every piece on the
 board, and all of it twice. But from one position to the next very little
 changes. After Nf3 only two answers are different: the knight has left g1 and
-has arrived on f3. So Tal remembers the totals of the last position, takes one
-row away and adds another. A capture changes three answers. In trials, more than
-99.9% of all scores were worked out like this, with four to five changed answers
-on average. One score then takes about a fifth of the time of a full count.
+has arrived on f3. So Tal remembers the totals of 16 positions it scored before,
+starts from a close one, takes one row away and adds another. A capture changes
+three answers. In trials on 24 December 2026, at least 99.7% of all scores were
+worked out like this, with a little under four changed answers on average.
 Networks made for this trick are called **NNUE** ("efficiently updatable neural
 network"). Yu Nasu published the idea in 2018 for shogi, a relative of chess.
 
 Even so, a network costs time. In the 400-game match of section 14 Tal looked at
 5.52 million positions a second with it and 6.53 million without. So the network
-has to judge well enough to make up for that. The match says that it does.
+has to judge well enough to make up for that. The match says that it does. (Both have
+become faster since. How much faster has to be measured on a quiet laptop.)
 
 **Two versions, one answer.** `nnue.rs` works out the score in the slow and
 simple way, which is easy to check. `net_eval.rs` does it the quick way. Tests
@@ -604,11 +612,11 @@ on who won and playing again (section 13), does not exist here yet.
 - **FEN**: one line of text that describes a position.
 - **Half-move (ply)**: one player's single turn.
 - **Hash**: one number used as a position's fingerprint.
+- **Obstruction difference**: finding how far a piece can slide with one subtraction.
 - **Perft**: counting all move sequences to a fixed depth to test the rules.
 - **PGN**: the standard text format for a whole game.
 - **Position**: where the pieces stand, plus whose turn it is and the other small print.
 - **Pseudo-legal move**: right for the piece, but may leave your king in check.
-- **Ray**: all squares in one direction from a square to the board edge.
 - **XOR**: a way to mix numbers where doing it twice undoes it.
 - **Zobrist hashing**: building a hash by mixing one fixed number for each fact about the position.
 
