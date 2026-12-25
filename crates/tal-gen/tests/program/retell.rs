@@ -27,16 +27,19 @@ pub struct Retold {
     pub refused: Vec<[bool; 2]>,
 }
 
-/// Plays games number 0, 1, 2 and so on, with one evaluation for both sides.
+/// Plays games number 0, 1, 2 and so on, with one evaluation for both sides and the
+/// usual memory of 16 megabytes.
 pub fn retell<E: Evaluator>(new_eval: impl Fn() -> E, seed: u64, games: u64, nodes: u64) -> Vec<Retold> {
-    (0..games).map(|number| retell_game(&[&new_eval], seed, number, nodes)).collect()
+    let new_searcher = || Searcher::new(new_eval(), 16);
+    (0..games).map(|number| retell_game(&[&new_searcher], seed, number, nodes)).collect()
 }
 
 /// Mixed games: `first` has White in games number 0, 2, 4 and so on, and Black
-/// in the games between them. `second` always plays the other side.
+/// in the games between them. `second` always plays the other side. Each of the
+/// two makes a searcher: an evaluation and a memory.
 pub fn retell_mixed<E: Evaluator>(
-    first: impl Fn() -> E,
-    second: impl Fn() -> E,
+    first: impl Fn() -> Searcher<E>,
+    second: impl Fn() -> Searcher<E>,
     seed: u64,
     games: u64,
     nodes: u64,
@@ -52,12 +55,12 @@ pub fn all_records(games: &[Retold]) -> Vec<Record> {
     games.iter().flat_map(|game| game.records.iter().copied()).collect()
 }
 
-/// `evals` is one evaluation that plays both sides, or two: White's and Black's.
-fn retell_game<E: Evaluator>(evals: &[&dyn Fn() -> E], seed: u64, number: u64, nodes: u64) -> Retold {
+/// `players` is one that plays both sides, or two: White's and Black's.
+fn retell_game<E: Evaluator>(players: &[&dyn Fn() -> Searcher<E>], seed: u64, number: u64, nodes: u64) -> Retold {
     // Eight random half-moves, drawn again while the game is over or the
     // position is more than 300 centipawns from level for either side's evaluation.
-    let level = |new_eval: &dyn Fn() -> E, game: &Game| {
-        let quick = search(&mut Searcher::new(new_eval(), 16), game, nodes);
+    let level = |new_searcher: &dyn Fn() -> Searcher<E>, game: &Game| {
+        let quick = search(&mut new_searcher(), game, nodes);
         quick.depth > 0 && matches!(quick.score, Score::Centipawns(cp) if cp.abs() <= 300)
     };
     let mut refused = Vec::new();
@@ -69,16 +72,16 @@ fn retell_game<E: Evaluator>(evals: &[&dyn Fn() -> E], seed: u64, number: u64, n
             assert!(game.play(moves.get(rng.below(moves.len() as u64) as usize)));
         }
         if game.status() == GameStatus::Ongoing {
-            match [level(evals[0], &game), level(evals[evals.len() - 1], &game)] {
+            match [level(players[0], &game), level(players[players.len() - 1], &game)] {
                 [true, true] => break game,
                 verdicts => refused.push(verdicts),
             }
         }
     };
 
-    // Both sides search, until the game is over or 400 half-moves long. With two
-    // evaluations each side has a searcher of its own. With one they share it.
-    let mut searchers: Vec<Searcher<E>> = evals.iter().map(|new_eval| Searcher::new(new_eval(), 16)).collect();
+    // Both sides search, until the game is over or 400 half-moves long. Two players
+    // have a searcher each. One that plays both sides has a single one.
+    let mut searchers: Vec<Searcher<E>> = players.iter().map(|new_searcher| new_searcher()).collect();
     let mut quiet = Vec::new();
     while game.status() == GameStatus::Ongoing && game.past_hashes().len() < 400 {
         let pos = *game.position();

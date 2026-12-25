@@ -10,6 +10,7 @@ use tal_core::eval::{Evaluator, PstEval};
 use tal_core::game::GameStatus;
 use tal_core::nnue::{checksum, feature_index, Network, HIDDEN};
 use tal_core::position::Position;
+use tal_core::search::Searcher;
 use tal_core::types::{Color, PieceType};
 use tal_data::blocklist::{position_key, record_key, BlockList};
 use tal_data::manifest::Manifest;
@@ -19,7 +20,7 @@ use tal_data::record::{Record, RECORD_BYTES};
 use tal_data::rng::Rng;
 
 use crate::common::{fail, fake_engine, succeed, Folder};
-use crate::retell::{all_records, retell, retell_mixed};
+use crate::retell::{all_records, retell, retell_mixed, Retold};
 
 // ---- What a run produces ----
 
@@ -138,10 +139,28 @@ const START_AND_IMAGE: [&str; 2] = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
 ];
 
+/// Who can play the games, for tests of rules that hold for all of them. The network
+/// is `counting_network()`.
+const HAND_TYPED: &str = "";
+const NETWORK: &str = "--net counting.talnet";
+const MIXED: &str = "--net counting.talnet --opponent hand-typed";
+
+/// An empty folder with this network in it.
+fn folder_with_network(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    fs::write(folder.path("counting.talnet"), counting_network().to_bytes()).unwrap();
+    folder
+}
+
 #[test]
 fn positions_on_the_block_list_are_left_out_and_counted() {
-    let folder = Folder::new("blocklist");
-    let same = "--games 4 --seed 11 --nodes 400";
+    for (name, players) in [("hand-typed", HAND_TYPED), ("network", NETWORK), ("mixed", MIXED)] {
+        blocked_positions_are_left_out_and_counted(&folder_with_network(&format!("blocklist-{name}")), players);
+    }
+}
+
+fn blocked_positions_are_left_out_and_counted(folder: &Folder, players: &str) {
+    let same = format!("--games 4 --seed 11 --nodes 400 {players}");
     succeed(folder.tal_gen(&format!("selfplay --out all.bin --no-blocklist {same}")));
     let all = folder.records("all.bin");
 
@@ -157,7 +176,7 @@ fn positions_on_the_block_list_are_left_out_and_counted() {
     succeed(folder.tal_gen(&format!("selfplay --out filtered.bin --blocklist list.bin {same}")));
     let expected: Vec<Record> = all.iter().copied().filter(|r| !known.contains(&record_key(r))).collect();
     assert!(expected.len() <= all.len() - 3);
-    assert_eq!(folder.records("filtered.bin"), expected);
+    assert_eq!(folder.records("filtered.bin"), expected, "{players}");
 
     let manifest = folder.manifest("filtered.bin");
     assert_eq!(manifest["dropped_blocklist"], (all.len() - expected.len()).to_string());
@@ -177,14 +196,20 @@ fn mirrored(fen: &str) -> String {
 
 #[test]
 fn the_mirror_image_of_a_position_on_the_block_list_is_left_out_too() {
+    for (name, players) in [("hand-typed", HAND_TYPED), ("network", NETWORK), ("mixed", MIXED)] {
+        mirror_images_are_left_out_too(&folder_with_network(&format!("mirror-{name}")), players);
+    }
+}
+
+fn mirror_images_are_left_out_too(folder: &Folder, players: &str) {
     // The network cannot tell the two apart, so it must not see either.
-    let folder = Folder::new("mirror");
-    let same = "--games 4 --seed 11 --nodes 400";
+    let same = format!("--games 4 --seed 11 --nodes 400 {players}");
     succeed(folder.tal_gen(&format!("selfplay --out all.bin --no-blocklist {same}")));
     let all = folder.records("all.bin");
 
     // The list has nothing on it but the mirror images of four positions that
-    // are known to occur, two with White to move and two with Black.
+    // are known to occur, two with White to move and two with Black. In mixed games
+    // each of the two players has saved some of them.
     let with_side = |black: bool| all.iter().filter(move |record| record.black_to_move == black);
     let known: Vec<Record> = [false, true].iter().flat_map(|&black| with_side(black).step_by(40).take(2)).copied().collect();
     let key_of_image = |record: &Record| position_key(&Position::from_fen(&mirrored(&record.to_fen())).unwrap()).unwrap();
@@ -196,7 +221,7 @@ fn the_mirror_image_of_a_position_on_the_block_list_is_left_out_too() {
     succeed(folder.tal_gen(&format!("selfplay --out filtered.bin --blocklist list.bin {same}")));
     let is_known = |record: &Record| known.iter().any(|other| record_key(other) == record_key(record));
     let expected: Vec<Record> = all.iter().copied().filter(|record| !is_known(record)).collect();
-    assert_eq!(folder.records("filtered.bin"), expected);
+    assert_eq!(folder.records("filtered.bin"), expected, "{players}");
     assert_eq!(folder.manifest("filtered.bin")["dropped_blocklist"], (all.len() - expected.len()).to_string());
 }
 
@@ -269,16 +294,33 @@ fn a_network_can_do_the_evaluating() {
     assert_ne!(all_records(&retell(PstEval::new, 4, 3, 300)), all_records(&expected));
 }
 
+/// Games of `counting_network()` against the hand-typed evaluation, told a second
+/// time. `hash_mb` is the memory of the two in megabytes.
+fn mixed_games(hash_mb: [usize; 2], seed: u64, games: u64, nodes: u64) -> Vec<Retold> {
+    let network = || Searcher::new(Reference::Net(counting_network()), hash_mb[0]);
+    let hand_typed = || Searcher::new(Reference::HandTyped(PstEval::new()), hash_mb[1]);
+    retell_mixed(network, hand_typed, seed, games, nodes)
+}
+
+#[test]
+fn both_sides_of_a_mixed_game_have_the_memory_that_was_asked_for() {
+    let folder = folder_with_network("mixed-memory");
+    let settings = "--games 2 --seed 20 --nodes 5000 --hash 1 --no-blocklist";
+    succeed(folder.tal_gen(&format!("selfplay --out small.bin {settings} {MIXED}")));
+    let expected = |hash_mb: [usize; 2]| all_records(&mixed_games(hash_mb, 20, 2, 5_000));
+    assert!(folder.records("small.bin") == expected([1, 1]));
+    // The test only means something if the size matters for each of the two.
+    assert!(expected([16, 1]) != expected([1, 1]), "choose another seed: the network's memory made no difference");
+    assert!(expected([1, 16]) != expected([1, 1]), "choose another seed: the other side's memory made no difference");
+}
+
 #[test]
 fn a_network_can_play_against_the_hand_typed_evaluation() {
-    let folder = Folder::new("mixed");
+    let folder = folder_with_network("mixed");
     let net = counting_network();
-    fs::write(folder.path("counting.talnet"), net.to_bytes()).unwrap();
     let settings = "--games 12 --seed 85 --nodes 1000 --threads 3 --no-blocklist";
-    let players = "--net counting.talnet --opponent hand-typed";
-    let summary = succeed(folder.tal_gen(&format!("selfplay --out mixed.bin {settings} {players}")));
-    let (network, hand_typed) = (|| Reference::Net(net.clone()), || Reference::HandTyped(PstEval::new()));
-    let expected = retell_mixed(network, hand_typed, 85, 12, 1_000);
+    let summary = succeed(folder.tal_gen(&format!("selfplay --out mixed.bin {settings} {MIXED}")));
+    let expected = mixed_games([16, 16], 85, 12, 1_000);
     assert_eq!(folder.records("mixed.bin"), all_records(&expected));
 
     // The manifest names both players and says how the network's side did.
