@@ -1,16 +1,25 @@
 # Size trials: how small can the program get, and what does it cost?
 
-**Status: measured on 24 December 2026. Nothing here is adopted, and no match
-was played.** The trial settings are in `Cargo.toml`, the file that says how Tal
-is built. The normal build does not use them and still gives the same file as
-before, 569,840 bytes.
+**Status: measured around midday on 24 December 2026, when the program had
+569,840 bytes (commit `13f53b7`). No match was played.** Later that day:
+
+- **Three things went into the main version:** no name table, the two small source
+  changes of section 4, and a second kind of network file that is half the size. Tal
+  plays exactly the same with them. With the small file, program and network together
+  are 547,708 bytes instead of 784,572. (The files in `nets/` are still the big ones.
+  Only the play page uses a small one.) Section 11 has the numbers.
+- **Two claims in this document were wrong:** that Rust's own library can only be
+  removed with a download, and that halving the network costs strength. The places
+  are marked "corrected 24 December 2026".
+- The trial settings are no longer in `Cargo.toml`, the file that says how Tal is
+  built. They are in section 9.
 
 ## In short
 
 - **Leave the name table out of the main version.** It is a list of function
   names inside the program, only used for finding faults. Without it the program
   is 468,864 bytes, plays the same moves and is not measurably slower. It is one
-  line in the build settings and needs no match.
+  line in the build settings and needs no match. (Done later that day.)
 - **Never build Tal "for size".** The settings that sound right for a small
   edition ("s" and "z") make Tal work four to six times as hard for the same
   search as soon as it plays with its network. The mildest mix still costs 46%
@@ -21,17 +30,25 @@ before, 569,840 bytes.
   costs nothing I could measure. Without the network it needs 6 to 8% more work.
 - **But a separate small edition is not worth it today.** It is only 16,512
   bytes smaller than the main version without its name table. That is 2.5% of
-  program plus network, for a second version to explain, test and keep.
+  program plus network, for a second version to explain, test and keep. (This is
+  about an edition made with build settings. The next point is another matter.)
 - **Three quarters of the program's code is not Tal.** It is Rust's own library,
-  and more than half of that only looks up function names after a crash. Getting
-  rid of it needs a download and an experimental switch: your decision (section 2).
+  and more than half of that only looks up function names after a crash. It can go
+  **without a download**: a scratch version of Tal that does without the library had
+  117,280 bytes and played the same. The price is a file of code for Macs only, in
+  which the compiler checks less. That is your decision (section 2). (Corrected 24
+  December 2026: this said that it needs a download and an experimental switch. That
+  is true only for one way, rebuilding the library.)
+- **The network fits into half the bytes with exactly the same play.** No training
+  and no match are needed (section 7). (Corrected 24 December 2026: section 7 said
+  that it costs strength. Done later that day.)
 - **The speeds were measured on an overloaded laptop.** They must be repeated on a
   quiet one before anybody relies on a difference of a few percent. The bytes and
   the `bench` totals do not depend on that.
 
 | Choice | Program | Program and network | Together smaller by | What it costs |
 |---|---|---|---|---|
-| Today | 569,840 | 767,260 | | |
+| That midday | 569,840 | 767,260 | | |
 | 1. No name table (`size-strip`) | 468,864 | 666,284 | 13% | nothing measurable |
 | 2. `small` | 452,352 | 649,772 | 15% | nothing measurable with the network, 6 to 8% more work without |
 | 3. Choice 1 and two small changes in Tal's source (section 4) | 452,256 | 649,676 | 15% | nothing measurable |
@@ -42,13 +59,15 @@ network. That is one more reason not to bother with a small edition now.
 
 ## Words used here
 
-- **Byte:** the unit of file size. The network file is 197,420 bytes.
+- **Byte:** the unit of file size. The network file is 197,420 bytes. (Since later
+  that day there is also a small form of it with 95,420 bytes.)
 - **Network:** the trained evaluation, `nets/tal-r1-a1.talnet`.
 - **Compiler:** the tool that turns source text into a program. Ours is Rust
   1.100.1. It has **levels** for how hard it tries to make the program fast: 0 to
   3. Two more settings aim at size: "s" (small) and "z" (small at any price).
-- **Profile:** a named set of build settings in `Cargo.toml`. Matches are played
-  with the profile `release`.
+- **Profile:** a named set of build settings. Matches are played with the profile
+  `release`, which is in `Cargo.toml`. In this document `release` means that profile
+  as it was at midday, with the name table. The others are in section 9.
 - **Library:** ready-made code that comes with Rust, for example for printing
   text, starting threads and reading files.
 - **Linker:** the tool that packs all the pieces into one program file, the last
@@ -136,9 +155,14 @@ A Rust program that only prints one word, built the same way and without a name
 table, is already 302,432 bytes. The crash-report part cannot even do its job once
 the name table is gone, but it is baked into the ready-made library.
 
+(Corrected 24 December 2026: the 302,432 bytes are a lower limit only for build
+settings, because no setting takes the ready-made library out. They are not a lower
+limit for Tal. A whole Tal without that library had 117,280 bytes, see below.)
+
 | Way to shrink the library | Possible with what is installed? | Program, without name table | Extra work |
 |---|---|---|---|
-| Rebuild it for size and without the crash-report part (the proper way) | **No.** Needs the library's source text (`rust-src`, a download) and an experimental switch | not measured | not measured |
+| Do without it (added 24 December 2026) | **Yes, and without a download.** But it is a change of Tal's source, not a setting | 183,376, and 117,280 after four more steps | none |
+| Rebuild it for size and without the crash-report part | **No.** Needs the library's source text (`rust-src`, a download) and an experimental switch | not measured | not measured |
 | Switch crash reports off in the ready-made library | No. The compiler refuses: the library has to be rebuilt for that | | |
 | Pull repeated pieces of library code together ("outlining") | Yes, with an internal switch of the compiler | 453,024 | none |
 | The same for Tal's code too | Yes | 453,280 | +8% without, +6% with the network |
@@ -149,10 +173,24 @@ the name table is gone, but it is baked into the ready-made library.
 | Remove "virtual" functions that look unused | Only by unlocking, tried once | 285,808 | **crashes at once** |
 | Use the library as a separate file | Yes | the library file alone is 1,499,472 | not measured |
 
-- **The proper way needs your yes.** `rust-src` is an official part of Rust and is
-  fetched with one command. The rebuild also needs a switch that Rust still calls
-  experimental. It could remove up to about 143,000 bytes of code. That is an
-  upper limit, not a promise.
+- **Doing without the library needs no download** (added 24 December 2026; tried in
+  a scratch copy and checked by a second reader, see section 3 of
+  small-engines.md). Rust also comes with two much
+  smaller libraries, for numbers, text and lists. Tal needs little more than that
+  from outside: read, write, open a file, a clock, memory and one more thread. Every
+  Mac has a system library that does all of it. That version of Tal gave the same
+  `bench` totals and was no slower.
+- **The price:** one new file, probably about 250 lines in our style, that talks to
+  the Mac directly. In 22 places of it the compiler has to trust the author instead
+  of checking ("unsafe" code). It works on Macs only, until somebody writes the same
+  file for other systems. One odd part of it could stop working with a future version
+  of Rust. I would not do this to the main version. For a small edition it is the step
+  that counts, far more than any setting in this document. **It is your decision.**
+- **Rebuilding the library needs your yes too**, because of the download. `rust-src`
+  is an official part of Rust and is fetched with one command. The rebuild also needs
+  a switch that Rust still calls experimental. It could remove up to about 143,000
+  bytes of code. That is an upper limit, not a promise. (Corrected 24 December 2026:
+  this was called "the proper way", as if there were no other.)
 - **The way by hand works, and I advise against it.** No other build here is this
   small and still fast. But it depends on intermediate files and inner names of
   exactly this Rust version, it is not a build setting, and nobody who builds Tal
@@ -180,7 +218,8 @@ it gives 435,824 bytes.
 
 ## 4. Two lines in Tal's own source
 
-Found on the way and tried in a scratch copy. **Not committed.**
+Found on the way and tried in a scratch copy. (Changed 24 December 2026: this said
+"Not committed". Later that day both went into the main version, see section 11.)
 
 - One line of `bench` prints percentages with decimals. Nothing else in the
   program does, and that line pulls in more than 12,000 bytes of code. Working out
@@ -240,20 +279,32 @@ nothing here.
 
 ## 7. What I would do
 
-1. **Main version: leave out the name table.** Add `strip = "symbols"` to
+1. **Main version: leave out the name table** (done later that day). Add `strip = "symbols"` to
    `[profile.release]` before the next frozen build, not in the middle of a series
    of matches. It is a change of packaging: same `bench` total, no measurable
    change of speed. For a program that has already played, such as
    `builds/tal-p2r1`, the Mac's own `strip` tool makes a copy of 468,912 bytes in
    which every instruction is the same.
-2. **Main version: the two source changes of section 4**, as ordinary small
-   commits. With step 1 that is 452,256 bytes.
+2. **Main version: the two source changes of section 4** (done later that day), as
+   ordinary small commits. With step 1 that is 452,256 bytes.
 3. **No separate small edition for now.** If you want one anyway, use the profile
    `small` and nothing from the "s" and "z" family. By our own rule it must play a
-   proper match before its strength is written next to its size.
-4. **These are the steps that would make Tal clearly smaller:** a network half the
-   size (about 98,000 bytes less; costs strength, needs training and a match), and
-   the library rebuild of section 2 (needs your yes to a download).
+   proper match before its strength is written next to its size. (Corrected 24
+   December 2026: that is the best that build settings can do. An edition without
+   Rust's library would be about a quarter of that size, see item 4.)
+4. **These are the steps that make Tal clearly smaller.** (Corrected 24 December
+   2026: this said that a network of half the size costs strength and needs training
+   and a match, and that the library needs a download. Neither has to be so.)
+   - **The same network in half the bytes** (done later that day). Nearly every
+     number of the network fits into one byte instead of two. The few that do not are
+     stored in full in a short list. That is 95,420 bytes instead of 197,420, and
+     nothing is rounded, so nothing has to be trained or tested in a match.
+   - **Tal without Rust's library** (section 2): the largest step of all for the
+     program. No download, the same play, but code for Macs only that the compiler
+     cannot check completely. Your decision.
+   - **A network with fewer numbers:** half as many would take about 48,000 bytes in
+     the small form. That is another network. It plays differently, so this one does
+     need training and a match.
 
 ## 8. What is not certain
 
@@ -268,13 +319,98 @@ nothing here.
 
 ## 9. Repeating it
 
-On a quiet laptop, with no match running. Seconds are good enough then:
+These are the trial settings. (Changed 24 December 2026: they were in `Cargo.toml` at
+first. That file has only the settings now that are in use.)
+
+```toml
+# Trial profiles for docs/size-trials.md. "strip" says what is left out of the
+# program: "symbols" is the name table and everything else that only helps to find
+# faults, "debuginfo" is all of that except the names.
+
+# The normal build as it was until 24 December 2026.
+[profile.with-names]
+inherits = "release"
+strip = "debuginfo"
+
+# The normal build since then: no names, nothing else changed.
+[profile.size-strip]
+inherits = "release"
+strip = "symbols"
+
+# The settings for a small edition, not adopted: no names, and the compiler tries
+# one step less hard to make the code fast.
+[profile.small]
+inherits = "release"
+strip = "symbols"
+opt-level = 2
+
+# Everything built for size: "s" prefers small code, "z" wants the smallest at any
+# price. With the network, Tal is several times slower. Do not use these.
+[profile.size-s]
+inherits = "with-names"
+opt-level = "s"
+
+[profile.size-z]
+inherits = "with-names"
+opt-level = "z"
+
+[profile.size-s-strip]
+inherits = "size-s"
+strip = "symbols"
+
+[profile.size-z-strip]
+inherits = "size-z"
+strip = "symbols"
+
+# Meant to build the thinking (tal-core) for speed and only the rest for size. It
+# does not work: the search is compiled as part of the final program, and the final
+# program's setting also decides how the network's sums are done. Do not use these.
+[profile.size-mixed-s]
+inherits = "size-s-strip"
+[profile.size-mixed-s.package.tal-core]
+opt-level = 3
+
+[profile.size-mixed-z]
+inherits = "size-z-strip"
+[profile.size-mixed-z.package.tal-core]
+opt-level = 3
+
+# The other way round: the final program, with the search in it, for speed, and the
+# rest of tal-core for size. Hardly smaller, and slow with the network.
+[profile.size-core-s]
+inherits = "size-strip"
+[profile.size-core-s.package.tal-core]
+opt-level = "s"
+
+[profile.size-core-z]
+inherits = "size-strip"
+[profile.size-core-z.package.tal-core]
+opt-level = "z"
+```
+
+cargo, the tool that builds Tal, can read them from a file of their own. This takes
+them out of this document and builds one of them. The program is then
+`target/small/tal`:
 
 ```bash
 source scripts/env.sh
-cargo build --release && cargo build -p tal --profile small
+sed -n '/^# Trial profiles/,/^```$/p' docs/size-trials.md | sed '$d' > target/trial-profiles.toml
+cargo build -p tal --config target/trial-profiles.toml --profile small
+```
+
+The sizes in sections 1 to 6 belong to commit `13f53b7`. Newer source gives other
+sizes. For the old ones, use that file with a copy of the project as it was then
+(`git worktree add <new folder> 13f53b7`). Tried again that evening with ten builds,
+among them the one with the linker option and the two with `RUSTFLAGS` below: all ten
+had exactly the size in the tables. The way by hand was not tried again.
+
+To compare two builds, on a quiet laptop with no match running. Seconds are good
+enough then:
+
+```bash
+cargo build -p tal --config target/trial-profiles.toml --profile with-names
 for round in 1 2 3 4 5; do
-  for p in release small; do
+  for p in with-names small; do
     echo "$p, no network:   $(target/$p/tal bench | grep '^time')"
     echo "$p, with network: $(target/$p/tal bench 8 --net nets/tal-r1-a1.talnet | grep '^time')"
   done
@@ -285,15 +421,15 @@ Any profile of section 1 can stand in place of `small`. The other builds:
 
 ```bash
 # the linker option
-cargo rustc -p tal --bin tal --profile small -- -C link-arg=-Wl,-no_data_const
-# the same program as size-strip, but with its names, for finding a fault
-cargo rustc -p tal --bin tal --profile size-strip -- -C strip=none
+cargo rustc -p tal --bin tal --config target/trial-profiles.toml --profile small -- -C link-arg=-Wl,-no_data_const
+# Tal as it is, but with all names, for finding a fault. It has the same instructions
+cargo build --release -p tal --config 'profile.release.strip="none"' --target-dir target/names
 # outlining in the library only
 RUSTFLAGS="-Cllvm-args=-enable-machine-outliner=always -Cllvm-args=-force-attribute=nooutline" \
-  cargo build -p tal --profile size-strip --target-dir target/trial
+  cargo build -p tal --config target/trial-profiles.toml --profile size-strip --target-dir target/trial
 # no written-out loops
 RUSTFLAGS="-Cllvm-args=-unroll-threshold=0 -Cllvm-args=-unroll-runtime=false" \
-  cargo build -p tal --profile size-strip --target-dir target/trial
+  cargo build -p tal --config target/trial-profiles.toml --profile size-strip --target-dir target/trial
 ```
 
 The way by hand: build with `-- -C save-temps`, take the file that ends in
@@ -322,3 +458,66 @@ are three numbers, they are the middle, the lowest and the highest of the runs.
 | `size-mixed-z` | 58 | 238 | 25 (16 to 27) | 62 |
 | `size-core-s` | 52 | 163 | 11 (10 to 51) | 22 (14 to 58) |
 | `size-core-z` | 53 | 72 | 20 (11 to 61) | 86 |
+
+## 11. What went into the main version
+
+Added later on 24 December 2026 (branch `a-pack`). The program had grown since
+midday, because the search had learned new things. "Machine code" is the part of the
+file that the processor runs. Every row includes the rows above it.
+
+| Step | Program | Machine code |
+|---|---|---|
+| Before (commit `e61564b`) | 587,152 | 338,312 |
+| Reads the small network file as well as the big one | 587,440 | 339,528 |
+| No name table | 485,392 | 339,528 |
+| Percentages in whole numbers | 468,800 | 326,856 |
+| The simple function for small letters | **452,288** | 323,016 |
+
+Each of the last two rows also saves a whole step of 16,384 bytes without the other.
+
+| What | Before | Now |
+|---|---|---|
+| Program | 587,152 | 452,288 |
+| Network of attempt 1 (`tal-r1-a1`): big file before, small file now | 197,420 | 95,420 |
+| **Both together** | **784,572** | **547,708** (30% less) |
+| Both, each zipped with `gzip -9` | 374,423 | 310,348 |
+| Both, each zipped with `xz -9e` | 298,292 | 257,332 |
+| The play page, everything in one file | 521,028 | 388,496 |
+| Of that, the program for the browser (before it is written as text) | 155,251 | 157,853 |
+
+**It plays the same.** These are the positions searched, and the work in billions of
+processor cycles. Each was run once, on a busy laptop:
+
+| | Positions, before and now | Before | Now, big file | Now, small file |
+|---|---|---|---|---|
+| `bench`, no network | 236,965,677 | 75.6 | 76.7 | |
+| `bench 9` with attempt 1 | 186,210,678 | 72.7 | 73.5 | 73.4 |
+| `bench 9` with attempt 2 | 193,121,326 | 75.2 | 75.7 | 76.8 |
+
+**It is not slower.** The work in that table differs by 2.1% at most, and one run on
+a busy laptop cannot show less than about 2.5%. So there were two more checks:
+
+- Small benches (`bench 6`), five times each, the old and the new program in turn. The
+  middle values differ by 0.1% without a network and by less than that with one.
+- The machine code itself. Of the 49 functions for board, moves, evaluation and search
+  that both programs have, 48 are the same, instruction by instruction. The last one
+  only copies the evaluation before a search begins.
+
+What to know about it:
+
+- **The browser's program grew** by 2,602 bytes, because it reads two kinds of files
+  now. The smaller network makes up for that many times over.
+- **A crash report shows no function names any more.** Section 9 has the command for a
+  build with all names.
+- **452,288 bytes will not last.** A Mac program grows in steps of 16,384 bytes, and
+  only 4,440 bytes of the code part are still free. New code will probably need the
+  next step soon. The size has to be measured again for every build that plays.
+- **The small network file** is described in section 3.5 of
+  [phase2-design.md](phase2-design.md). The first trial of the idea
+  (small-engines.md, idea 8) took 96,897 bytes. It wrote
+  down the place of every number that does not fit into one byte. Now the network
+  itself marks those places. That is shorter, and less can be wrong in a file.
+- **The files in `nets/` are still the big ones.** The frozen program
+  `builds/tal-p2r1` cannot read a small file and refuses it with a message (tried).
+  The two programs from before it know no networks at all. They say nothing, whichever
+  file they are given.

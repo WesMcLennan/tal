@@ -25,7 +25,8 @@ setoption name EvalFile value nets/<name>.talnet
 ways. The big file has two bytes for every number. The small one has one byte for
 every number, and in full only the few that do not fit into one byte. That is
 about half the size. Nothing is rounded, so Tal plays exactly the same moves with
-either file.
+either file. Only a program built after this change can read a small file. The one
+that played with attempt 1, `builds/tal-p2r1`, refuses it with a message.
 
 The files in this folder are the big ones. This makes the small one, always the
 same, byte for byte:
