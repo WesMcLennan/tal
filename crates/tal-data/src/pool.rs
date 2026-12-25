@@ -214,9 +214,10 @@ fn deal(inputs: &mut [Input], blocklist: &BlockList, settings: &Settings) -> Res
     let mut fingerprint = Fingerprint::default();
     let secret = rng_for(settings.seed, "choose a pile").next_u64();
     for (i, input) in inputs.iter_mut().enumerate() {
-        let is_for_training = i >= settings.validation_files;
-        let applies = is_for_training && !input.batch.claims.counter_at_0;
-        let limit = settings.counter_limit.filter(|_| applies);
+        // The limit is not for the batches that are kept apart, which come first
+        // (see above), nor for those in which the counter did not move the scores.
+        let is_exempt = i < settings.validation_files || input.batch.claims.counter_at_0;
+        let limit = if is_exempt { None } else { settings.counter_limit };
         let mut counter = HalfMoveCounter::default();
         let (blocked, late) = (&mut input.blocked, &mut input.late);
         input.sha256 = input.batch.read(|record, bytes| {
