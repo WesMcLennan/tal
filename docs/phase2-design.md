@@ -205,6 +205,12 @@ there is only one right small file for a network, and nothing in a file is ever
 ignored. Reading and writing both live in `nnue.rs`. The tests are there and in
 `crates/tal-core/tests/net_file.rs`.
 
+These checks find damage. They cannot know which network was meant. If somebody
+exchanges two numbers in a file, of either form, and also works out the new
+checksum, then the file is a correct file of another network, and Tal plays with
+it. Only the list in `nets/README.md` shows that: neither the checksum nor the
+sha256 is the one there.
+
 **Which file was loaded?** The two files of one network have different checksums.
 Tal prints the checksum at the end of the file that it loaded (4.3), so a log
 shows which of the two it was. `nets/README.md` lists both.
