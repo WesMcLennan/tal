@@ -128,11 +128,6 @@ done
 scripts/run-v02-net.sh check 9>&- || refuse "the line above says why."
 scripts/run-net-round2.sh 2 check 9>&- || refuse "the line above says why."
 
-# The v0.3 steps come last, and nothing else on the list needs them. So nothing that
-# is missing for them keeps the queue from starting. It is only said here.
-scripts/run-v03-steps.sh check 9>&- ||
-    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. There is time to put it right until the queue gets there. Everything before them is played all the same."
-
 # The slow match is the only one that these two scripts know nothing about.
 SLOW_SETTINGS="matches/slow-sf2000.conf"
 SLOW_BUILD="builds/tal-v0.1.0"
@@ -149,6 +144,11 @@ case "$(pmset -g ps)" in
     *"'AC Power'"*) ;;
     *) refuse "the laptop runs on its battery, which does not last for a night. Connect the power cable." ;;
 esac
+
+# The v0.3 steps come last, and nothing else on the list needs them. So nothing that
+# is missing for them keeps the queue from starting. It is only said here.
+scripts/run-v03-steps.sh check 9>&- ||
+    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. There is time to put it right until the queue gets there. Everything before them is played all the same."
 
 # ---- a quiet laptop
 

@@ -313,19 +313,19 @@ run_step_0() {
     new="$(bench_total "$BUILD")"
     older_net="$(bench_total "$OLDER_BUILD" "${commands[@]}")"
     new_net="$(bench_total "$BUILD" "${commands[@]}")"
-    cat >"$record" <<TEXT
-Step 0 of the plan for the v0.3 search steps (matches/README.md), $(date '+%Y-%m-%d %H:%M:%S').
-How many positions "bench" looked at:
-
-                                          older program   new program
-no network, no newer technique            ${older:-no answer}       ${new:-no answer}
-kept network, techniques that had passed  ${older_net:-no answer}       ${new_net:-no answer}
-
-older program: $OLDER_BUILD sha256 $OLDER_BUILD_SHA
-new program:   $BUILD sha256 $BUILD_SHA
-kept network:  $KEPT_NET sha256 $KEPT_SHA
-techniques:    $ON
-TEXT
+    {
+        echo "Step 0 of the plan for the v0.3 search steps (matches/README.md), $(date '+%Y-%m-%d %H:%M:%S')."
+        echo "How many positions \"bench\" looked at:"
+        echo
+        printf '%-42s%-16s%s\n' "" "older program" "new program" \
+            "no network, no newer technique" "${older:-no answer}" "${new:-no answer}" \
+            "kept network, techniques that had passed" "${older_net:-no answer}" "${new_net:-no answer}"
+        echo
+        echo "older program: $OLDER_BUILD sha256 $OLDER_BUILD_SHA"
+        echo "new program:   $BUILD sha256 $BUILD_SHA"
+        echo "kept network:  $KEPT_NET sha256 $KEPT_SHA"
+        echo "techniques:    $ON"
+    } >"$record"
     [ "$older" = "$PLAIN_BENCH" ] && [ "$new" = "$PLAIN_BENCH" ] ||
         stop "Step 0 failed: without a network, bench must give $PLAIN_BENCH. $OLDER_BUILD gave ${older:-no answer}, $BUILD gave ${new:-no answer}. Nothing is played until the cause is found."
     [ -n "$older_net" ] && [ "$older_net" = "$new_net" ] ||
@@ -488,7 +488,7 @@ run_ladder() {
 # Says everything at once that somebody has to put right. Each question is asked in
 # brackets of its own, so that a "no" does not end the script.
 run_check() {
-    local missing="" step number name
+    local missing=""
     if [ -n "$BUILD_SHA" ]; then
         (check_program && check_techniques) || missing="yes"
     else

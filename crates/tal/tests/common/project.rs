@@ -141,6 +141,7 @@ impl Project {
             "run-overnight.sh",
             "run-v02-net.sh",
             "run-v02-steps.sh",
+            "run-v03-steps.sh",
             "summarize-match.py",
         ] {
             project.copy_real(&format!("scripts/{name}"));
