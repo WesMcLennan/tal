@@ -131,11 +131,13 @@ impl Project {
         for name in [
             "build-release.sh",
             "env.sh",
+            "net-common.sh",
             "play.sh",
             "run-evening-queue.sh",
             "run-ladder.sh",
             "run-match.sh",
             "run-net-experiment.sh",
+            "run-net-round2.sh",
             "run-overnight.sh",
             "run-v02-net.sh",
             "run-v02-steps.sh",
@@ -159,6 +161,27 @@ impl Project {
         project.git(&["init", "-q", "-b", "main"]);
         project.commit("nets");
         project
+    }
+
+    /// Another project that is the same as this one is now, with everything that
+    /// has been played. So a test can try several ways for it to go on.
+    pub fn copy(&self) -> Project {
+        let folder = TemporaryFolder::new();
+        let root = folder.path().join("a project");
+        let mut command = Command::new("cp");
+        command.arg("-Rp").arg(&self.root).arg(&root);
+        let run = finish(command, "");
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        // A match that was broken off goes on from its saved state, and that names
+        // the folder of the project. The copy has to go on in its own.
+        let [old, new] = [&self.root, &root].map(|path| path.to_str().unwrap());
+        for played in fs::read_dir(root.join("results")).into_iter().flatten() {
+            let state = played.unwrap().path().join("fastchess-state.json");
+            if let Ok(text) = fs::read_to_string(&state) {
+                fs::write(&state, text.replace(old, new)).unwrap();
+            }
+        }
+        Project { _folder: folder, root }
     }
 
     pub fn write(&self, name: &str, bytes: &[u8]) {
