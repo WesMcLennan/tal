@@ -87,7 +87,7 @@ pub enum Players {
     /// One player makes the moves of both sides, with one memory.
     One(SearchPlayer),
     /// Two players, who only think when it is their turn. Each has a memory of
-    /// its own and learns nothing from the other's, like two separate programs.
+    /// its own and never sees the other's, like two separate programs.
     Two { white: SearchPlayer, black: SearchPlayer },
 }
 

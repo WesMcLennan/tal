@@ -618,13 +618,14 @@ is. So the list is public in the end, and nothing private may be in it.
   is enough. If only one were asked, all games would start from positions that
   are level in its eyes, and the other side would have no say. Which positions
   are saved, and how they are scored, is the same as in all other games, for
-  both sides. The manifest names the opponent and counts the wins, draws and
-  losses of the network's side. They measure no strength: both sides search the
-  same number of positions, so the network does not pay for being slower, there
-  is no clock, and the openings are random. Without the option, every byte of
-  the data is the same as before. That was checked against the program of
-  commit `e61564b`, with 60 games each for the hand-typed evaluation and for a
-  network, with and without Stockfish's scores.
+  both sides. (Without a label engine that means scores from two evaluations,
+  each from the side to move.) The manifest names the opponent and counts the
+  wins, draws and losses of the network's side. They measure no strength: both
+  sides search the same number of positions, so the network does not pay for
+  being slower, there is no clock, and the openings are random. Without the
+  option, every byte of the data is the same as before. That was checked
+  against the program of commit `e61564b`, with 60 games each for the
+  hand-typed evaluation and for a network, with and without Stockfish's scores.
 - **Three sorts of batches in turn** (changed 24 December 2026, evening: new).
   With the word `in-turn` as its fifth argument,
   `scripts/gen-selfplay-chain.sh` makes batches of the hand-typed evaluation

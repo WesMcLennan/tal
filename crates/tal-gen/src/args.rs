@@ -264,7 +264,9 @@ SETTINGS THAT HAVE A DEFAULT
                         White in the first game, Black in the second, White in
                         the third and so on. Each side has a memory of its own
                         (--hash megabytes each). An opening is played only if
-                        both sides find it level. Must be given with --net.
+                        both sides find it level. Without --label-engine, the
+                        scores come from both evaluations: each is that of the
+                        side to move. Must be given with --net.
                         Default: the network plays both sides.
 
 SCORES FROM ANOTHER ENGINE (called a label engine)
