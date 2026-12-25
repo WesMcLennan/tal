@@ -143,7 +143,7 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
 
   Turns batches of Tal's games against itself, as written by tal-gen, into one
   file in random order, the pool that tal-train reads. All batches have to be
-  given at once. Their order does not matter: they are sorted by name.
+  given at once. Their order does not matter: the program puts them in order.
 
   * Every batch must fit the manifest next to it. Files that are not finished
     (.part), damaged, or given twice are refused. So are scores that make no
@@ -159,9 +159,11 @@ tal-data pool --out FILE --seed N --blocklist FILE [--validation-files N]
     from the batches that are kept apart (see below).
   * Repeated positions are dropped, all but the first. A position and its
     mirror image count as the same, because the network cannot tell them apart.
-    The report says how many repeats had a score more than 100 centipawns (one
-    pawn) away from the one that was kept. This shows how much the scores can
-    be trusted.
+    Batches that are kept apart come first, then those with the line about the
+    count, because their scores are better, then the old ones. Within each group
+    the names decide. The report says how many repeats had a score more than 100
+    centipawns (one pawn) away from the one that was kept. This shows how much
+    the scores can be trusted.
   * The rest is shuffled. The same batches, options and block-list always give
     the same pool, byte for byte.
 

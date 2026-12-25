@@ -14,8 +14,10 @@
 //! 4. Repeats are dropped: of all records that show the network the same
 //!    position, only the first one stays. A position and its mirror image
 //!    count as the same (`mirror.rs`). Often the repeat has another score than
-//!    the record that stays. How often the two are far apart is counted,
-//!    because it shows how much the scores can be trusted.
+//!    the record that stays. So the batches whose teacher was not told the count
+//!    of rule 3 are read before those whose teacher was: their scores are the
+//!    better ones. How often two scores are far apart is counted, because it
+//!    shows how much the scores can be trusted.
 //! 5. The rest is shuffled.
 //!
 //! # Shuffling and finding repeats with little memory
@@ -171,10 +173,15 @@ pub fn run<P: AsRef<Path>>(files: &[P], settings: &Settings) -> Result<String, S
     })
 }
 
-/// Opens the batches and puts them into the order in which they are read:
-/// first the ones to be kept apart for validation, which are the last ones by
-/// name, and then the others, sorted by name. After that, nothing depends on
-/// the order on the command line or on the folders.
+/// Opens the batches and puts them into the order in which they are read. If a
+/// position is in several of them, the first one decides about its score.
+///
+/// 1. The ones to be kept apart for validation, which are the last ones by name.
+/// 2. Those whose teacher was always told that the 50-move counter is 0.
+/// 3. The older ones, in which the counter moved the scores.
+///
+/// Within each of these groups they are sorted by name. After that, nothing
+/// depends on the order on the command line or on the folders.
 fn open_all<P: AsRef<Path>>(files: &[P], validation_files: usize) -> Result<Vec<Input>, String> {
     let open = |file: &P| Batch::open(file.as_ref()).map(Input::new);
     let mut inputs = files.iter().map(open).collect::<Result<Vec<_>, _>>()?;
@@ -193,6 +200,8 @@ fn open_all<P: AsRef<Path>>(files: &[P], validation_files: usize) -> Result<Vec<
         ));
     }
     inputs.rotate_right(validation_files);
+    // This keeps the order of the names within each group. `false` comes first.
+    inputs[validation_files..].sort_by_key(|input| !input.batch.claims.counter_at_0);
     Ok(inputs)
 }
 

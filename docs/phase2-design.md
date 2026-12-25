@@ -438,8 +438,10 @@ that `tal-gen` writes (5.7):
    the list. Of positions that repeat, all but the first are dropped. A
    position and its mirror image count as the same. Both kinds of drop are
    counted for each batch. The batches kept apart for validation (see below)
-   are read first, so it is always the training part that loses a repeat. The
-   others follow in the order of their names.
+   are read first, so it is always the training part that loses a repeat. Then
+   come the batches whose scores were given with the 50-move count set to 0
+   (5.7), and after them the older ones. So if a position has two scores, the
+   better one stays. Within each of these groups the names decide.
 3. From old batches, positions close to the 50-move rule are dropped, before
    repeats are looked for. See below.
 4. The rest is shuffled from a seed. The same batches, options and block-list
@@ -447,7 +449,11 @@ that `tal-gen` writes (5.7):
 
 (changed 24 December 2026: the command is new. The Lichess commands could not
 join batches of games. The checks of the scores came last, after an audit had
-shown that a batch with every sign wrong was accepted. Evening: rule 3 is new)
+shown that a batch with every sign wrong was accepted. Evening: rule 3 is new.
+Later that evening: before, the names alone decided which score stayed, and
+`sf6-net-seed3001` comes before `sf6-seed2031`. So an old score could win over a
+better new one. A pool made of old batches only is the same as before, byte for
+byte)
 
 **Positions close to the 50-move rule** (changed 24 December 2026, evening:
 new). A game is drawn when both sides have made 50 moves without a capture or a
@@ -634,10 +640,12 @@ is. So the list is public in the end, and nothing private may be in it.
   (`sf6-net-seed<N>.bin`). The seed alone decides which: what is left over when
   it is divided by 3 is 0, 1 or 2, in this order. So a chain that is started
   again carries on in the same way. A seed counts as used if a batch of any
-  sort has it. **Whether the second sort helps is not known.** The study in
-  `docs/research/network-exam.md`, section 8, no longer recommends it. Such
-  batches need a small trial first, against as many positions from as many
-  games of the other sorts.
+  sort has it, at any label depth (changed 24 December 2026, late evening: only
+  the same depth was looked at. So a chain at depth 6 would have used seed 1014
+  again, and its games at depth 8 are half of the validation set). **Whether the
+  second sort helps is not known.** The study in `docs/research/network-exam.md`,
+  section 8, no longer recommends it. Such batches need a small trial first,
+  against as many positions from as many games of the other sorts.
 - Several games run at once on separate threads. Results are written in game
   order, so the output does not depend on thread timing.
 - Never uses `openings/8moves_v3.pgn`, and never plays against the test

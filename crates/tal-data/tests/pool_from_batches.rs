@@ -8,7 +8,6 @@ use common::{as_the_mover_sees_it, check_random_order, mirrored, records, sorted
 use std::collections::{HashMap, HashSet};
 use std::fs;
 
-use tal_core::movegen::legal_moves;
 use tal_core::position::Position;
 use tal_data::blocklist::{position_key, BlockList};
 use tal_data::manifest::Manifest;
@@ -175,6 +174,18 @@ fn scored(fen: &str, score: i32) -> Record {
     Record::from_position(&Position::from_fen(fen).unwrap(), score, 1, 8, SOURCE_STOCKFISH_LABELLED).unwrap()
 }
 
+/// The rows of the table on the screen, with single blanks and without the commas
+/// in large numbers.
+fn rows_of(report: &str) -> Vec<String> {
+    report.lines().map(|line| line.replace(',', "").split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// How such a row has to look. The columns: records, blocked, late, repeats, far
+/// apart, kept.
+fn row_of(name: &str, numbers: &[u64; 6]) -> String {
+    format!("{name} {}", numbers.map(|number| number.to_string()).join(" "))
+}
+
 #[test]
 fn what_counts_as_a_repeat() {
     let folder = Folder::new("batches-repeats");
@@ -206,10 +217,8 @@ fn what_counts_as_a_repeat() {
     let report = pool(&folder, "pool.bin", &["--seed", "3"], &["2.bin", "1.bin"]).ok().out;
     let kept = [first[0], first[1], second[2]].map(|record| record.to_bytes()).to_vec();
     assert_eq!(sorted(records(&folder.read("pool.bin"))), sorted(kept));
-    // The columns: records, blocked, late, repeats, far apart, kept.
-    let rows: Vec<String> = report.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-    for row in ["1.bin 2 0 0 0 0 2", "2.bin 8 0 0 7 3 1", "all 10 0 0 7 3 3"] {
-        assert!(rows.iter().any(|other| other == row), "no row '{row}' in:\n{report}");
+    for (name, row) in [("1.bin", [2, 0, 0, 0, 0, 2]), ("2.bin", [8, 0, 0, 7, 3, 1]), ("all", [10, 0, 0, 7, 3, 3])] {
+        assert!(rows_of(&report).contains(&row_of(name, &row)), "no row {row:?} for {name} in:\n{report}");
     }
     assert!(report.contains("70.00% of all records") && report.contains("42.86% of the repeats"), "{report}");
 }
@@ -334,22 +343,30 @@ fn positions_close_to_the_50_move_rule_are_left_out_of_old_batches() {
     let folder = Folder::new("batches-late");
     blocklist().save(&folder.path("list.bin")).unwrap();
     // Stockfish was told the real counter in a, b and d, but not in c.
-    let games: Vec<(Vec<Record>, Vec<u32>)> = (1..=4).map(long_games).collect();
+    let mut games: Vec<(Vec<Record>, Vec<u32>)> = (1..=4).map(long_games).collect();
     let names = ["a.bin", "b.bin", "c.bin", "d.bin"];
+    // Different numbers of blocked positions, so that no two columns of the table
+    // on the screen are the same.
+    for (batch, blocked) in [(0, 7), (1, 5), (2, 4), (3, 2)] {
+        games[batch].0.extend(blocked_positions()[..blocked].iter().map(|pos| scored(&pos.to_fen(), 0)));
+        games[batch].1.extend(vec![0; blocked]);
+    }
     for (i, name) in names.iter().enumerate() {
         write_batch(&folder.path(name), i as u64, &games[i].0);
     }
     let new = told_0(&folder.read_text("c.bin.manifest.txt"));
     folder.write("c.bin.manifest.txt", new);
 
-    // d is the last one by name, so it is kept apart and stays as it is.
+    // d is the last one by name, so it is kept apart, stays as it is, and is read
+    // first. Then comes c, because its scores are better.
+    let order = [3, 2, 0, 1];
     let make = |out: &str, more: &[&str]| {
         let options = [&["--seed", "3", "--validation-files", "1"], more].concat();
         pool(&folder, out, &options, &names).ok().out
     };
-    let check = |out: &str, limit: Option<u32>| {
+    let check = |out: &str, report: &str, limit: Option<u32>| {
         let is_late = |i: usize, count: u32| i < 2 && limit.is_some_and(|limit| count >= limit);
-        let left = [3, 0, 1, 2].map(|i| {
+        let left = order.map(|i| {
             let (records, counts) = &games[i];
             let left = records.iter().zip(counts).filter(|(_, count)| !is_late(i, **count));
             left.map(|(record, _)| *record).collect::<Vec<Record>>()
@@ -361,32 +378,111 @@ fn positions_close_to_the_50_move_rule_are_left_out_of_old_batches() {
         assert!(sorted(training.to_vec()) == sorted(expected.training), "{out}");
         assert!(sorted(validation.to_vec()) == sorted(expected.validation), "{out}");
         let manifest = Manifest::load(&folder.path(&format!("{out}.manifest.txt"))).unwrap();
-        let mut late = 0;
-        for (number, i) in [3, 0, 1, 2].into_iter().enumerate().map(|(at, i)| (at + 1, i)) {
+        let rows = rows_of(report);
+        let mut all = [0; 6];
+        for (number, i) in order.into_iter().enumerate().map(|(at, i)| (at + 1, i)) {
             let dropped = games[i].0.len() - left[number - 1].len();
-            late += dropped as u64;
             assert_eq!(manifest.get(&format!("input {number}")), Ok(names[i]));
             let told = if i == 2 { "always 0" } else { "the real one" };
             assert_eq!(manifest.get(&format!("input {number} 50-move counter that the teacher was told")), Ok(told));
             let line = format!("input {number} dropped, too close to the 50-move rule");
             assert_eq!(manifest.number(&line), Ok(dropped as u64), "{out}: {}", names[i]);
+
+            // The table on the screen says the same. Its columns: records, blocked,
+            // late, repeats, far apart, kept.
+            let [blocked, repeats, far_apart] = expected.dropped[number - 1];
+            let kept = left[number - 1].len() as u64 - blocked - repeats;
+            let row = [games[i].0.len() as u64, blocked, dropped as u64, repeats, far_apart, kept];
+            assert!(rows.contains(&row_of(names[i], &row)), "no row {row:?} for {} in:\n{report}", names[i]);
+            all.iter_mut().zip(row).for_each(|(sum, number)| *sum += number);
         }
+        assert!(rows.contains(&row_of("all", &all)), "no row {all:?} in:\n{report}");
+        let [records, _, late, repeats, ..] = all;
         assert_eq!(manifest.number("dropped in all, too close to the 50-move rule"), Ok(late));
-        late
+        let share = |part: u64| format!("{:.2}%", 100.0 * part as f64 / records as f64);
+        assert!(report.contains(&format!("shows the network the same position: {} of all records", share(repeats))), "{report}");
+        (late, share(late))
     };
 
     let report = make("usual.bin", &[]);
-    let late = check("usual.bin", Some(40));
-    assert!(report.contains("40 half-moves or more, and the teacher was told so"), "{report}");
+    let (late, share) = check("usual.bin", &report, Some(40));
+    let text = format!("40 half-moves or more, and the teacher was told so: {share} of\n");
+    assert!(report.contains(&text), "no '{text}' in:\n{report}");
     make("forty.bin", &["--counter-limit", "40"]);
     assert!(folder.read("usual.bin") == folder.read("forty.bin"));
-    make("twenty.bin", &["--counter-limit", "20"]);
-    let late_from_20 = check("twenty.bin", Some(20));
+    let (late_from_20, _) = check("twenty.bin", &make("twenty.bin", &["--counter-limit", "20"]), Some(20));
     assert!(late > 100 && late_from_20 > late + 100, "{late} and {late_from_20}");
     // Old pools were made without a limit.
     let report = make("none.bin", &["--counter-limit", "none"]);
-    assert_eq!(check("none.bin", None), 0);
+    assert_eq!(check("none.bin", &report, None).0, 0);
     assert!(report.contains("late       not looked for, because of --counter-limit none"), "{report}");
+}
+
+/// The count is followed through every batch by itself. Every record takes part in
+/// it, also one that is dropped because of the block-list.
+#[test]
+fn the_50_move_count_begins_again_with_every_batch() {
+    let folder = Folder::new("batches-count");
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    // The same pawns and as many pieces, first in one batch and then in the next.
+    // Between the two lie 60 half-moves, but they are not from the same game.
+    let first = scored("4k3/7p/8/8/8/8/P7/R3K3 w - - 0 10", 1);
+    let later = scored("4k3/7p/8/8/8/8/P7/1R2K3 w - - 0 40", 2);
+    // After 39 half-moves of the second game, and after 40.
+    let after_39 = scored("4k3/7p/8/8/8/8/P7/2R1K3 b - - 0 59", 3);
+    let after_40 = scored("4k3/7p/8/8/8/8/P7/3RK3 w - - 0 60", 4);
+    // The starting position is on the list. The other one comes 48 half-moves
+    // later, and no pawn has moved.
+    let blocked = scored("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5);
+    let after_blocked = scored("rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 25", 6);
+    write_batch(&folder.path("a.bin"), 1, &[first]);
+    write_batch(&folder.path("b.bin"), 2, &[later, after_39, after_40]);
+    write_batch(&folder.path("c.bin"), 3, &[blocked, after_blocked]);
+
+    let report = pool(&folder, "pool.bin", &["--seed", "3"], &ALL).ok().out;
+    let kept = [first, later, after_39].map(|record| record.to_bytes()).to_vec();
+    assert_eq!(sorted(records(&folder.read("pool.bin"))), sorted(kept), "{report}");
+    for (name, row) in [("a.bin", [1, 0, 0, 0, 0, 1]), ("b.bin", [3, 0, 1, 0, 0, 2]), ("c.bin", [2, 1, 1, 0, 0, 0])] {
+        assert!(rows_of(&report).contains(&row_of(name, &row)), "no row {row:?} for {name} in:\n{report}");
+    }
+}
+
+/// Stockfish moves its scores towards 0 as the 50-move rule comes near, if it is
+/// told the count. So if a position has two scores, the better one is from a batch
+/// in which it was always told 0.
+#[test]
+fn a_score_given_without_the_50_move_count_is_preferred() {
+    let folder = Folder::new("batches-better-score");
+    blocklist().save(&folder.path("list.bin")).unwrap();
+    let position = |number: u64, score: i32| scored(&numbered(number, "w"), score);
+    // Position 1 is in all four batches that are trained on, 2 only in old ones,
+    // and 3 in an old one before it is in a new one. Position 4 is in a new one and
+    // in the last batch by name, which is kept apart.
+    for (seed, name, records) in [
+        (1, "a.bin", vec![position(1, 10), position(2, 50)]),
+        (2, "b.bin", vec![position(1, 20), position(4, 90)]),
+        (3, "c.bin", vec![position(1, 30), position(2, 60), position(3, 70)]),
+        (4, "d.bin", vec![position(1, 40), position(3, 80)]),
+        (5, "e.bin", vec![position(4, 100)]),
+    ] {
+        write_batch(&folder.path(name), seed, &records);
+    }
+    for new in ["b.bin.manifest.txt", "d.bin.manifest.txt"] {
+        folder.write(new, told_0(&folder.read_text(new)));
+    }
+
+    let batches = ["a.bin", "b.bin", "c.bin", "d.bin", "e.bin"];
+    let report = pool(&folder, "pool.bin", &["--seed", "3", "--validation-files", "1"], &batches).ok().out;
+    // Among batches of the same kind the first one by name decides. And nothing is
+    // ever taken away from the batch that is kept apart.
+    let all = records(&folder.read("pool.bin"));
+    let (training, validation) = all.split_at(all.len() - 1);
+    let kept = [position(1, 20), position(2, 50), position(3, 80)].map(|record| record.to_bytes()).to_vec();
+    assert_eq!(sorted(training.to_vec()), sorted(kept), "{report}");
+    assert_eq!(validation, [position(4, 100).to_bytes()]);
+    let manifest = Manifest::load(&folder.path("pool.bin.manifest.txt")).unwrap();
+    let order: Vec<&str> = (1..=5).map(|number| manifest.get(&format!("input {number}")).unwrap()).collect();
+    assert_eq!(order, ["e.bin", "b.bin", "d.bin", "a.bin", "c.bin"]);
 }
 
 /// Board number `number`: the two kings, and pawns that show the number. A
