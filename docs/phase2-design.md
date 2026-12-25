@@ -438,14 +438,77 @@ that `tal-gen` writes (5.7):
    the list. Of positions that repeat, all but the first are dropped. A
    position and its mirror image count as the same. Both kinds of drop are
    counted for each batch. The batches kept apart for validation (see below)
-   are read first, so it is always the training part that loses a repeat. The
-   others follow in the order of their names.
-3. The rest is shuffled from a seed. The same batches, block-list and seed give
-   the same pool, byte for byte.
+   are read first, so it is always the training part that loses a repeat. Then
+   come the batches whose scores were given with the 50-move count set to 0
+   (5.7), and after them the older ones. So if a position has two scores, the
+   better one stays. Within each of these groups the names decide.
+3. From old batches, positions close to the 50-move rule are dropped, before
+   repeats are looked for. See below.
+4. The rest is shuffled from a seed. The same batches, options and block-list
+   give the same pool, byte for byte.
 
 (changed 24 December 2026: the command is new. The Lichess commands could not
 join batches of games. The checks of the scores came last, after an audit had
-shown that a batch with every sign wrong was accepted)
+shown that a batch with every sign wrong was accepted. Evening: rule 3 is new.
+Later that evening: before, the names alone decided which score stayed, and
+`sf6-net-seed3001` comes before `sf6-seed2031`. So an old score could win over a
+better new one. In a pool with the first four new batches, that happened to 16,262
+of their 876,286 positions. A pool made of old batches only is the same as before,
+byte for byte)
+
+**Positions close to the 50-move rule** (changed 24 December 2026, evening:
+new). A game is drawn when both sides have made 50 moves without a capture or a
+pawn move. Stockfish moves its scores towards 0 as that comes nearer. In the
+batches made before that evening it was told the real count, which the network
+cannot see (5.7). The study in `docs/research/network-exam.md`, section 7,
+measured how far the count alone moves the scores of the teacher, on the scale
+on which the networks' own error is 5 to 8. The last column is counted over all
+12,617,874 positions of the 56 old batches (1001 to 1015, 2001 to 2030 and 3001
+to 3011):
+
+| Count in half-moves | Error made by the count alone | Share of the old positions |
+|---|---|---|
+| 20 to 39 | 0.7 | 3.2% |
+| 40 to 59 | 1.9 | 1.7% |
+| 60 to 79 | 4.1 | 1.1% |
+| 80 and more | 20.9 | 0.9% |
+
+`tal-data pool` therefore drops positions with a count of 40 or more, but only
+from batches whose manifest lacks the line `label_half_move_counter`.
+`--counter-limit N` sets another limit, `--counter-limit none` drops nothing.
+Older builds of `tal-data` do not know this rule and say nothing about it. So from
+attempt 3 on, `scripts/train-round2.sh` refuses them, and pools they made.
+Going by the table, 40 takes away 92% of the harm and costs 3.7% of the old
+positions. 20 would cost 6.9%, to take away a rest that is small beside the
+networks' own error. The study recommends 20 for the network's own games, but
+as a matter of logic. Which of the two gives the better network has not been
+tested.
+
+| Old batches | Positions | Dropped at 20 | Dropped at 40 |
+|---|---|---|---|
+| Hand-typed evaluation, scored at depth 8 (1001 to 1015) | 3,431,697 | 182,670 (5.3%) | 89,216 (2.6%) |
+| Hand-typed evaluation, scored at depth 6 (2001 to 2030) | 6,571,852 | 370,504 (5.6%) | 180,220 (2.7%) |
+| Network against itself (3001 to 3011) | 2,614,325 | 319,437 (12.2%) | 193,983 (7.4%) |
+
+A record does not hold the count, so `tal_data::counter` works it out. The
+records of a batch stand in the order in which they were played, and each has
+its move number and the side to move. As long as no pawn moves and nothing is
+captured, the count grows by exactly the half-moves between two positions.
+After a pawn move or a capture it begins again at 0 with the next saved
+position, even if a few half-moves have gone by since. So the error goes in one
+direction: the count is never too high, and no good position is dropped by
+mistake, but a few late ones stay in. It was compared with the real count in
+800 games from three old batches, played again with the code of `tal-gen`
+(59,612 positions). It was never too high, 0.1 too low on average and 6 at
+most. Of the 2,794 positions with a real count of 40 or more it missed 10. An
+automatic test does the same with small batches.
+
+This rule does not touch the batches that are kept apart for validation. With
+other positions there, a new network could not be compared with networks 1 and
+2. The price: 2.9% of the positions in batches 1014 and 1015 have a count of 40
+or more. Their scores are too close to 0, and a network that judges them
+rightly is marked down for it. A fairer yardstick for later networks is new
+batches that are left out of the pool.
 
 The validation set here is whole batches (whole files, each with its own seed)
 that are never part of the training data. `--validation-files N` keeps apart
@@ -478,13 +541,16 @@ the validation set with the training examples is refused. So is a pool whose
 last N records do not have the checksum on the line `validation set, sha256 of
 these records`.
 
-For every batch, the manifest of a pool of Tal's own games also names the commit
-of the program that made it ("not recorded" for the first 11 batches), the
-evaluation Tal played with, and the checksum of the block-list that was used. If
-the scores come from more than one teacher, the report has a warning.
+For every batch, the manifest of a pool of Tal's own games also names the
+commit of the program that made it ("not recorded" for the first 11 batches),
+the evaluation Tal played with (both, if two played against each other),
+whether Stockfish was told the real 50-move count, how many positions were
+dropped because of it, and the checksum of the block-list that was used. If the
+scores come from more than one teacher, the report has a warning.
 (changed 24 December 2026: the name and the lines were not fixed before. The
 size of the validation set had to be copied by hand, and a wrong number went
-unnoticed. A pool did not say which program had made its batches)
+unnoticed. A pool did not say which program had made its batches. Evening: the
+50-move count and games between two evaluations are new)
 
 ### 5.7 Second source: Tal's own games (`tal-gen`)
 
@@ -500,7 +566,8 @@ is. So the list is public in the end, and nothing private may be in it.
 
 - **Opening:** the first 8 half-moves are chosen at random (seeded) from the
   legal moves. The opening is thrown away and redrawn if the game is already
-  over, or if a quick search scores it beyond ±300 centipawns.
+  over, or if a quick search scores it beyond ±300 centipawns. If two
+  evaluations play against each other, both are asked (see below).
 - **Play:** both sides search a fixed number of positions per move (the
   `--nodes` setting, default 5,000), with a fresh hash table each game. No
   clock is involved, so games are repeatable.
@@ -537,17 +604,55 @@ is. So the list is public in the end, and nothing private may be in it.
   review).
 - **The limit is gone** (changed 24 December 2026, evening): the label engine
   is now told that the counter is 0. The study in
-  `docs/research/network-exam.md`, section 7, found that the scores of positions
-  with a count of 80 or more were only about half as large as they should be,
-  and that 12% to 13% of the positions in the network's own games have a count
-  of 20 or more. The line `label_half_move_counter` in the manifest of a batch
-  says that it was made with the new rule. Batches without that line have the
-  old one. Networks 1 and 2 were trained on the old kind only.
+  `docs/research/network-exam.md`, section 7, found that the scores of
+  positions with a count of 80 or more were only about half as large as they
+  should be, and that 12% to 13% of the positions in the network's own games
+  have a count of 20 or more. The line `label_half_move_counter` in the
+  manifest of a batch says that it was made with the new rule. Batches without
+  that line have the old one. Networks 1 and 2 were trained on the old kind
+  only. When a pool is made, `tal-data` drops the worst of the old positions
+  (5.6).
 - **Evaluation:** hand-typed by default, or `--net <file.talnet>`, which uses
   the engine's own `NetEval`. The manifest next to every data file names all
   settings, the git commit and the checksum of the program that made it
   (changed 24 December 2026: many builds share one version number, so that
   number alone does not say which program it was).
+- **A network against the hand-typed evaluation** (changed 24 December 2026,
+  evening: new). With `--opponent hand-typed`, allowed only together with
+  `--net`, the network plays one side of every game: White in games with an
+  even number (the first one is number 0), Black in the others. The hand-typed
+  evaluation plays the other side. Each side has a search and a hash table of
+  its own, so neither can use what the other one found. **The opening must suit
+  both:** each evaluation searches it with an empty hash table, and one refusal
+  is enough. If only one were asked, all games would start from positions that
+  are level in its eyes, and the other side would have no say. In practice it is
+  the network that decides. Of 2,000 random openings, network 1 refused 424. The
+  hand-typed evaluation refused 176, and all of these are among the 424. So
+  these games begin like those of the network against itself. Which positions
+  are saved, and how they are scored, is the same as in all other games, for
+  both sides. (Without a label engine that means scores from two evaluations,
+  each from the side to move.) The manifest names the opponent and counts the
+  wins, draws and losses of the network's side. They measure no strength: both
+  sides search the same number of positions, so the network does not pay for
+  being slower, there is no clock, and the openings are random. Without the
+  option, every byte of the data is the same as before. That was checked
+  against the program of commit `e61564b`, with 60 games each for the
+  hand-typed evaluation and for a network, with and without Stockfish's scores.
+- **Three sorts of batches in turn** (changed 24 December 2026, evening: new).
+  With the word `in-turn` as its fifth argument,
+  `scripts/gen-selfplay-chain.sh` makes batches of the hand-typed evaluation
+  against itself (`sf6-seed<N>.bin`), of a network against the hand-typed
+  evaluation (`sf6-mix-seed<N>.bin`), and of the network against itself
+  (`sf6-net-seed<N>.bin`). The seed alone decides which: what is left over when
+  it is divided by 3 is 0, 1 or 2, in this order. So a chain that is started
+  again carries on in the same way. A seed counts as used if a batch of any
+  sort has it, at any label depth (changed 24 December 2026, late evening: only
+  the same depth was looked at. So a chain at depth 6 would have used seed 1014
+  again and played the very games that, scored at depth 8, are half of the
+  validation set. In 20 games, 98% of the positions were the same). **Whether the
+  second sort helps is not known.** The study in `docs/research/network-exam.md`,
+  section 8, no longer recommends it. Such batches need a small trial first,
+  against as many positions from as many games of the other sorts.
 - Several games run at once on separate threads. Results are written in game
   order, so the output does not depend on thread timing.
 - Never uses `openings/8moves_v3.pgn`, and never plays against the test

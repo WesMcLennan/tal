@@ -17,6 +17,9 @@ use crate::opening::{Refusal, OPENING_HALF_MOVES};
 #[derive(Clone, Debug)]
 pub struct GameReport {
     pub ending: Ending,
+    /// The side that the network played, in mixed games. In all others one
+    /// evaluation plays both sides, and this is `None`.
+    pub network_side: Option<Color>,
     /// Length of the game, the random opening moves included.
     pub half_moves: usize,
     /// The saved positions, in the order they occurred.
@@ -34,6 +37,10 @@ pub struct Totals {
     pub white_wins: u64,
     pub black_wins: u64,
     pub draws: u64,
+    /// The same results as the network's side saw them. Only for mixed games.
+    pub network_wins: u64,
+    pub network_draws: u64,
+    pub network_losses: u64,
     pub half_moves: u64,
     pub saved: u64,
     pub endings: BTreeMap<EndReason, u64>,
@@ -48,6 +55,13 @@ impl Totals {
             Some(Color::White) => self.white_wins += 1,
             Some(Color::Black) => self.black_wins += 1,
             None => self.draws += 1,
+        }
+        if let Some(side) = report.network_side {
+            match report.ending.winner {
+                Some(winner) if winner == side => self.network_wins += 1,
+                Some(_) => self.network_losses += 1,
+                None => self.network_draws += 1,
+            }
         }
         self.half_moves += report.half_moves as u64;
         self.saved += report.records.len() as u64;
@@ -82,6 +96,16 @@ impl Totals {
             return Err(format!(
                 "the counts do not add up: {} games, {ended} endings, {results} results. This is a bug in tal-gen",
                 self.games
+            ));
+        }
+        // The network had a side in every game or in none.
+        let decided = (self.white_wins + self.black_wins, self.draws);
+        let for_the_network = (self.network_wins + self.network_losses, self.network_draws);
+        if for_the_network != (0, 0) && for_the_network != decided {
+            return Err(format!(
+                "the counts do not add up: {} games decided and {} drawn, but {} and {} for the network's side. \
+                 This is a bug in tal-gen",
+                decided.0, decided.1, for_the_network.0, for_the_network.1
             ));
         }
         let dropped: u64 = DropReason::ALL.iter().map(|reason| count(&self.dropped, *reason)).sum();
@@ -125,6 +149,7 @@ mod tests {
         let record = Record::from_position(&Position::startpos(), 0, 1, 1, 2).unwrap();
         GameReport {
             ending: Ending { reason, winner },
+            network_side: None,
             half_moves,
             records: vec![record; half_moves - 8 - dropped.len()],
             dropped: dropped.to_vec(),
@@ -158,7 +183,32 @@ mod tests {
         assert_eq!(count(&totals.endings, EndReason::Stalemate), 0);
         assert_eq!(count(&totals.dropped, DropReason::InCheck), 2);
         assert_eq!(count(&totals.refused_openings, Refusal::BeyondLimit), 8);
+        assert_eq!((totals.network_wins, totals.network_draws, totals.network_losses), (0, 0, 0));
         assert_eq!(totals.clone().check().unwrap().numbers(), &totals);
+    }
+
+    #[test]
+    fn a_win_is_the_networks_only_if_it_had_that_side() {
+        let (white, black) = (Color::White, Color::Black);
+        let mut totals = Totals::default();
+        for (network_side, winner) in [
+            (white, Some(white)),
+            (black, Some(white)),
+            (white, Some(black)),
+            (black, Some(black)),
+            (white, None),
+            (black, Some(black)),
+        ] {
+            let reason = if winner.is_some() { EndReason::Checkmate } else { EndReason::Stalemate };
+            totals.add(&GameReport { network_side: Some(network_side), ..report(winner, reason, 20, &[]) });
+        }
+        assert_eq!((totals.white_wins, totals.black_wins, totals.draws), (2, 3, 1));
+        assert_eq!((totals.network_wins, totals.network_draws, totals.network_losses), (3, 1, 2));
+        assert!(totals.clone().check().is_ok());
+
+        // One game in which nobody knows which side the network had.
+        totals.add(&report(None, EndReason::Stalemate, 20, &[]));
+        assert!(totals.check().unwrap_err().contains("the network's side"));
     }
 
     #[test]

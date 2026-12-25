@@ -57,7 +57,8 @@ pub struct Claims {
     pub made_by: String,
     /// The commit this program was built from. The first batches do not say it.
     pub commit: String,
-    /// How Tal judged positions while it played: hand-typed or a network.
+    /// How Tal judged positions while it played: hand-typed or a network. Both,
+    /// if they played against each other.
     pub evaluation: String,
     /// The checksum of the block-list the program had.
     pub blocklist: String,
@@ -66,6 +67,10 @@ pub struct Claims {
     /// How deep the teacher searched for each of them. `None` if it was Tal
     /// itself, because then the depth is another one for every position.
     pub depth: Option<u8>,
+    /// Whether the teacher was always told that the 50-move counter is 0. The
+    /// batches made before the evening of 24 December 2026 do not say so: there
+    /// it knew the real one, and moved its scores towards 0 as the counter rose.
+    pub counter_at_0: bool,
     /// Positions with a score further from 0 than this were not saved.
     pub score_limit: u64,
     /// The teacher as a number: the `source` of every record.
@@ -269,15 +274,27 @@ impl Claims {
             let depth = u8::try_from(depth).map_err(|_| format!("no record can hold 'label_depth = {depth}'"))?;
             (format!("{engine} ({name_line})"), Some(depth), SOURCE_STOCKFISH_LABELLED)
         };
+        let counter_at_0 = match lines.find("label_half_move_counter") {
+            None => false,
+            Some(rule) if rule.starts_with("always 0 (") => true,
+            Some(rule) => {
+                return Err(format!("'label_half_move_counter = {rule}' is a rule this program does not know"))
+            }
+        };
+        let mut evaluation = without_folders(lines.get("evaluation")?)?;
+        if let Some(opponent) = lines.find("opponent") {
+            evaluation = format!("{evaluation} against {}", without_folders(opponent)?);
+        }
         Ok(Claims {
             records: lines.number("positions_saved")?,
             checksum,
             made_by: format!("{program}, seed {}", lines.number("seed")?),
             commit: lines.find("program_commit").unwrap_or("not recorded").to_string(),
-            evaluation: without_folders(lines.get("evaluation")?)?,
+            evaluation,
             blocklist: lines.find("blocklist_checksum").unwrap_or("none").to_string(),
             teacher,
             depth,
+            counter_at_0,
             score_limit: lines.number("score_limit_centipawns")?,
             source,
         })
@@ -337,6 +354,11 @@ impl<'a> Lines<'a> {
         if games == 0 || saved == 0 {
             return Err("the batch is empty".to_string());
         }
+        // These lines are only there if a network played against an opponent.
+        let by_the_network = match self.find("opponent") {
+            Some(_) => count("network_wins")? + count("network_draws")? + count("network_losses")?,
+            None => games,
+        };
         for (what, found, expected) in [
             ("the games played are not the games asked for", games, count("games")?),
             (
@@ -344,6 +366,7 @@ impl<'a> Lines<'a> {
                 count("white_wins")? + count("black_wins")? + count("draws")?,
                 games,
             ),
+            ("the wins, losses and draws of the network's side are not all games", by_the_network, games),
             ("the reasons why games ended do not cover all games", self.sum("ended_")?, games),
             (
                 "the random opening moves and the positions considered are not all half-moves",
@@ -411,6 +434,7 @@ data_checksum_fnv1a = 00000000000000ab
             blocklist: "none".to_string(),
             teacher: "stockfish (id name Stockfish 19)".to_string(),
             depth: Some(8),
+            counter_at_0: false,
             score_limit: 2000,
             source: SOURCE_STOCKFISH_LABELLED,
         };
@@ -423,6 +447,19 @@ data_checksum_fnv1a = 00000000000000ab
         let claims = Claims::from_text(&more).unwrap();
         assert_eq!(claims.evaluation, "network a net.talnet, checksum ab");
         assert_eq!((claims.commit.as_str(), claims.blocklist.as_str()), ("c0ffee plus changes", "6e2a463b2220b146"));
+
+        // Games between a network and the hand-typed evaluation, scored by the
+        // rule of 24 December 2026.
+        let hand_typed = "hand-typed (material + piece-square tables)";
+        let mixed = format!(
+            "{more}opponent = {hand_typed}\nnetwork_wins = 0\nnetwork_draws = 2\nnetwork_losses = 1\n\
+             label_half_move_counter = always 0 (the 50-move counter)\n"
+        );
+        let claims_of_mixed = Claims::from_text(&mixed).unwrap();
+        assert_eq!(claims_of_mixed.evaluation, format!("network a net.talnet, checksum ab against {hand_typed}"));
+        assert!(claims_of_mixed.counter_at_0 && !claims.counter_at_0);
+        let one_too_many = mixed.replace("network_wins = 0", "network_wins = 1");
+        assert!(Claims::from_text(&one_too_many).unwrap_err().contains("of the network's side"));
 
         // Without a label engine, those lines are missing.
         let own = GOOD.replace("/home/ann/bin/stockfish", "none (the scores are Tal's own)");
@@ -467,6 +504,14 @@ data_checksum_fnv1a = 00000000000000ab
             ("label_depth = 8", "label_depth = 256", "no record can hold"),
             ("evaluation = hand-typed (", "evaluation = guesses (", "neither hand-typed nor a network"),
             ("evaluation = hand-typed (", "evaluation = hand-typed (/home/ann/", "neither hand-typed nor a network"),
+            ("# a remark", "opponent = hand-typed (tables)", "there is no line 'network_wins'"),
+            (
+                "# a remark",
+                "opponent = somebody\nnetwork_wins = 3\nnetwork_draws = 0\nnetwork_losses = 0",
+                "neither hand-typed nor a network",
+            ),
+            ("# a remark", "label_half_move_counter = always 0", "a rule this program does not know"),
+            ("# a remark", "label_half_move_counter = 7", "a rule this program does not know"),
         ] {
             assert!(GOOD.contains(old), "{old}");
             let problem = Claims::from_text(&GOOD.replace(old, new)).unwrap_err();
