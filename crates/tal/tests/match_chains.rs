@@ -1700,6 +1700,10 @@ const KEPT_ROW: Row = (1, PLANNED_NETWORK, PLANNED_NETWORK_SHA256, "0.00584 / 0.
 /// The loss of a new network has to be lower than that of attempt 1. This is.
 const NEW_ROW: Row = (2, NEW_NETWORK, MATERIAL_SHA256, "0.00550 / 0.01500");
 
+/// What `run-net-round2.sh` says if it cannot read the loss in the row of attempt 2.
+const CANNOT_READ_THE_LOSS: &str = "Refusing to run: the validation loss in the row of attempt 2 in nets/README.md does not read like \
+                                    0.00584 / 0.01516, so nobody can tell whether the network may play by the loss rule.";
+
 /// Writes and commits the list of networks, with the columns of the real one.
 fn list_networks(project: &Project, rows: &[Row]) {
     let real = fs::read_to_string(in_real_project("nets/README.md")).unwrap();
@@ -1942,13 +1946,15 @@ fn without_a_network_there_is_nothing_to_play() {
         }
     }
 
-    // If the row says something else there, the script does not guess, and the log
-    // says so. It could be the figures of all three training runs, for example.
-    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516", "0.00591 / 0.00577 / 0.00583"] {
+    // If the row says something else there, the script does not guess: it could be
+    // the figures of all three training runs, for example. Then nobody can tell
+    // whether the network may play, so no game is spent on it either. That is a
+    // reason not to go on, and somebody has to put the row right.
+    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516", "0.00591 / 0.00577 / 0.00583", "0,00591 / 0.01516", "0.6 %", ""] {
         list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, other)]);
-        let log = play_attempt(&project, &["2", "check"], 0);
-        assert!(log.contains("does not read like 0.00584 / 0.01516, so the loss rule was not checked here."), "{log}");
-        assert!(log.contains("attempt 2 has everything it needs"), "{log}");
+        for args in [&["2"][..], &["2", "check"]] {
+            expect_no_attempt(&project, args, 1, CANNOT_READ_THE_LOSS);
+        }
     }
 
     // If the file has only gone missing, the log does not say that it was never
@@ -2760,12 +2766,21 @@ fn the_evening_does_not_start_if_something_is_not_in_order() {
         ("echo '# another version' >>tools/bin/stockfish", above, "tools/bin/stockfish is not the one that"),
         ("rm openings/8moves_v3.pgn", above, "Not found: openings/8moves_v3.pgn"),
         ("rm tools/fastchess", above, "/tools/fastchess, the referee."),
-        // A new network that is not in git yet, or not in the list of networks.
+        // A new network that is not in git yet, or not in the list of networks, or
+        // whose loss cannot be read there.
         ("cp nets/material.talnet nets/tal-r2-a2.talnet", above, "nets/tal-r2-a2.talnet must be in git, unchanged"),
         (
             "cp nets/material.talnet nets/tal-r2-a2.talnet; echo '| 1 | the kept one |' >nets/README.md; git add nets; git commit -qm new",
             above,
             "the table in nets/README.md must have a row for attempt 2",
+        ),
+        (
+            &format!(
+                "cp nets/material.talnet {NEW_NETWORK}; echo '| 1 | {PLANNED_NETWORK} | {PLANNED_NETWORK_SHA256} |' >nets/README.md; \
+                 echo '| 2 | {NEW_NETWORK} | {MATERIAL_SHA256} | | | 0.6 % |' >>nets/README.md; git add nets; git commit -qm new"
+            ),
+            above,
+            CANNOT_READ_THE_LOSS,
         ),
         ("echo '# changed' >>matches/slow-sf2000.conf", slow_settings, ""),
         ("git rm -q --cached matches/slow-sf2000.conf; git commit -qm removed", slow_settings, ""),

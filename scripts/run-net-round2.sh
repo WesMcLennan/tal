@@ -101,11 +101,12 @@ check_listed "$N" "$NEW" "$NEW_SHA"
 # looks at the figure in its row. The column for the loss begins like this there:
 # 0.00584 / 0.01516. That is the network's, and then the hand-typed evaluation's. A
 # remark may follow. Anything else is not guessed at: it could be the figures of
-# all three training runs.
+# all three training runs. Then nobody can tell whether the network may play, so it
+# does not play until somebody has put the row right.
 LOSS_OF_ATTEMPT_1="0.00584"
 loss="$(cut -d'|' -f7 <<<"$ROW" | tr -d ' *`' | sed -nE 's#^([0-9]+[.][0-9]+)(/[0-9]+[.][0-9]+([^0-9/].*)?)?$#\1#p')"
 if [ -z "$loss" ]; then
-    say "The validation loss in the row of attempt $N in nets/README.md does not read like 0.00584 / 0.01516, so the loss rule was not checked here."
+    stop "Refusing to run: the validation loss in the row of attempt $N in nets/README.md does not read like 0.00584 / 0.01516, so nobody can tell whether the network may play by the loss rule. That column has to begin with the network's own figure. Put it right and commit the file."
 elif ! awk -v loss="$loss" -v limit="$LOSS_OF_ATTEMPT_1" 'BEGIN { exit !(loss + 0 < limit + 0) }'; then
     say "Attempt $N does not play by the loss rule: by nets/README.md its validation loss is $loss, not lower than attempt 1's $LOSS_OF_ATTEMPT_1. Nothing to play."
     exit 0
