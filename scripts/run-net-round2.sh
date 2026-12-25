@@ -226,9 +226,11 @@ play_against_the_kept_network() { # <what it is, as comment lines> <match id> <r
     play_ours "matches/$2.conf" "$2" "$NEW" "$NEW_SHA" "$KEPT_NET" "$KEPT_SHA"
 }
 
-# Losses on time by the side with the new network, and by the other side.
+# Losses on time by the side with the new network, and by the other side. The
+# second figure stands beside the words "which counted as wins". So it leaves out
+# a game that did not count, like one whose pair was not finished.
 my_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == v['engine1'])"; }
-other_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == v['engine2'])"; }
+other_timeouts() { field "$1" "sum(1 for p in v['problems'] if p['kind'] == 'loss on time' and p['engine'] == v['engine2'] and p['counted'])"; }
 
 # Did nothing go wrong that the plan forbids? That is a crash or an illegal move
 # by either side, a loss on time by the side with the new network, or a count of
@@ -340,7 +342,7 @@ claim="$claim (the more cautious one in its summary, ours or the referee's, ${an
 if ! clean "$s" || [ "$(all_played "$s")" != "True" ]; then
     claim="$claim But the match was not clean. Find the cause before anybody uses its result."
 fi
-echo "CONFIRMATION: $interval, $(played "$s") games. $claim" >>"$VERDICT_FILE"
+echo "CONFIRMATION: $interval, $(played "$s") games. Losses on time by the other side, which counted as wins: $(other_timeouts "$s"). $claim" >>"$VERDICT_FILE"
 say "$claim"
 
 # ---- 3b. outside check against Stockfish, at the last level of the candidate's ladder
@@ -351,7 +353,16 @@ if [ -z "$LAST_LEVEL" ]; then
     stop "The outside check waits, because the candidate's ladder has no last level yet: $WAITING. When the ladder has one, run this command again."
 fi
 ladder="$COUNTS"
-check_opponent "results/$ladder" "the outside check could not be put side by side with it"
+OUTSIDE="net-a$N-vs-sf19-elo$LAST_LEVEL-fast"
+
+# Which Stockfish and which openings are here matters only as long as there is a
+# game left to play. A match that is over does not change any more. When this
+# script is asked again later, it still has to say how that match went.
+state="$(state_of "$OUTSIDE" "$NEW" "$NEW_SHA")"
+[ "$state" != "DISTURBED" ] || state="$(state_of "$OUTSIDE-replay" "$NEW" "$NEW_SHA")"
+if [ "$state" = "NOT PLAYED" ]; then
+    check_opponent "results/$ladder" "the outside check could not be put side by side with it"
+fi
 
 outside_text() { # <match id>
     cat <<CONF
@@ -367,17 +378,21 @@ outside_text() { # <match id>
 CONF
     stockfish_settings "$1" "$ME" "$NEW" "$CANDIDATE_SWITCHES" "$LAST_LEVEL"
 }
-OUTSIDE="net-a$N-vs-sf19-elo$LAST_LEVEL-fast"
 text="$(outside_text "$OUTSIDE")"
 play_against_stockfish "matches/net-a$N-vs-sf$LAST_LEVEL-fast.conf" "$OUTSIDE" "outside check" "$NEW" "$NEW_SHA" "$text"
 if [ -z "$COUNTS" ]; then
-    echo "OUTSIDE CHECK: no result yet: $WAITING." >>"$VERDICT_FILE"
+    # What was played decides nothing, but it is on record all the same.
+    listed=""
+    for id in "$OUTSIDE" "$OUTSIDE-replay"; do
+        [ ! -f "results/$id/summary.json" ] || listed="$listed $id $(scored "$id")."
+    done
+    echo "OUTSIDE CHECK: no result yet: $WAITING.$listed" >>"$VERDICT_FILE"
     stop "Stopping: $WAITING."
 fi
 s="results/$COUNTS/summary.json"
 outside="scored $(score_of "$COUNTS") against Stockfish 19 set to $LAST_LEVEL ($(played "$s") games); the candidate, with the network of attempt 1, scored $(score_of "$ladder") in the same match ($ladder). $(problems "$s")"
 [ "$COUNTS" = "$OUTSIDE" ] ||
-    outside="$outside. This is the replay, $COUNTS. The first match was disturbed: its score of $(score_of "$OUTSIDE") decides nothing"
+    outside="$outside. This is the replay, $COUNTS. The first match was disturbed: its score of $(score_of "$OUTSIDE") decides nothing. In it: $(problems "results/$OUTSIDE/summary.json")"
 echo "OUTSIDE CHECK: $outside" >>"$VERDICT_FILE"
 say "outside check: $outside"
 say "network attempt $N complete"
