@@ -452,8 +452,9 @@ join batches of games. The checks of the scores came last, after an audit had
 shown that a batch with every sign wrong was accepted. Evening: rule 3 is new.
 Later that evening: before, the names alone decided which score stayed, and
 `sf6-net-seed3001` comes before `sf6-seed2031`. So an old score could win over a
-better new one. A pool made of old batches only is the same as before, byte for
-byte)
+better new one. In a pool with the first four new batches, that happened to 16,262
+of their 876,286 positions. A pool made of old batches only is the same as before,
+byte for byte)
 
 **Positions close to the 50-move rule** (changed 24 December 2026, evening:
 new). A game is drawn when both sides have made 50 moves without a capture or a
@@ -475,6 +476,8 @@ to 3011):
 `tal-data pool` therefore drops positions with a count of 40 or more, but only
 from batches whose manifest lacks the line `label_half_move_counter`.
 `--counter-limit N` sets another limit, `--counter-limit none` drops nothing.
+Older builds of `tal-data` do not know this rule and say nothing about it. So from
+attempt 3 on, `scripts/train-round2.sh` refuses them, and pools they made.
 Going by the table, 40 takes away 92% of the harm and costs 3.7% of the old
 positions. 20 would cost 6.9%, to take away a rest that is small beside the
 networks' own error. The study recommends 20 for the network's own games, but
@@ -622,7 +625,10 @@ is. So the list is public in the end, and nothing private may be in it.
   its own, so neither can use what the other one found. **The opening must suit
   both:** each evaluation searches it with an empty hash table, and one refusal
   is enough. If only one were asked, all games would start from positions that
-  are level in its eyes, and the other side would have no say. Which positions
+  are level in its eyes, and the other side would have no say. In practice it is
+  the network that decides. Of 2,000 random openings, network 1 refused 424. The
+  hand-typed evaluation refused 176, and all of these are among the 424. So
+  these games begin like those of the network against itself. Which positions
   are saved, and how they are scored, is the same as in all other games, for
   both sides. (Without a label engine that means scores from two evaluations,
   each from the side to move.) The manifest names the opponent and counts the
