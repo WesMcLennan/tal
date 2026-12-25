@@ -305,13 +305,21 @@ fn mixed_games(hash_mb: [usize; 2], seed: u64, games: u64, nodes: u64) -> Vec<Re
 #[test]
 fn both_sides_of_a_mixed_game_have_the_memory_that_was_asked_for() {
     let folder = folder_with_network("mixed-memory");
-    let settings = "--games 2 --seed 20 --nodes 5000 --hash 1 --no-blocklist";
-    succeed(folder.tal_gen(&format!("selfplay --out small.bin {settings} {MIXED}")));
-    let expected = |hash_mb: [usize; 2]| all_records(&mixed_games(hash_mb, 20, 2, 5_000));
-    assert!(folder.records("small.bin") == expected([1, 1]));
-    // The test only means something if the size matters for each of the two.
-    assert!(expected([16, 1]) != expected([1, 1]), "choose another seed: the network's memory made no difference");
-    assert!(expected([1, 16]) != expected([1, 1]), "choose another seed: the other side's memory made no difference");
+    // The last game is the one that counts. With seed 7 it is the first, where the
+    // network is White, and with seed 20 it is the second, where it is Black.
+    for (seed, games) in [(7, 1), (20, 2)] {
+        let settings = format!("--games {games} --seed {seed} --nodes 5000 --hash 1 --no-blocklist");
+        succeed(folder.tal_gen(&format!("selfplay --out {seed}.bin {settings} {MIXED}")));
+        let expected = mixed_games([1, 1], seed, games, 5_000);
+        assert!(folder.records(&format!("{seed}.bin")) == all_records(&expected), "seed {seed}");
+
+        // The test only means something if the size matters for each of the two.
+        for hash_mb in [[16, 1], [1, 16]] {
+            let others = mixed_games(hash_mb, seed, games, 5_000);
+            let last = |all: &[Retold]| all.last().unwrap().records.clone();
+            assert!(last(&others) != last(&expected), "choose another seed than {seed}: {hash_mb:?} plays the same");
+        }
+    }
 }
 
 #[test]
