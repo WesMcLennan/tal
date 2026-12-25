@@ -181,12 +181,13 @@ limit for Tal. A whole Tal without that library had 117,280 bytes, see below.)
   Mac has a system library that does all of it. That version of Tal gave the same
   `bench` totals.
 - **What else belongs to the figure of 117,280 bytes:** it needs macOS 13 or newer. The
-  second reader measured it 0.8% slower than the normal program without the network and
-  4.9% faster with it. (The gain comes from a shorter way to work out how bishops, rooks
-  and queens move, not from leaving out the library.) Every start takes about 0.055
-  seconds longer. And it is a trial of an idea: no chess app has ever used it, and it has
-  not played a game. (Added in the evening of 24 December 2026. The table above said
-  "none" for the extra work, and the text "no slower". Both were kinder than the source.)
+  second reader compared it with the normal program. Without the network it was 0.8%
+  slower, with the network 4.9% faster. (The gain comes from a shorter way to work out how
+  bishops, rooks and queens move, not from leaving out the library.) Every start takes
+  about 0.055 seconds longer. And it is a trial of an idea: no chess app has ever used
+  it, and it has not played a game. (Added in the evening of 24 December 2026. The table
+  above said "none" for the extra work, and the text "no slower". Both were kinder than
+  the source.)
 - **The price:** one new file, probably about 250 lines in our style, that talks to
   the Mac directly. In 22 places of it the compiler has to trust the author instead
   of checking ("unsafe" code). It works on Macs only, until somebody writes the same
