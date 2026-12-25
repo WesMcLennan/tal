@@ -3,7 +3,7 @@
 <p align="center">A small chess engine in Rust with its own neural network.</p>
 
 <p align="center">
-  <a href="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml"><img src="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml"><img src="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="#running-it"><img src="https://img.shields.io/badge/rust-1.89%2B-orange.svg" alt="Rust 1.89 or newer"></a>
 </p>
