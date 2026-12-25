@@ -395,3 +395,40 @@ strength yet. Its match decides.
 **Lesson.** The one who builds a thing tests what he thought of. Every one of these
 faults was found by somebody else, or by looking at old records with a new
 question.
+
+## 2026-12-24, the evening: Tal goes public
+
+Tal is on GitHub now, where everybody can read it: https://github.com/WesMcLennan/tal.
+
+**What was published is a translation.** The working copy of the project holds more than
+the engine: plans, research notes, instructions for the AI agents, and a status file that
+is rewritten many times a day. Some of it mentions private things, and none of it helps a
+reader. So a small program made the public history from the working one, commit by commit:
+the same changes in the same order, without those files, with every time in UTC, and with
+GitHub's private address in place of an email address. A commit that had touched nothing
+but the left-out files disappears. All of this gives every commit a new ID. Match records
+from before quote the old ones, so `docs/commit-ids.txt` lists old and new side by side.
+
+**Readers who had not written it.** Before anything went up, a program searched every
+version of every file for private details, and two AI agents read the copy. One read it
+like a stranger who is looking for such details. The other checked every claim of the
+new README against the records. The first found that clock times in the text were local,
+next to saved games in UTC, and the difference says roughly where the laptop stands. The
+second found that the steps for testing a change did not work in a fresh copy: they left
+out the frozen build that a match plays with. It also asked for a sentence the README did
+not have. Stockfish, the opponent in our matches, scored the positions the network
+learned from as well, so it is not a fully independent judge.
+
+**The first run on other computers.** Until today Tal had only ever run on one laptop.
+GitHub built it on Linux and on Windows, and on both of them `bench` visited 236,965,677
+positions, the number from the Mac down to the last digit. That is what the number is
+for. If it ever differs somewhere, the search does something else there.
+
+**A new name the same evening.** The account that holds the project was renamed right
+after the publication. Old links are forwarded. The commits that were already public keep
+the first name inside them, because changing that would have meant publishing the whole
+history a second time.
+
+**Lesson.** Notes for yourself and records for others are easy to keep apart on the first
+day and hard to separate afterwards. A record that will be published one day is best
+written as if it already were.
