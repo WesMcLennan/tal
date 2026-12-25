@@ -13,3 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 tal-core = { path = "../tal-core" }
+
+# Only the tests use this, so none of it gets into the page. It reads saved games.
+[dev-dependencies]
+tal-data = { path = "../tal-data" }

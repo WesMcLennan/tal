@@ -389,7 +389,12 @@ def facts_of(match, done, spoiled, conf_text, versions_text, summary_text, games
         try:
             summary = json.loads(summary_text)
         except ValueError:
-            warnings.append("summary.json is there, but it cannot be read.")
+            summary = None
+        if not isinstance(summary, dict):
+            # Empty or cut off, for example because the computer went off just then.
+            warnings.append("summary.json is there, but it cannot be read. To write it again from the saved games: "
+                            f"python3 scripts/summarize-match.py results/{match}")
+            summary = {}
     for engine, name in zip(engines, ("engine1", "engine2")):
         engine["name"] = engine["name"] or summary.get(name)
     names = [engine["name"] for engine in engines]
@@ -1071,7 +1076,7 @@ def self_test():
     check("blocks without a count", (fish["blocks_measured"], fish["moves_without_count"]), (2, 1))
 
     def facts(summary, done=True, spoiled=None, conf=TEST_CONF, versions=TEST_VERSIONS, pgn=TEST_GAMES):
-        text = None if summary is None else json.dumps(summary)
+        text = json.dumps(summary) if isinstance(summary, dict) else summary
         return facts_of("made-up", done, spoiled, conf, versions, text,
                         list(read_games(pgn.splitlines(keepends=True))), block=1)
     good = facts(TEST_SUMMARY)
@@ -1099,6 +1104,10 @@ def self_test():
     check("two disagreements", [warning.split(".")[0] for warning in bad["warnings"]],
           ["summary", "The saved games show a problem that is not in summary"])
     check("a warning line", "**WARNING:** summary.json and the saved games do not agree." in report(bad), True)
+    for broken in ("", '{"wins": 2', "[]", "null"):
+        check(f"a summary.json that says {broken!r}", facts(broken)["warnings"][0], "summary.json is there, but it "
+              "cannot be read. To write it again from the saved games: python3 scripts/summarize-match.py "
+              "results/made-up")
     check("not finished", report(facts(None, done=False)).splitlines()[0], "### `made-up`: NOT FINISHED")
     check("spoiled", report(facts(None, spoiled="A network\nis gone.")).splitlines()[0], "### `made-up`: SPOILED")
     sprt = {"verdict": "PASS", "llr": 2.96, "lower": -2.94, "upper": 2.94, "elo0": 0.0, "elo1": 10.0}

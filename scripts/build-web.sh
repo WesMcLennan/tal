@@ -33,8 +33,10 @@ fi
 # --target-dir: the variable CARGO_TARGET_DIR could send the new file somewhere
 #   else. Then the page would be made with an old one.
 # --offline: Tal needs nothing from the internet, so cargo must not ask for it.
+# --lib: only the functions that the page calls. The same crate has a program for test
+#   matches too (tal-level), which is of no use in a browser.
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
-    cargo build -p tal-web --release --target "$TARGET" --target-dir target --offline --quiet
+    cargo build -p tal-web --lib --release --target "$TARGET" --target-dir target --offline --quiet
 
 # The page gets the small form of the network file: the same network, so the same
 # moves, in about half the bytes (docs/phase2-design.md, 3.5). tal-train makes it. It

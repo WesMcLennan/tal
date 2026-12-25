@@ -797,3 +797,136 @@ match carries on where it was.
 | `SEED` | Fixes which openings are picked, so the choice can be repeated |
 | `BOOK` | The opening file |
 | `SPRT` | Optional. Turns the match into a sequential test; `ROUNDS` is then the most it may play |
+
+## The plan for the levels of the play page: how strong are they?
+
+Fixed on 24 December 2026, before any of these games (the exact time is that of
+its commit). What Elo do the levels of the play page have? Nobody knows. The four
+weakened levels were set by how much they give away per move
+(`crates/tal-web/src/levels.rs`), and none of them has ever played a match.
+`scripts/run-levels.sh` carries out this plan. The rules that depend on a score,
+and the sums, are in `scripts/levels-report.py`.
+
+**Who plays.** Beginner, Easy, Medium and Hard: the levels at which the page
+weakens Tal on purpose. A web page cannot play in a match, so a small program
+does it, `tal-level`, frozen as `builds/tal-level-1`. It runs the page's own code
+with the page's network (`nets/tal-r1-a1.talnet`), and a test compares its moves
+with the page's. (The page holds the same network in its small form: a shorter
+file with another fingerprint, which gives the same moves. Both files are listed
+in `nets/README.md`.) These levels use no hash table and pay no attention to the
+clock: they answer at once. The page's "Full strength" is not measured here.
+
+**The measuring stick** is Stockfish 19 with its strength dial (`UCI_Elo`). Its
+lowest setting is 1320, and some of the levels may be far weaker. A score near 0%
+or 100% says little: in 200 games, 1 win instead of 2 changes the Elo difference
+by more than 100. So the levels are measured in a chain.
+
+1. **Each level against the next one down** (`levels-1-hard-vs-medium`,
+   `levels-1-medium-vs-easy`, `levels-1-easy-vs-beginner`): 400 games each,
+   opening seeds 401, 402 and 403. They come first because they are short and
+   would show at once if something is wrong with the new program.
+2. **The upper end against Stockfish 19**
+   (`levels-1-<level>-vs-sf19-elo<setting>-fast`): 200 games each, with the
+   seed (20261224) and openings of the v0.1.0 ladder. Hard begins at 1320. How
+   it goes on depends on the scores:
+   - **Up.** A level that scores more than 70% plays the next setting as well:
+     1600, then 1800, 2000 and 2200.
+   - **Down.** If a level scores more than 30% at 1320, the next weaker level
+     plays there too, by the same two rules. If it scores 30% or less, no weaker
+     level plays Stockfish: it would probably come out near 15% or below, where
+     a match says too little.
+
+All of this at 10 seconds + 0.1 per move, under the rules at the top of this
+file. Only Stockfish needs the time.
+
+**Random numbers.** The levels make their deliberate mistakes with random
+numbers. The program works them out from an option called `Seed` and from the
+game so far, so a match between two levels can be repeated move by move. In
+every match the Seed is 1 for Beginner, 2 for Easy, 3 for Medium and 4 for Hard.
+
+**From scores to one number for each level:**
+
+- **By its own match.** The number of a level is Stockfish's setting plus the
+  Elo difference in the match against it. This counts only if the level scored
+  more than 15% there. (For Hard any score above 0% will do: the other levels
+  hang on it, and the dial has no lower setting to try.) If a level has several
+  such matches, the one with the score nearest to 50% counts: there the two are
+  closest, and least depends on whether the steps of the dial are right.
+- **By the chain.** A level without such a match gets the number of the level
+  above it less the gap between those two, from their own match.
+- If both ways are open, the first one counts, and the second is reported next
+  to it. They never agree exactly: luck alone can put them 50 or even 90 points
+  apart. So the report also says how far apart luck can put them in that case,
+  from the margins of both (added up like two links, see below). Only a larger
+  difference speaks against the chain.
+- **The error margin** covers every link that was used. For one match it is the
+  95% interval by the more cautious method (Wilson's), because some of these
+  scores will be lopsided. Two links together: the root of the sum of the two
+  squares, as for all errors that have nothing to do with each other. Margins of
+  30 and 40 make 50. The upper and the lower end are worked out separately. So
+  the further down the chain, the wider the margin.
+- If one side wins every game of a link, the gap has no size. Then the level
+  below gets no number, and neither do those that hang on it.
+- Numbers are rounded to the nearest 10, and never given without their margin,
+  the number of games, and the words "on Stockfish's strength dial".
+
+**If something goes wrong:**
+
+- **A crash, an illegal move or a loss on time by a level** is a fault of the
+  program or of the laptop, because a level needs only a moment for a move. That
+  match has no result. Everything stops until the cause is found. If the program
+  has to be changed, it gets a new frozen build, and every match is played again
+  with it under new names (`levels-2-...`). Both sets are listed.
+- **A disturbed match** (Stockfish loses more than 4 games on time, crashes, or
+  makes an illegal move) decides nothing. It is played once more, with `-replay`
+  added to its name and with the same settings and seed, and the replay counts.
+  If that is disturbed too, everything stops.
+- **Any other match without a result** waits until somebody has looked at it. It
+  is played again as in the plans above: `-replay` added to its name, 1000 added
+  to its seed.
+
+**What these numbers will not say:**
+
+- **Below 1320 the scale is only our own.** Stockfish has no setting there. 900
+  would mean: as far below 1320 as our matches between the levels say.
+- **It is not a human rating**, and not one of chess.com, of Lichess or of a list
+  of engines. The dial does not even agree with itself at this speed: measured
+  from its setting 1600, Tal 0.1.0 came out 330 above it, at 1930; measured from
+  2000 it came out 143 above, at 2143.
+- **The steps between the levels can look bigger than they are.** All four are
+  the same program, and the stronger one sees whatever the weaker one sees.
+  Against other opponents such gaps are usually smaller. That is general
+  experience with chess programs and is not measured here. If it holds for these
+  levels, a number that comes from the chain is more likely too low than too high.
+- **The openings are ready-made.** Every test game starts after eight moves for
+  each side that the level did not have to find. On the page it plays them itself,
+  and can go wrong there already. So on the page it may be a little weaker.
+- **The margin covers luck and nothing else**, so none of these four points.
+- **People are not Stockfish.** The weakened Stockfish makes mistakes in its own
+  way, and so do these levels. How hard a level is for a person cannot be found
+  out like this.
+
+**What the page may say**: a few words for each level, written by
+`scripts/levels-report.py` once every match is played. With made-up numbers:
+
+> About 1540 on the strength dial of the chess program Stockfish 19 at 10
+> seconds + 0.1 per move (200 test games; luck alone could make it 1490 to 1590).
+> Not a human rating.
+
+Below 1320 it adds "worked out below the dial's lowest setting, 1320" after the
+time. It names the version of Stockfish and the time, because with others the
+number would be another one, and it says "luck alone", because the margin covers
+nothing else.
+
+These words belong to the player that was measured: these levels, this network
+and this search. As long as the page has them, a test lets the page's levels play
+the first four games of every one of these matches again, each from its own side
+of the board. If they choose another move anywhere in them, or if the page has
+another network, the test fails. Then the words have to go, until the levels are
+measured again.
+
+**Order and time.** `scripts/run-levels.sh` is started by hand, before the
+evening queue, and never beside it. A match against Stockfish takes roughly 20 to
+25 minutes: in four earlier matches of 200 games, at settings from 1320 to 2000,
+that is how long Stockfish alone was thinking, with two games at a time. How many
+of these matches there will be depends on the scores.

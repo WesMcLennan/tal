@@ -15,8 +15,12 @@
 //! The page supplies a fresh random number for every move. The same number in
 //! the same position always gives the same move, so the levels can be tested.
 //!
-//! How strong a level is in Elo has not been measured, so nothing here claims
-//! it. What was measured, to choose the numbers, is how much a level gives away:
+//! These numbers do not say how strong a level is in Elo. Only matches can show
+//! that. The plan for them is in `matches/README.md`, and what they have shown is
+//! below, in `measured`. As long as that is empty, nobody knows, and the page says
+//! nothing about it.
+//!
+//! What was measured to choose the numbers is how much a level gives away:
 //! on 296 positions from sample games in which neither side was winning yet,
 //! every legal move was scored by looking 5 half-moves ahead, and the move a level
 //! picked was compared with the best one (200 picks for each position; a loss of
@@ -48,15 +52,24 @@ pub struct Level {
     pub overlooks: u32,
     /// The most by which a score is changed at random, in centipawns.
     pub error: i32,
+    /// What matches have shown about the strength of this level, for the player to
+    /// read: what `scripts/levels-report.py` prints, word for word. Empty as long as
+    /// nobody knows, and then the page says nothing about it.
+    ///
+    /// It holds only for the player that was measured. So a test lets the levels play
+    /// some of the games of those matches again. If it fails, because the numbers of a
+    /// level, the page's network or Tal's search have changed, this has to be emptied
+    /// until the levels are measured again.
+    pub measured: &'static str,
 }
 
 /// Weakest first.
 pub const LEVELS: [Level; 5] = [
-    Level { name: "Beginner", depth: 2, overlooks: 75, error: 350 },
-    Level { name: "Easy", depth: 2, overlooks: 30, error: 150 },
-    Level { name: "Medium", depth: 3, overlooks: 10, error: 80 },
-    Level { name: "Hard", depth: 4, overlooks: 0, error: 20 },
-    Level { name: "Full strength", depth: 0, overlooks: 0, error: 0 },
+    Level { name: "Beginner", depth: 2, overlooks: 75, error: 350, measured: "" },
+    Level { name: "Easy", depth: 2, overlooks: 30, error: 150, measured: "" },
+    Level { name: "Medium", depth: 3, overlooks: 10, error: 80, measured: "" },
+    Level { name: "Hard", depth: 4, overlooks: 0, error: 20, measured: "" },
+    Level { name: "Full strength", depth: 0, overlooks: 0, error: 0, measured: "" },
 ];
 
 /// The move a level decided on, and what it believed at that moment.
@@ -88,9 +101,20 @@ impl Level {
         Ok(Choice { mv: looks_best.0, score: looks_best.1, depth, positions: scored.positions })
     }
 
-    /// What the page tells the player about this level. It is put together from
-    /// the numbers above, so it cannot say anything else than what Tal does.
+    /// What the page tells the player about this level. How strong it is comes first,
+    /// if that was measured, because that is what people ask. Then what Tal does there.
     pub fn in_words(&self) -> String {
+        let does = self.what_it_does();
+        if self.measured.is_empty() {
+            does
+        } else {
+            format!("{} {does}", self.measured)
+        }
+    }
+
+    /// This is put together from the numbers above, so it cannot say anything else
+    /// than what Tal does.
+    fn what_it_does(&self) -> String {
         if self.depth == 0 {
             return String::from("Nothing held back: the whole search, as deep as it gets in the time.");
         }
@@ -183,8 +207,17 @@ mod tests {
     #[test]
     fn every_weakened_level_says_that_it_is_weakened() {
         for level in &LEVELS[..4] {
-            assert!(level.in_words().starts_with("Deliberately weakened"), "{}", level.in_words());
+            assert!(level.in_words().contains("Deliberately weakened"), "{}", level.in_words());
         }
         assert!(!LEVELS[4].in_words().contains("weakened"));
+    }
+
+    #[test]
+    fn the_strength_of_a_level_is_mentioned_only_if_it_was_measured() {
+        let level = Level { name: "Made up", depth: 3, overlooks: 0, error: 100, measured: "" };
+        let words = level.in_words();
+        assert!(words.starts_with("Deliberately weakened: looks only at "), "{words}");
+        let measured = "About 1000 on a made-up scale.";
+        assert_eq!(Level { measured, ..level }.in_words(), format!("{measured} {words}"));
     }
 }
