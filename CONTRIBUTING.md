@@ -11,7 +11,7 @@ To build Tal and test the engine you only need [Rust](https://rustup.rs) 1.89 or
 newer.
 
 ```bash
-git clone https://github.com/WesserStudios/tal.git
+git clone https://github.com/WesMcLennan/tal.git
 cd tal
 cargo build --release
 cargo test --release -p tal-core

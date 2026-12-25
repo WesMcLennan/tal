@@ -1,7 +1,23 @@
-# Tal
+<h1 align="center">Tal</h1>
 
-[![Tests](https://github.com/WesserStudios/tal/actions/workflows/ci.yml/badge.svg)](https://github.com/WesserStudios/tal/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">A small chess engine in Rust with its own neural network.</p>
+
+<p align="center">
+  <a href="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml"><img src="https://github.com/WesMcLennan/tal/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="#running-it"><img src="https://img.shields.io/badge/rust-1.89%2B-orange.svg" alt="Rust 1.89 or newer"></a>
+</p>
+
+<p align="center">
+  <a href="PLAYING.md">Play against it</a> ·
+  <a href="RESULTS.md">Match results</a> ·
+  <a href="LEARNING.md">How it works</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/play.png" width="720" alt="Tal's browser page, with the board on the left and the settings on the right">
+</p>
 
 Tal is a chess engine written in Rust. It runs on one CPU core and judges
 positions with a small neural network. The program is under 600 KB, the network
@@ -11,18 +27,18 @@ It's named after Mikhail Tal, the 1960 world champion, who was famous for
 sacrificing pieces to get at the enemy king. This is a hobby project with no
 connection to his family or estate.
 
-![Tal's browser page, with the board on the left and the settings on the right](docs/images/play.png)
-
 ## Strength
 
 Tal with its network scored 90.5% in 200 games against Stockfish 19 set to
 `UCI_Elo` 2000.
 
-| Tal | Opponent | Games | Won / drawn / lost | Score | Elo difference (95% interval) |
-|---|---|---|---|---|---|
-| with the network | Stockfish 19 at 2000 | 200 | 178 / 6 / 16 | 90.5% | +392 (+324 to +490) |
-| 0.1.0, no network | Stockfish 19 at 2000 | 200 | 135 / 8 / 57 | 69.5% | +143 (+94 to +198) |
-| with the network | the same build without it | 400 | 342 / 38 / 20 | 90.2% | +387 (+342 to +442) |
+| Match | Games | Won, drawn, lost | Score | Elo difference |
+|---|:---:|:---:|:---:|:---:|
+| Tal with its network against Stockfish 19 at 2000 | 200 | 178&nbsp;/&nbsp;6&nbsp;/&nbsp;16 | 90.5% | +392<br><sub>+324&nbsp;to&nbsp;+490</sub> |
+| Tal 0.1.0, which has no network, against Stockfish 19 at 2000 | 200 | 135&nbsp;/&nbsp;8&nbsp;/&nbsp;57 | 69.5% | +143<br><sub>+94&nbsp;to&nbsp;+198</sub> |
+| Tal with its network against the same build without it | 400 | 342&nbsp;/&nbsp;38&nbsp;/&nbsp;20 | 90.2% | +387<br><sub>+342&nbsp;to&nbsp;+442</sub> |
+
+The small numbers under each Elo difference are its 95% interval.
 
 The games were played at 10 seconds plus 0.1 seconds per move on an Apple A18 Pro
 laptop, with one thread and 32 MB of hash on each side. The program that played
@@ -44,7 +60,7 @@ that our own background jobs spoiled.
 You need [Rust](https://rustup.rs) 1.89 or newer.
 
 ```bash
-git clone https://github.com/WesserStudios/tal.git
+git clone https://github.com/WesMcLennan/tal.git
 cd tal
 cargo build --release
 ```
