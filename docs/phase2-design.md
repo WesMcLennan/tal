@@ -648,7 +648,8 @@ is. So the list is public in the end, and nothing private may be in it.
   again carries on in the same way. A seed counts as used if a batch of any
   sort has it, at any label depth (changed 24 December 2026, late evening: only
   the same depth was looked at. So a chain at depth 6 would have used seed 1014
-  again, and its games at depth 8 are half of the validation set). **Whether the
+  again and played the very games that, scored at depth 8, are half of the
+  validation set. In 20 games, 98% of the positions were the same). **Whether the
   second sort helps is not known.** The study in `docs/research/network-exam.md`,
   section 8, no longer recommends it. Such batches need a small trial first,
   against as many positions from as many games of the other sorts.
