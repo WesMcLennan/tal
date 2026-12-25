@@ -485,6 +485,255 @@ owes, step 4. This replaces the order given at the end of the plan above.
 The order is not a match setting. `scripts/run-evening-queue.sh` plays in this
 order.
 
+## The plan for the v0.3 search steps (fixed on <date and time of the commit>, before any of these games)
+
+Three more search techniques were written on 24 December 2026. Each is
+behind a switch and is **off** unless a match shows that it helps. What they
+do, and the reason for every number in them, is in
+`docs/v0.3-search-steps.md`. `scripts/run-v03-steps.sh` carries out this
+plan. What it leaves to a person is listed after the rules.
+
+They are played after the join, step 3 and step 5 of "The plan for the
+search steps on top of the network". Step 4 of that plan (aspiration
+windows) may come before or after them. If the join did not pass, none of
+them is played: two of the three need late-move reductions, and all three
+were measured with them on.
+
+0. **A check without games.** The program is a new frozen build,
+   `builds/tal-v0.3-dev`, because the older ones do not have these switches.
+   Its fingerprint (sha256) stands in one place, `V03_BUILD_SHA` in
+   `scripts/net-common.sh`, and no other program plays. Before the first game
+   its `bench` must give exactly the same totals as `builds/tal-p2r1`: without
+   a network and with every newer switch off (236,965,677), and with the kept
+   network and the techniques on that have passed. (`bench` searches twelve
+   fixed positions and counts how many positions it looked at.) Equal totals
+   mean that both programs search in the same way. If one differs, nothing is
+   played. The script does not begin either while the heading of this plan has
+   no date, or while this file or one of the scripts that carry it out is not
+   in git as it is.
+1. Skipping hopeless moves (`v0.3-step1-hopeless`, switch
+   `UseHopelessMoves`). Three rules are one step, declared in advance,
+   because they cover for each other. A pass says that together they help,
+   not that each of them does.
+2. The better history table (`v0.3-step2-history`, switch
+   `UseBetterHistory`). Failed moves lose points, and the table is kept
+   between moves. These two are one step, declared in advance.
+3. Better use of the clock (`v0.3-step3-clock`, switch `UseBetterClock`).
+
+Rules for steps 1 to 3:
+
+- **Same program and same network on both sides.** One build plays itself:
+  the new technique on against the new technique off. Every technique that
+  has passed when the settings of a step are written is on for both. So the
+  technique under test is the only difference, and a gain is a **code
+  change**. The settings name all eight switches, on or off.
+- **Which network.** The one that is kept when the settings of step 1 are
+  written, and it stays the same for all three steps and for the ladder. The
+  verdict of round 2 (`results/net-a2-verdict.txt`) says which one that is:
+  attempt 2's network if its test kept it, and otherwise attempt 1's. That
+  holds as well if attempt 2 ended without a verdict, for whatever reason: its
+  trial was not clean, its PASS is held, or its test had no result. Nothing
+  has been shown for its network then, and the log says so. Only while attempt
+  2 has begun and nothing is written down about its end, nobody knows, and
+  step 1 waits. A later attempt is treated in the same way.
+- **Sequential test (SPRT)** as in the v0.2 plan, with the same settings:
+  `elo0=0 elo1=20 alpha=0.05 beta=0.05 model=logistic`, at most 4,000 games.
+- **Pass means pass.** Only a PASS, with no crash or illegal move by either
+  side, switches a technique on. FAIL or running out of games leaves it off,
+  and the result is recorded all the same.
+- **A disturbed match.** The side without the new technique is the same
+  program as before. So what goes wrong there shows whether the laptop was
+  quiet. The match was disturbed if one of these is true of that side:
+  - it lost more than 4 games in all, on time or by a crash;
+  - it was slow. `scripts/report-match.py` works out from the saved games how
+    many positions per second it looked at, in every block of 20 games. It was
+    slow if in more than one in ten of these blocks it was more than 20%
+    slower than in its fastest block.
+
+  The second sign is there because Tal hardly ever loses on time. On the
+  disturbed evening of 23 December 2026 it did not once, although in one block
+  it was 55% slower than in its fastest. In the ten quiet matches played
+  before this plan, no block was more than 11% slower than the fastest. (If
+  the laptop is equally slow from the first game to the last, this sign does
+  not show it.)
+
+  Such a match decides nothing, whatever it says. It is played once more under
+  its name with `-replay` added, with the same settings and seed, like a match
+  against Stockfish. The replay counts, whatever its result.
+- **A match with no result.** It ended without a decision and before its last
+  game, or it is spoiled (see "Matches with a neural network"), or it says
+  PASS but the count of its games is wrong in a way that no interruption
+  explains (that rule is in the plan for the search steps on top of the
+  network). It decides nothing either, and is played once more too, under its
+  name with `-replay` added, but with 1000 added to its seed. A match that was
+  disturbed and has no result counts as disturbed.
+- **One replay, not more.** If the replay decides nothing either, everything
+  after it waits until the cause is found.
+- **What a match has shown is not forgotten because it is played once more.**
+  A busy laptop can explain a loss on time. It cannot explain an illegal move,
+  and a crash needs a cause of its own. So if there was an illegal move by
+  either side in the first match, or a crash of the side with the new
+  technique, a PASS of the replay is **held**: the technique stays off until
+  the cause is found. The same holds in step 3 if the clock had run down (less
+  than 0.22 seconds, see the next rule) in a first match that has no result.
+  In a disturbed match that proves nothing, because every move can take longer
+  than planned there. Then the log only names it.
+- **Losses on time.** A loss on time counts as an ordinary loss for whoever
+  ran out of time. The summary lists those of both sides. Step 3 changes
+  the clock rule itself, so there one more rule holds for the side with the
+  new one. What decides is how much time that side had left when it began
+  the move that came too late: the time used for that move less the overrun.
+  Both numbers are in the last comment of the game in `games.pgn`. (If no
+  answer came at all, the referee ends the game 0.1 seconds after the time
+  was up, and the late move is not in the game. Then it is the time left
+  after that side's move before.) `scripts/summarize-match.py` works this out
+  for every loss on time.
+  - **Less than 0.22 seconds, even once:** the new rule had let the clock
+    run down into the time that it is meant to keep back. A PASS is **held**
+    and never counts later: the rule counts as faulty, and its switch stays
+    off. The cause is found and written up. A repaired rule is a new test,
+    the second and last of this technique, with a line of its own in this
+    plan before it plays.
+  - **0.22 seconds or more, every time:** the rule had kept its reserve, and
+    the answer came at least 0.2 seconds after the limit that Tal had set
+    itself. A PASS is held until Tal has been given each of those positions
+    again, 100 times, with the same time on the clock. The script does not do
+    that: it says what is owed, and the ladder below waits. If an answer
+    comes too late again, Tal has a bug and nothing is switched on. If none
+    does, the loss is put down to the laptop and the PASS counts. If the count
+    of the games is wrong as well, both have to be settled.
+
+  Giving the position again cannot decide the first case. With 0.06 seconds
+  left the new rule stops after 0.003, so nearly every answer comes in time,
+  even if the rule itself is what used up the clock.
+- The verdict is read from the referee's evidence score (LLR) against its
+  limits by `scripts/summarize-match.py`, not from the referee's closing
+  sentence.
+- 8 seconds + 0.08 per move, and a new opening seed for each step: 311, 312
+  and 313.
+- All three are played, whatever the others gave. None needs another one. But
+  while a result is waiting for somebody to look at it, the steps after it
+  wait too: nobody knows whether that technique is on for both sides.
+- **If step 1 fails** (the test says FAIL, or the games run out), one of its
+  rules is tested alone, as step 1b with seed 314: futility pruning, the rule
+  that was almost never wrong when we counted. It is named here so that
+  nobody can pick it by looking at results. This is the second and last test
+  of that technique. It is played after step 3, because the program first
+  needs a switch of its own for it, and so a new frozen build and the check
+  of step 0 again. That switch does not exist yet. So the script does not
+  play step 1b, it only says that it is owed.
+- The numbers inside each technique were chosen once from common practice.
+  They are not adjusted to make a test pass.
+- What was decided for the search steps on top of the network on 24 December
+  2026 holds here too: when a PASS is held because the games do not add up, and
+  that one technique is tested twice at most, the second time only for a reason
+  that is written down before it plays. (The replay of a match that decided
+  nothing is not a second test.)
+- An SPRT says yes or no. Its Elo figure is not quoted as the size of the
+  gain, because a test that stops when convinced tends to stop on a lucky
+  run.
+- A technique that is really worth 10 Elo passes this test a little under half
+  of the time (about 46% of 2,000 simulated tests). So a FAIL, or a test that
+  runs out of games, means "not shown to help". It does not mean "useless", and
+  it is not a reason to play the test again.
+- **Three tests, one honest limit.** Each has a 5% chance of passing a
+  technique that does nothing. If none of the three helped at all, the
+  chance that at least one of them passes anyway is about 14%, and with step
+  1b about 19%. Every PASS is reported next to the number of tests in this
+  plan.
+
+**What the script leaves to a person.** Wherever the rules above are enough,
+it goes on by itself. In these cases it says what is open and waits:
+
+- a PASS whose count of games is wrong, but only as far as interruptions
+  explain it: somebody has to look at the match;
+- the 100 repeats in step 3, and a loss on time there for which the saved game
+  does not say how much time was left;
+- a step whose replay decides nothing either;
+- a match that, by its own record, another program or another network played;
+- a match of the ladder below that has no result, or whose replay was
+  disturbed too;
+- step 1b.
+
+"When somebody has looked at a held result", below, says how he tells the
+script what he found.
+
+Why this order: step 1 should bring the most. Step 3 comes last because its
+gain is probably the smallest, and a test of a small gain can use all 4,000
+games, about 12 hours. So it cannot hold up the others.
+
+**The next candidate's ladder** (`v0.3c-vs-sf19-elo<level>-fast`). It is
+played after the three steps, and only if at least one of them passed. The
+next candidate is the same frozen program with the network of the three steps
+and every technique that has passed, all switched on together: the two joined
+ones, those of steps 3, 5 and 4 of the older plan, and those of this one. It
+plays the match of the last candidate's ladder: 200 games at 10 seconds + 0.1
+per move against Stockfish 19, with the same seed (20261224) and openings. It
+begins at the level where the last candidate's ladder stopped, so that the two
+can be compared there. It goes up only after a score above 70%, as before, and
+3000 is the last level. The rule for disturbed matches against Stockfish is
+the one of the older plan.
+
+- Why a ladder: self-play alone can exaggerate, because two versions of one
+  engine share blind spots.
+- What a difference from the last candidate means: everything that changed
+  since then works together, and these matches do not tell it apart. That is
+  all the techniques that passed after the join, and a newer program that
+  finds the same moves with less work. It is a **code change** only if both
+  candidates have the same network. If they do not, it is **training** and
+  **code change** together. With 200 games each the margins are wide: both
+  results are reported with their intervals, and nothing is claimed beyond
+  them.
+
+The settings file for each match is written by the script just before it,
+because it depends on what passed earlier. It is committed before the first
+game like every other.
+
+**Order of play:** `scripts/run-evening-queue.sh` plays steps 1, 2 and 3 and
+then the ladder at the end of its list. If the new frozen build is not there,
+or its fingerprint is not filled in yet, the queue leaves these four parts out
+and says so in its log. Nothing else that it plays depends on them. Once
+somebody has asked the queue to stop, the replay of a step is not begun any
+more either.
+
+## When somebody has looked at a held result
+
+Some results wait until somebody has looked at the match. What he decides goes
+into a small file, `results/<match id>/decision.txt`, which is committed to git
+like the result itself. Then the same script goes on. Nobody ever changes a
+result or a script to get past such a match. A made-up example:
+
+```
+match: v0.3-step3-clock
+decision: accepted
+date: 27 December 2026
+reason: The laptop made a backup during that move. The answer was never late again.
+repeated: round 2, 0.300 seconds left, 100 times, 0 too late
+```
+
+Only two decisions are possible, and the scripts check them against the plans:
+
+- **`accepted`**: the PASS counts. That needs all of this:
+  - the evidence says PASS, and there was no crash and no illegal move;
+  - if the count of the games does not agree with the referee's, the match was
+    interrupted and carried on, and the two counts are at most 4 games apart
+    for each interruption;
+  - in step 3 of the v0.3 plan there is a line `repeated:` for every move of
+    the side with the new clock rule that came too late: at least 0.22 seconds
+    left, at least 100 repeats, and none of them too late.
+- **`off`**: the technique (or the network) stays off, and what comes after it
+  goes on without it. This is always possible, because it never makes Tal look
+  stronger than the games have shown.
+
+Such a file changes nothing about a result that does not wait: a FAIL, a clean
+PASS, a test that ran out of games, or a pass with a crash or an illegal move.
+It is only for sequential tests. A match against Stockfish has a score and no
+verdict, so there is nothing to accept.
+
+`python3 -I scripts/read-decision.py results/<match id>` says beforehand what
+the scripts will read in the file. (For step 3 of the v0.3 plan, add 220.) The
+log quotes every decision with its reason, or says why the file does not count.
+
 ## Matches with a neural network
 
 An engine plays with a neural network if its options contain
@@ -530,8 +779,9 @@ It also refuses
 
 It says why on the screen. The scripts that play several matches in a row
 (`run-ladder.sh`, `run-overnight.sh`, `run-v02-steps.sh`,
-`run-net-experiment.sh`, `run-v02-net.sh`, `run-net-round2.sh`) write into
-their log why a match could not be played, and stop with exit code 4.
+`run-net-experiment.sh`, `run-v02-net.sh`, `run-net-round2.sh`,
+`run-v03-steps.sh`) write into their log why a match could not be played, and
+stop with exit code 4.
 `run-evening-queue.sh` then runs the same script again, twice at most, and the
 match carries on where it was.
 

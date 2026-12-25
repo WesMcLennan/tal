@@ -19,6 +19,13 @@
 #   6. step 5, static exchange evaluation
 #   7. the slow match that the v0.1.0 plan still owes (scripts/run-ladder.sh)
 #   8. step 4, aspiration windows
+# and then, by "The plan for the v0.3 search steps" (scripts/run-v03-steps.sh):
+#   9. v0.3 step 1, skipping hopeless moves
+#  10. v0.3 step 2, the better history table
+#  11. v0.3 step 3, better use of the clock
+#  12. the ladder of the next candidate, if at least one of these three passed
+# The last four need a new frozen program. If it is not there when the queue gets
+# to them, they are left out, and the log says so.
 #
 # The order is not a match setting. Every match's settings are committed
 # before its first game by the scripts called here, and every match uses its
@@ -35,6 +42,7 @@
 #
 # To stop the queue after the part that is playing now:
 #   touch results/evening-queue.STOP
+# (If a v0.3 step has to be played once more, that replay is not begun any more.)
 # To stop it at once, do that first and then end the referee, which saves the
 # match it is playing:
 #   touch results/evening-queue.STOP; pkill -x fastchess
@@ -137,6 +145,11 @@ case "$(pmset -g ps)" in
     *"'AC Power'"*) ;;
     *) refuse "the laptop runs on its battery, which does not last for a night. Connect the power cable." ;;
 esac
+
+# The v0.3 steps come last, and nothing else on the list needs them. So nothing that
+# is missing for them keeps the queue from starting. It is only said here.
+scripts/run-v03-steps.sh quick-check 9>&- ||
+    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. Everything before them is played all the same. Do not put it right while a match is being played: building a program slows both engines down. Stop the queue first: touch $STOP"
 
 # ---- a quiet laptop
 
@@ -262,6 +275,19 @@ part() {
     stopped_names="$stopped_names; $name"
 }
 
+# Says why the v0.3 steps cannot begin: their frozen program is not there yet, or its
+# fingerprint has not been filled in. Says nothing if both are there.
+no_v03_program() {
+    (
+        source scripts/net-common.sh
+        if [ -z "$V03_BUILD_SHA" ]; then
+            echo "the fingerprint of $V03_BUILD is not filled in (V03_BUILD_SHA in scripts/net-common.sh)"
+        elif [ ! -x "$V03_BUILD" ]; then
+            echo "$V03_BUILD is not there"
+        fi
+    )
+}
+
 say "started"
 
 part "the join" scripts/run-v02-net.sh join
@@ -272,5 +298,15 @@ part "step 3, reverse futility pruning" scripts/run-v02-net.sh rfp
 part "step 5, static exchange evaluation" scripts/run-v02-net.sh see
 part "the slow ladder match of v0.1.0" scripts/run-ladder.sh
 part "step 4, aspiration windows" scripts/run-v02-net.sh aspiration
+
+missing="$(no_v03_program)"
+if [ -z "$missing" ]; then
+    part "v0.3 step 1, skipping hopeless moves" scripts/run-v03-steps.sh hopeless
+    part "v0.3 step 2, the better history table" scripts/run-v03-steps.sh history
+    part "v0.3 step 3, better use of the clock" scripts/run-v03-steps.sh clock
+    part "the next candidate's ladder" scripts/run-v03-steps.sh ladder
+else
+    say "LEFT OUT: the three v0.3 steps and the next candidate's ladder, because $missing. When that is put right, start the queue again, or run: scripts/run-v03-steps.sh hopeless history clock ladder"
+fi
 
 say "complete. $(tally)"

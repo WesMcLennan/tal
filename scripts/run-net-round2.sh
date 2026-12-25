@@ -284,6 +284,7 @@ play_against_the_kept_network "\
 s="results/$TEST/summary.json"
 verdict="$(outcome "$TEST")"
 say "test finished: $verdict after $(games "$s") games, $(problems "$s")"
+say_decision "$TEST"
 
 held() { # <why, for the log>
     echo "HELD: the test said PASS but was not clean ($ATTEMPTS). Nothing is switched on until the cause is found. $(problems "$s")" >"$VERDICT_FILE"
@@ -306,13 +307,20 @@ case "$verdict" in
         say "Not kept (NO DECISION, not shown to be better). The kept network stays. No further matches for this attempt."
         exit 0
         ;;
+    "$SET_ASIDE")
+        echo "NOT KEPT: decided after a look at the test (results/$TEST/decision.txt). The kept network stays." >"$VERDICT_FILE"
+        say "Not kept, as decided after a look at the test. The kept network stays. No further matches for this attempt."
+        exit 0
+        ;;
     "ENDED TOO EARLY")
         echo "NO VERDICT: the test ended after $(games "$s") games without a decision. Find the cause." >"$VERDICT_FILE"
         stop "The test ended without a decision, but not all its games were played. That is no result. Needs a look."
         ;;
     *) stop "Cannot read the result of $TEST (it says: $verdict)." ;;
 esac
-echo "KEPT: the test said PASS and was clean ($ATTEMPTS; at a 5% error rate about one useless network in twenty passes). Losses on time by the other side, which counted as wins: $(other_timeouts "$s")." >"$VERDICT_FILE"
+why_kept="was clean"
+[ "$(outcome_as_played "$TEST")" = "PASS" ] || why_kept="was accepted after a look at it (results/$TEST/decision.txt)"
+echo "KEPT: the test said PASS and $why_kept ($ATTEMPTS; at a 5% error rate about one useless network in twenty passes). Losses on time by the other side, which counted as wins: $(other_timeouts "$s")." >"$VERDICT_FILE"
 say "Kept: $ATTEMPTS. Playing the two confirmation matches."
 
 # ---- 3a. confirmation against the kept network

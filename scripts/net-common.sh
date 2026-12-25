@@ -1,16 +1,18 @@
-# Shared by the two scripts that play matches with the kept network:
+# Shared by the three scripts that play matches with the kept network:
 #
 #   scripts/run-v02-net.sh     the join, the candidate's ladder, the pair at
 #                              2200 and the three search steps
 #   scripts/run-net-round2.sh  a new network against the kept one
+#   scripts/run-v03-steps.sh   the three v0.3 search steps and the ladder of the
+#                              next candidate
 #
 # Use with:
 #   source scripts/play.sh
 #   source scripts/net-common.sh
 #
-# Both read the same results: how the join ended, how far the candidate's
+# They all read the same results: how the join ended, how far the candidate's
 # ladder went, whether a match against Stockfish was disturbed. They must never
-# read them in two different ways. So each of these rules is written once, here.
+# read them in different ways. So each of these rules is written once, here.
 # The rules themselves are in matches/README.md.
 
 stop() {
@@ -46,6 +48,14 @@ CONTINUE_ABOVE="0.70"
 # The last match of the v0.1.0 ladder. The candidate's ladder is the same match at
 # higher levels, so it needs the same Stockfish and the same openings.
 LADDER_REFERENCE="results/v0.1.0-vs-sf19-elo2000-fast"
+
+# The frozen program of the v0.3 steps and of the ladder after them, and its
+# fingerprint (sha256). The fingerprint stands nowhere else. While it is empty,
+# scripts/run-v03-steps.sh refuses to run, and scripts/run-evening-queue.sh
+# leaves those parts out. scripts/build-release.sh v0.3-dev makes the program and
+# prints the fingerprint. It belongs between these quotes, committed to git.
+V03_BUILD="builds/tal-v0.3-dev"
+V03_BUILD_SHA=""
 
 # ---- checks before anything is played
 
@@ -231,7 +241,7 @@ PYTHON
 # listed in the summary.
 UNCLEAN="HELD (crash or illegal move)"
 MISCOUNTED="HELD (count of games disagrees)"
-outcome() { # <match id>
+outcome_as_played() { # <match id>
     local s="results/$1/summary.json" verdict
     if [ ! -f "results/$1/DONE" ] || [ ! -f "$s" ]; then
         echo "NOT PLAYED"
@@ -250,12 +260,68 @@ outcome() { # <match id>
     echo "${verdict:-UNREADABLE}"
 }
 
+# $MISCOUNTED and ENDED TOO EARLY wait until somebody has looked at the match. What
+# he decides stands in results/<match id>/decision.txt. matches/README.md, "When
+# somebody has looked at a held result", says what he may decide, and
+# scripts/read-decision.py checks that. Afterwards
+#   DECISION   is accepted, off, or refused if the file does not count. It is empty
+#              if there is no such file.
+#   SAID       is the reason for the decision, or why the file does not count
+find_decision() { # <match id> [<what a new clock rule keeps back, in milliseconds>]
+    local file="results/$1/decision.txt"
+    DECISION="" SAID=""
+    if [ ! -f "$file" ]; then
+        return 0
+    elif in_git "$file"; then
+        read -r DECISION SAID <<<"$(python3 -I scripts/read-decision.py "results/$1" ${2:+"$2"})"
+    else
+        DECISION="refused" SAID="it must be in git, unchanged"
+    fi
+}
+
+# How a sequential test ended, with what somebody has decided about it. That can
+# turn the two results that wait into PASS or into this one, which leaves the
+# technique off. Every other result stays what it is, whatever the file says.
+SET_ASIDE="OFF (decided after a look at the match)"
+outcome() { # <match id>
+    local result
+    result="$(outcome_as_played "$1")"
+    DECISION="" SAID=""
+    case "$result" in
+        "$MISCOUNTED" | "ENDED TOO EARLY")
+            find_decision "$1"
+            case "$DECISION" in
+                accepted) result="PASS" ;;
+                off) result="$SET_ASIDE" ;;
+            esac
+            ;;
+    esac
+    echo "$result"
+}
+
+# For the log: what find_decision has found. Says nothing if there is no such file.
+say_what_was_decided() { # <match id>
+    case "$DECISION" in
+        accepted | off) say "DECIDED after a look at $1 (results/$1/decision.txt): $DECISION. $SAID" ;;
+        refused) say "results/$1/decision.txt does not count: $SAID." ;;
+        *)
+            [ ! -f "results/$1/decision.txt" ] ||
+                say "results/$1/decision.txt changes nothing: this result does not wait for a decision."
+            ;;
+    esac
+}
+say_decision() { # <match id of a test whose result `outcome` gives>
+    # Without $( ), because what it finds on the way is needed here.
+    outcome "$1" >/dev/null
+    say_what_was_decided "$1"
+}
+
 # Who the candidate is depends on the join. Afterwards CANDIDATE is its name and
 # CANDIDATE_SWITCHES the switches it has on. Stops if nobody knows yet.
 find_candidate() {
     case "$(outcome "$JOIN_ID")" in
         PASS) CANDIDATE_SWITCHES="$JOIN_SWITCHES" CANDIDATE="$NAME_WITH" ;;
-        FAIL | "NO DECISION" | "$UNCLEAN") CANDIDATE_SWITCHES="" CANDIDATE="$NAME_WITHOUT" ;;
+        FAIL | "NO DECISION" | "$UNCLEAN" | "$SET_ASIDE") CANDIDATE_SWITCHES="" CANDIDATE="$NAME_WITHOUT" ;;
         "NOT PLAYED") stop "The join has no result yet, so the candidate is not known. Play it first: scripts/run-v02-net.sh join" ;;
         "$MISCOUNTED" | "ENDED TOO EARLY")
             stop "The join says: $(outcome "$JOIN_ID"). Until somebody has looked at that match, nobody knows whether the candidate has the two techniques."
@@ -458,4 +524,64 @@ find_last_level() {
         esac
     done
     LAST_LEVEL="$elo"
+}
+
+# ---- the kept network
+
+# Which network is the kept one now: that of the newest attempt whose test kept
+# it. Afterwards KEPT is the number of that attempt, KEPT_NET its network and
+# KEPT_SHA the sha256 of that.
+#
+# The first line of an attempt's verdict says how it ended. If it ended without a
+# verdict (its trial was not clean, its pass is held, or its test broke off),
+# nothing has been shown for its network. By the plan for the v0.3 steps the one
+# that was kept before it plays then, and PASSED_OVER says so for the log. But if
+# an attempt has begun and there is no verdict yet, or one that nobody can read,
+# KEPT is empty and WAITING says why.
+#
+# (scripts/run-net-round2.sh is stricter about the attempts before its own: it
+# waits for a pass that is held. There the kept network is the opponent.)
+find_kept_network() {
+    local record number newest=1 verdict says
+    WAITING="" PASSED_OVER=""
+    for record in results/net-a*-trial/match.conf results/net-a*-verdict.txt; do
+        number="${record#results/net-a}"
+        number="${number%%-*}"
+        case "$number" in '' | *[!0-9]*) continue ;; esac
+        [ "$number" -le "$newest" ] || newest="$number"
+    done
+    for ((KEPT = newest; KEPT >= 1; KEPT--)); do
+        verdict="results/net-a$KEPT-verdict.txt"
+        # There may be no attempt with this number.
+        [ -f "$verdict" ] || [ -f "results/net-a$KEPT-trial/match.conf" ] || continue
+        says="$(head -1 "$verdict" 2>/dev/null || true)"
+        case "$says" in
+            "KEPT: "*) break ;;
+            "NOT KEPT: "*) ;;
+            "STOPPED AFTER TRIAL: "* | "HELD: "* | "NO VERDICT: "*)
+                PASSED_OVER="${PASSED_OVER:+$PASSED_OVER, and }attempt $KEPT ended without a verdict ($verdict says: ${says%%:*})"
+                ;;
+            *)
+                WAITING="network attempt $KEPT has begun and has no final verdict yet ($verdict), so nobody knows which network is the kept one"
+                KEPT=""
+                return 0
+                ;;
+        esac
+    done
+    case "$KEPT" in
+        0) stop "Refusing to run: no attempt has a verdict (results/net-a<number>-verdict.txt) that says its network was kept." ;;
+        1)
+            check_first_network
+            KEPT_NET="$NET" KEPT_SHA="$NET_SHA"
+            ;;
+        *)
+            # The record of its test says which file that is. Its name need not begin
+            # like that of attempt 2.
+            record="results/net-a$KEPT-sprt/versions.txt"
+            read -r KEPT_NET KEPT_SHA <<<"$(sed -nE 's/^  network 1: +([^ ,(]+)([ ,(].*)? sha256 ([0-9a-f]{64})([^0-9a-f].*)?$/\1 \3/p' "$record" 2>/dev/null)"
+            [ -n "$KEPT_SHA" ] || stop "Refusing to run: $record does not say which network attempt $KEPT tested."
+            in_git "$KEPT_NET" && [ "$(sha256 "$KEPT_NET")" = "$KEPT_SHA" ] ||
+                stop "Refusing to run: the network that attempt $KEPT tested must be in git, unchanged: $KEPT_NET (sha256 $KEPT_SHA)."
+            ;;
+    esac
 }

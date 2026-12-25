@@ -108,11 +108,12 @@ report_test() { # <match id> <what it was>
     local s="results/$1/summary.json" verdict
     verdict="$(outcome "$1")"
     say "$2 finished: $verdict after $(games "$s") games, $(problems "$s")"
+    say_decision "$1"
     case "$verdict" in
         PASS) say "$2 is accepted: on for both sides from here on." ;;
         "$UNCLEAN") say "$2 passed on the evidence score but is HELD, not accepted: there was a crash or an illegal move. Needs a look." ;;
         "$MISCOUNTED") say "$2 passed on the evidence score but is HELD, neither accepted nor off: our count of the games does not agree with the referee's. Needs a look." ;;
-        FAIL | "NO DECISION") say "$2 is not accepted and stays off." ;;
+        FAIL | "NO DECISION" | "$SET_ASIDE") say "$2 is not accepted and stays off." ;;
         "ENDED TOO EARLY") stop "$2 ended without a decision, but not all its games were played. That is no result. Needs a look." ;;
         *) stop "Cannot read the result of $1 (it says: $verdict)." ;;
     esac
@@ -154,7 +155,7 @@ run_step() { # <step name>
     case "$(outcome "$JOIN_ID")" in
         PASS) ;;
         "NOT PLAYED") stop "The join has no result yet. Play it first: scripts/run-v02-net.sh join" ;;
-        FAIL | "NO DECISION" | "$UNCLEAN" | "$MISCOUNTED" | "ENDED TOO EARLY")
+        FAIL | "NO DECISION" | "$UNCLEAN" | "$MISCOUNTED" | "ENDED TOO EARLY" | "$SET_ASIDE")
             stop "The join did not pass (it says: $(outcome "$JOIN_ID")). By the plan the steps are not played until that is understood."
             ;;
         *) stop "Cannot read the result of $JOIN_ID." ;;
@@ -167,7 +168,7 @@ run_step() { # <step name>
         fi
         # The plan's order: a step plays only after the steps before it.
         case "$(outcome "v0.2-net-step$number-$name")" in
-            PASS | FAIL | "NO DECISION" | "$UNCLEAN") ;;
+            PASS | FAIL | "NO DECISION" | "$UNCLEAN" | "$SET_ASIDE") ;;
             "NOT PLAYED") stop "Step $number ($name) comes before '$1' in the plan and has no result yet. Play it first." ;;
             "$MISCOUNTED" | "ENDED TOO EARLY")
                 stop "Step $number ($name) comes before '$1' in the plan, and it says: $(outcome "v0.2-net-step$number-$name"). Until somebody has looked at that match, nobody knows whether $switch is on in '$1'."

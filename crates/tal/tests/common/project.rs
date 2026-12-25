@@ -133,6 +133,8 @@ impl Project {
             "env.sh",
             "net-common.sh",
             "play.sh",
+            "read-decision.py",
+            "report-match.py",
             "run-evening-queue.sh",
             "run-ladder.sh",
             "run-match.sh",
@@ -141,6 +143,7 @@ impl Project {
             "run-overnight.sh",
             "run-v02-net.sh",
             "run-v02-steps.sh",
+            "run-v03-steps.sh",
             "summarize-match.py",
         ] {
             project.copy_real(&format!("scripts/{name}"));

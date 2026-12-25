@@ -1,6 +1,7 @@
 //! Tests for the scripts that play several matches in a row: `run-ladder.sh`,
 //! `run-overnight.sh`, `run-v02-steps.sh`, `run-net-experiment.sh`,
-//! `run-v02-net.sh`, `run-net-round2.sh` and `run-evening-queue.sh`.
+//! `run-v02-net.sh`, `run-net-round2.sh` and `run-evening-queue.sh`. Those for
+//! `run-v03-steps.sh` are in `v03_steps/mod.rs`.
 //!
 //! They run for hours with nobody watching. What they print is saved in a log,
 //! and that is all anybody will know about the night. So when one of them stops,
@@ -11,6 +12,7 @@
 #![cfg(unix)]
 
 mod common;
+mod v03_steps;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -765,9 +767,11 @@ fn stands_in_for(project: &Project, stand_in: &str, planned: &str) {
 
 /// The same with the v0.1.0 ladder as it stands: the project's own settings and
 /// results of its fast matches. Its slow match has not been played. The laptop is
-/// on its power cable, and the time goes by at once when a script sleeps.
+/// on its power cable, and the time goes by at once when a script sleeps. The
+/// program of the v0.3 steps is not there yet.
 fn ready_for_the_evening() -> Project {
     let project = ready_for_the_steps();
+    v03_steps::fill_in_the_fingerprint(&project, "");
     // Other bytes than those of the other program, for another fingerprint.
     project.write_program(SLOW_BUILD, b"#!/bin/bash\nexec builds/tal \"$@\"\n");
     stands_in_for(&project, SLOW_BUILD, SLOW_BUILD_SHA256);
@@ -2621,9 +2625,11 @@ fn evening_log(tries: [&[i32]; 8]) -> Vec<String> {
 }
 
 /// What the queue does say about itself in the log. How busy the laptop was is
-/// left out.
+/// left out, and so are the lines about the v0.3 steps, which have their own tests
+/// (`v03_steps/mod.rs`).
 fn queue_lines(log: &str) -> Vec<&str> {
     let lines = without_times(log).into_iter().filter_map(|line| line.strip_prefix("evening queue: "));
+    let lines = lines.filter(|line| !line.contains("the v0.3 steps") && !line.contains("the three v0.3 steps"));
     lines.map(|line| line.split(" (load averages: ").next().unwrap()).collect()
 }
 
@@ -2829,16 +2835,20 @@ fn the_evening_begins_only_when_no_training_data_is_being_made() {
     let run = start_the_evening(&project, ends);
     assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
     let log = without_times(&run.out);
-    let beginning = [
+    let checks = [
         "run-v02-net.sh finished: check",
         "Attempt 2 has no network (there is no nets/tal-r2-a2.talnet): it was not trained, or it does not play by the loss rule. \
          Nothing to play.",
+    ];
+    // Then come the lines about the v0.3 steps.
+    let beginning = [
         "evening queue: the training-data chain is running: asking it to stop after its current batch",
         "the chain ends",
         "evening queue: the training-data chain has stopped. Before it can be started again: rm data/selfplay/STOP",
         "evening queue: started",
     ];
-    assert!(log.starts_with(&beginning), "{}", run.out);
+    let at = log.iter().position(|line| *line == beginning[0]).unwrap_or_else(|| panic!("{}", run.out));
+    assert!(log.starts_with(&checks) && log[at..].starts_with(&beginning), "{}", run.out);
     // Two more minutes go by, until it is clear that the laptop is quiet.
     assert_eq!(project.read("tools/naps.txt"), "60\n".repeat(3 + 2));
     assert_eq!(matches_played(&project), [JOIN], "{}", run.out);
