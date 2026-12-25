@@ -13,6 +13,7 @@ on:
     # Only when something changed that the page is made of.
     paths:
       - web/**
+      - docs/images/play.png
       - crates/**
       - nets/**
       - Cargo.toml
@@ -40,10 +41,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: rustup target add wasm32-unknown-unknown
       - run: scripts/build-web.sh
-      - name: The page becomes the front page of the site
+      - name: The page becomes the front page of the site, with its picture
         run: |
           mkdir site
           cp web/dist/tal-play.html site/index.html
+          # The picture that chat programs show beside the address of the page.
+          cp docs/images/play.png site/play.png
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
