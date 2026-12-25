@@ -241,6 +241,30 @@ everything.
 One caution: Stockfish's strength dial (`UCI_Elo`) is not a human rating.
 "Tal beat Stockfish set to 1320" does not mean "Tal is rated above 1320".
 
+**The laptop is part of the measurement.** If something else uses the processor
+during a match, the engines look less far in the same time, and the result says
+less. Such a match is called **disturbed**, and it is played again. Losses on
+time do not show it reliably. On one disturbed evening Tal's slowest block of 20
+games was 55% slower than its fastest, and Tal lost no game on time. So the
+newest plan also looks at the speed: how many positions per second the
+unchanged side looked at, in every block of 20 games.
+
+**A loss on time has two very different causes,** and one number tells them
+apart: how much time was left when the program began the move. With plenty left,
+something held the program up, for example a busy laptop or a bug. With hardly
+any left, the program had spent its time badly earlier in the game.
+
+**Measuring something weaker than the measuring stick.** The play page
+(`PLAYING.md`) has four levels at which Tal is weakened on purpose. What Elo do
+they have? Stockfish's dial cannot be set below 1320, and some of the levels may
+be far weaker. If a level loses nearly every game there, the score says only
+"much weaker": in 200 games, 2 wins instead of 1 change the result by about 120
+Elo. So the plan lets each level play the next one down, and only the upper end
+plays Stockfish. The gaps are added up, like measuring a deep well with several
+sticks tied together. Every knot adds some error, so the margin grows: margins
+of 30 and 40 make 50 (the root of the sum of the squares). The plan is at the end
+of `matches/README.md`. No level has played yet (as of 24 December 2026).
+
 ## 10. The v0.2 candidates (`search.rs`, `see.rs`)
 
 **Status on 24 December 2026: two of the five techniques below have passed their
@@ -453,6 +477,15 @@ are thrown out when the games are joined.
 One limit remains. The test openings are ordinary openings, so Tal's training
 games also reach positions that come *after* them. Those are not blocked.
 
+**Why some older positions are left out.** A game is a draw after 50 moves by
+each side without a capture or a pawn move. Stockfish knows how far that count
+has come, and moves its scores towards 0 as the draw comes near. The network
+sees only the board. To it, the same board would then have two different right
+answers. So since 24 December 2026 Stockfish is always told that the count is 0.
+From the batches made before, `tal-data pool` leaves out the positions in which
+the count had reached 40 half-moves: nearly 4% of the 12.6 million positions in
+them.
+
 **Manifests.** Next to every data file lies a **manifest**, a note that says how
 the file was made: program, settings, seed, what was left out and why. It also
 holds a **checksum**, a number worked out from the whole file. If anything in
@@ -515,6 +548,17 @@ computer. So `tal-train export` rounds the weights and writes them into a file
 of 197,420 bytes. `tal-train check-net` then scores the validation set in both
 ways. That shows whether the engine really uses the network that was trained,
 and what the rounding costs. `PLAYING.md` says how to load such a file.
+
+**The same network in half the bytes.** The file also has a small form. One byte
+can hold a whole number from -128 to 127, and nearly all numbers of the network
+are that small. So the small form spends one byte on each of them instead of
+two. The few that do not fit, 392 in Tal's first network, get a mark in their
+place and stand in full in a list at the end. The weights for inputs that can
+never be on, a pawn on the first or the last rank, are not stored at all. Nothing
+is rounded a second time, so it is the same network and Tal plays the same
+moves. For the first network the small file has 95,420 bytes instead of 197,420.
+`tal-train shrink` makes it and checks every number. So far only the play page
+uses it.
 
 Everything can be repeated. The same positions, settings and seed give the same
 network, byte for byte, even if the training was interrupted on the way.
@@ -589,6 +633,30 @@ Three things it is not:
   the questions.
 - **The judge is not perfect.** At a fixed depth, Stockfish is wrong now and then.
   So a single case needs a second look.
+
+## 16. Testing the tests
+
+The project's full check runs about 900 tests. A test that passes says little
+until somebody has seen it fail. On 24 December 2026 every finished piece of
+work went to a second reader whose only job was to break it. Two lessons came
+out of that.
+
+**A test is only worth something if it can fail.** To find out, put a mistake
+into the code on purpose and see whether a test complains. If none does, the
+rule is not tested, however many tests there are. The scripts for the next
+search steps had 19 tests. A second reader took six of the scripts' own checks
+out on purpose, all six at once. One of them: the scripts no longer looked
+whether the network was the right file. All 19 tests still passed. Now there are
+28 tests, and each of 18 such mistakes is noticed by one of them.
+
+**A check must not use the code that it checks.** If you copy a phone number
+wrongly and then compare it with your own copy, it looks right. You have to look
+at the original again. `tal-train check-net` compares a network file with the
+numbers that came out of the training. For some hours it read the file with the
+engine's own reader, which takes the numbers in the same order as the writer.
+The second reader broke that order on purpose, and all 8 tests still passed:
+writer and reader were wrong in the same way. Now `check-net` reads the bytes
+by itself, and 6 of its 9 tests fail when the order is broken.
 
 ## What Tal does not have yet
 
