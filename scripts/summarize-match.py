@@ -17,6 +17,11 @@ The numbers:
 * clock before that move = for a loss on time, how much time that side had left
   when it began the move that came too late. summary.json has it in thousandths
   of a second (clock_before_move_ms). null means that the saved game does not say.
+* interruptions = how often the match was carried on after it had been cut off.
+* games_apart   = how far our count of the games and the referee's are apart: the
+  differences in wins, draws and losses added up. 0 if they agree. null if the
+  referee printed no count. The plan in matches/README.md needs these two if a
+  test says PASS and the two counts do not agree.
 """
 
 import json
@@ -378,9 +383,11 @@ def main():
     # The referee's own final report, copied word for word, and a cross-check:
     # our count from the saved games must equal the referee's count.
     log = folder / "log.txt"
-    agrees = None
+    agrees = interruptions = games_apart = None
     if log.exists():
         text = log.read_text(errors="replace")
+        # scripts/run-match.sh writes such a line whenever it carries on.
+        interruptions = len(re.findall(r"^=== resuming ", text, re.MULTILINE))
         if conf.get("SPRT"):
             sprt = sprt_verdict(text, played >= expected_games)
             summary["sprt"] = sprt
@@ -407,7 +414,9 @@ def main():
             lines += ["## fastchess's own final report (copied as printed)", "", "```", block, "```", ""]
         totals = referee_totals(text)
         if totals is not None:
-            agrees = totals == {"games": played, "wins": wins, "losses": losses, "draws": draws}
+            ours = {"games": played, "wins": wins, "losses": losses, "draws": draws}
+            agrees = totals == ours
+            games_apart = sum(abs(totals[kind] - ours[kind]) for kind in ("wins", "draws", "losses"))
             if agrees:
                 lines.append("Cross-check: the count from the saved games matches the referee's count.")
             else:
@@ -415,7 +424,9 @@ def main():
                     f"**CROSS-CHECK FAILED**: the saved games give {wins} wins, {draws} draws, "
                     f"{losses} losses from {played} games, but the referee reported "
                     f"{totals['wins']} wins, {totals['draws']} draws, {totals['losses']} losses "
-                    f"from {totals['games']} games. Do not trust this result until explained."
+                    f"from {totals['games']} games. Do not trust this result until explained. "
+                    f"The two counts are {games_apart} game(s) apart, and the match was carried on "
+                    f"{interruptions} time(s) after it had been cut off."
                 )
             lines.append("")
 
@@ -442,6 +453,8 @@ def main():
             lines.append("None.")
         lines.append("")
     summary["matches_referee_count"] = agrees
+    summary["games_apart"] = games_apart
+    summary["interruptions"] = interruptions
 
     (folder / "summary.md").write_text("\n".join(lines))
     (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
