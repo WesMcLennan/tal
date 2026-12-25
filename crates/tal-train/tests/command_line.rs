@@ -1337,6 +1337,7 @@ fn a_pool_of_self_play_is_divided_where_its_manifest_says() {
         seed: 1,
         blocklist: folder.path("list.bin"),
         validation_files: 1,
+        counter_limit: None,
         pile_size: pool::PILE_SIZE,
     };
     pool::run(&names.map(|name| folder.path(name)), &settings).unwrap();

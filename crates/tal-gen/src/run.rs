@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tal_core::types::Color;
 use tal_data::blocklist::BlockList;
 use tal_data::console;
 use tal_data::openings::load_list;
@@ -29,7 +30,7 @@ use crate::label::LabelEngine;
 use crate::manifest::Manifest;
 use crate::opening::{draw_opening, game_rng};
 use crate::output::{Output, Paths};
-use crate::player::{Player, SearchPlayer};
+use crate::player::{Player, Players, SearchPlayer};
 use crate::program::Program;
 use crate::totals::{count, GameReport, Totals};
 
@@ -45,6 +46,8 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 struct Plan<'a> {
     settings: &'a Settings,
     evaluation: EvalChoice,
+    /// Mixed games only: what the network's opponent plays with.
+    opponent: Option<EvalChoice>,
     blocklist: BlockList,
 }
 
@@ -56,6 +59,7 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let plan = Plan {
         settings,
         evaluation: EvalChoice::load(settings.net.as_deref())?,
+        opponent: if settings.mixed { Some(EvalChoice::load(None)?) } else { None },
         blocklist: load_blocklist(settings.blocklist.as_deref())?,
     };
     let workers = start_workers(settings)?;
@@ -73,7 +77,8 @@ pub fn selfplay(settings: &Settings) -> Result<String, String> {
     let manifest = Manifest {
         program,
         settings,
-        evaluation: plan.evaluation.description().to_string(),
+        evaluation: plan.evaluation.description(),
+        opponent: plan.opponent.as_ref().map(EvalChoice::description),
         blocklist: &plan.blocklist,
         label_name_line,
         totals: &totals,
@@ -165,21 +170,43 @@ fn play_games(
     }
 }
 
+/// The side that the network has in a mixed game: White in games 0, 2, 4 and so
+/// on, Black in games 1, 3, 5 and so on. So it gets each colour in half of them.
+fn network_side(game_number: u64) -> Color {
+    if game_number % 2 == 0 {
+        Color::White
+    } else {
+        Color::Black
+    }
+}
+
+/// Who plays game number `game_number`. All of them are brand new.
+fn new_players(plan: &Plan, game_number: u64) -> Players {
+    let new_player = |evaluation: &EvalChoice| {
+        SearchPlayer::new(evaluation.evaluator(), plan.settings.nodes, plan.settings.hash_mb)
+    };
+    let player = new_player(&plan.evaluation);
+    match (&plan.opponent, network_side(game_number)) {
+        (None, _) => Players::One(player),
+        (Some(opponent), Color::White) => Players::Two { white: player, black: new_player(opponent) },
+        (Some(opponent), Color::Black) => Players::Two { white: new_player(opponent), black: player },
+    }
+}
+
 /// Plays game number `game_number` from its random opening to its end.
 ///
-/// Its random numbers are its own, its player is brand new, and the label
+/// Its random numbers are its own, its players are brand new, and the label
 /// engine is told to forget what it knows. So nothing can leak in from other
 /// games or from the thread this happens to run on.
 fn play_one(plan: &Plan, game_number: u64, label_engine: Option<&mut LabelEngine>) -> Result<GameReport, String> {
-    let settings = plan.settings;
-    let mut player = SearchPlayer::new(plan.evaluation.evaluator(), settings.nodes, settings.hash_mb);
-    let mut rng = game_rng(settings.seed, game_number);
-    let (opening, refused_openings) = draw_opening(&mut rng, &mut player)?;
+    let mut players = new_players(plan, game_number);
+    let mut rng = game_rng(plan.settings.seed, game_number);
+    let (opening, refused_openings) = draw_opening(&mut rng, &mut players.all())?;
 
     // The game starts with an empty memory, not with whatever the quick
     // searches of the opening left behind.
-    player.forget();
-    let mut played = play_out(opening, &mut player, &plan.blocklist)?;
+    players.forget();
+    let mut played = play_out(opening, &mut players, &plan.blocklist)?;
     let source = match label_engine {
         Some(engine) => {
             played.candidates = engine.relabel(&played.candidates, &mut played.dropped)?;
@@ -194,6 +221,7 @@ fn play_one(plan: &Plan, game_number: u64, label_engine: Option<&mut LabelEngine
     }
     Ok(GameReport {
         ending: played.ending,
+        network_side: plan.opponent.as_ref().map(|_| network_side(game_number)),
         half_moves: played.half_moves,
         records,
         dropped: played.dropped,
@@ -273,6 +301,13 @@ fn summary(settings: &Settings, totals: &Totals, threads: usize, seconds: f64) -
         totals.draws,
         totals.average_half_moves()
     ));
+    if settings.mixed {
+        text.push_str(&format!(
+            "the network's side: won {}, lost {}, drawn {}. That measures no strength: every move had the same \
+             number of positions and no clock, and the openings are random\n",
+            totals.network_wins, totals.network_losses, totals.network_draws
+        ));
+    }
     let endings: Vec<String> = EndReason::ALL
         .iter()
         .map(|&reason| {
@@ -309,6 +344,7 @@ mod tests {
         let record = |score| Record::from_position(&Position::startpos(), score, 1, 5, 2).unwrap();
         Ok(GameReport {
             ending: Ending { reason: EndReason::Repetition, winner: None },
+            network_side: None,
             half_moves: 10,
             records: scores.map(record).to_vec(),
             dropped: Vec::new(),

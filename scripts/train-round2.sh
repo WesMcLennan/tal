@@ -5,6 +5,15 @@
 #   scripts/train-round2.sh <attempt number>
 #   example: scripts/train-round2.sh 2
 #
+# From attempt 3 on, the program that makes the pool (tal-data) has to be named in
+# front of the command, because it must be newer than the usual one:
+#
+#   TAL_R2_DATA_TOOL=data/bin/tal-data-<commit> scripts/train-round2.sh 3
+#
+# The newer one leaves out positions close to the 50-move rule if their scores were
+# lowered because of it (docs/phase2-design.md, section 5.6). The script refuses a
+# program or a pool that is older than this rule.
+#
 # 1. Builds one pool from every finished batch in data/selfplay/. The two
 #    batches that round 1 kept apart (the last two by name, sf8-seed1014 and
 #    sf8-seed1015) are kept apart again, so the validation loss is measured
@@ -37,8 +46,8 @@ case "$N" in '' | *[!0-9]* | 0* | 1) echo "The attempt number must be a whole nu
 # The tools that rebuild attempt 1's pool and network byte for byte.
 DATA_TOOL="${TAL_R2_DATA_TOOL:-data/bin/tal-data-0fd8a81}"
 TRAIN_TOOL="${TAL_R2_TRAIN_TOOL:-data/bin/tal-train-0fd8a81}"
-# Where things are. The TAL_R2_* settings exist so that this script can be
-# tried on a few batches in a scratch folder; a real run uses none of them.
+# Where things are. The other TAL_R2_* settings exist so that this script can be
+# tried on a few batches in a scratch folder; a real run uses none of these.
 BATCHES="${TAL_R2_BATCHES:-data/selfplay}"
 BLOCKLIST="${TAL_R2_BLOCKLIST:-data/blocklist.bin}"
 POOL="${TAL_R2_POOL:-data/pool-r2-a$N.bin}"
@@ -52,6 +61,13 @@ stop() { say "$*"; exit 1; }
 [ -x "$DATA_TOOL" ] || stop "Not found: $DATA_TOOL"
 [ -x "$TRAIN_TOOL" ] || stop "Not found: $TRAIN_TOOL"
 [ -f "$BLOCKLIST" ] || stop "Not found: $BLOCKLIST"
+# An older tal-data would make a pool without the 50-move rule and not say so.
+if [ "$N" -ge 3 ]; then
+    case "$("$DATA_TOOL" pool --help 2>&1)" in
+        *--counter-limit*) ;;
+        *) stop "$DATA_TOOL is too old for attempt $N. It does not know the setting --counter-limit, so positions with wrong scores close to the 50-move rule would stay in the pool. Name a newer one: TAL_R2_DATA_TOOL=data/bin/tal-data-<commit> scripts/train-round2.sh $N" ;;
+    esac
+fi
 if pgrep -x fastchess >/dev/null; then
     stop "Refusing to run: a match (fastchess) is being played. Training would slow both engines down."
 fi
@@ -85,6 +101,10 @@ else
     "$DATA_TOOL" pool --out "$POOL" --seed "$SEED" --blocklist "$BLOCKLIST" --validation-files 2 "${batches[@]}" >"$POOL.log" 2>&1 ||
         stop "The pool could not be built. See $POOL.log"
     grep -qx 'status: VALID' "$POOL.manifest.txt" || stop "The pool's manifest does not say VALID. See $POOL.log"
+fi
+# The pool may have been there already, and an older tal-data may have made it.
+if [ "$N" -ge 3 ] && ! grep -qE '^limit for the 50-move counter: [0-9]+ half-moves' "$POOL.manifest.txt"; then
+    stop "$POOL was made without a limit for the 50-move counter, and attempt $N needs one. Move this file, its manifest and all of $RUNS/r2-a$N-* away, then start again."
 fi
 say "pool: $(grep -E '^Records in the pool' "$POOL.log" 2>/dev/null || echo "see $POOL.manifest.txt")"
 
@@ -158,7 +178,10 @@ for run in $RUN_LIST; do
 done
 echo "  chosen: r2-a$N-$best"
 echo "  pool: $POOL, sha256 $(shasum -a 256 "$POOL" | cut -d' ' -f1)"
-grep -E '^(input files|records in all inputs|records in the pool|validation)' "$POOL.manifest.txt" | sed 's/^/  pool manifest: /' || true
+# Enough lines to see where every record went: what came in, what was dropped and why,
+# what is left ("records"), and how much of that is the validation set.
+grep -E '^(limit for the 50-move counter|input files|records in all inputs|dropped in all, .*|records|validation set.*): ' "$POOL.manifest.txt" |
+    sed 's/^/  pool manifest: /' || true
 echo "  check-net, last lines:"
 tail -6 "$best_dir.check-net.out" | sed 's/^/    /'
 echo "  and both files of the network in the list of big and small files. This prints what belongs there:"

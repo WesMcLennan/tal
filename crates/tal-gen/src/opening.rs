@@ -9,6 +9,12 @@
 //! opening is thrown away, and a new one drawn, if the game is already over
 //! or if a quick search says one side is more than 3 pawns ahead.
 //!
+//! In mixed games two different evaluations meet, and they do not always agree
+//! on what is level. If only one of them were asked, every game would begin
+//! from a position that suits its judgement. So both are asked, each does a
+//! quick search of its own, and an opening is played only if both find it
+//! level. That treats the two alike, whichever of them has White.
+//!
 //! No opening file is ever read here. The openings Tal is tested on must
 //! never become training data.
 
@@ -73,14 +79,14 @@ pub fn game_rng(seed: u64, game_number: u64) -> Rng {
 }
 
 /// Draws openings until one is good enough to play from. Also returns why the
-/// earlier ones were thrown away. `judge` does the quick search, each time
-/// with an empty memory, so an opening is judged the same way whatever was
-/// refused before it.
-pub fn draw_opening(rng: &mut Rng, judge: &mut dyn Player) -> Result<(Game, Vec<Refusal>), String> {
+/// earlier ones were thrown away. The `judges` are everybody who will play the
+/// game. Each does the quick search, always with an empty memory, so an opening
+/// is judged the same way whatever was refused before it.
+pub fn draw_opening(rng: &mut Rng, judges: &mut [&mut dyn Player]) -> Result<(Game, Vec<Refusal>), String> {
     let mut refused = Vec::new();
     while refused.len() < MAX_TRIES {
         let game = random_moves(rng)?;
-        match problem_with(&game, judge)? {
+        match problem_with(&game, judges)? {
             None => return Ok((game, refused)),
             Some(refusal) => refused.push(refusal),
         }
@@ -113,20 +119,24 @@ fn random_moves(rng: &mut Rng) -> Result<Game, String> {
     Ok(game)
 }
 
-/// What is wrong with this opening, or `None` if it can be played.
-fn problem_with(game: &Game, judge: &mut dyn Player) -> Result<Option<Refusal>, String> {
+/// What is wrong with this opening, or `None` if it can be played. One judge
+/// who finds something wrong with it is enough.
+fn problem_with(game: &Game, judges: &mut [&mut dyn Player]) -> Result<Option<Refusal>, String> {
     if game.status() != GameStatus::Ongoing {
         return Ok(Some(Refusal::GameOver));
     }
-    judge.forget();
-    let thought = judge.think(game)?;
-    if thought.depth == 0 {
-        return Ok(Some(Refusal::SearchTooShort));
+    for judge in judges {
+        judge.forget();
+        let thought = judge.think(game)?;
+        if thought.depth == 0 {
+            return Ok(Some(Refusal::SearchTooShort));
+        }
+        match thought.score {
+            Score::Centipawns(cp) if (-OPENING_LIMIT..=OPENING_LIMIT).contains(&cp) => {}
+            Score::Centipawns(_) | Score::Mate(_) => return Ok(Some(Refusal::BeyondLimit)),
+        }
     }
-    match thought.score {
-        Score::Centipawns(cp) if (-OPENING_LIMIT..=OPENING_LIMIT).contains(&cp) => Ok(None),
-        Score::Centipawns(_) | Score::Mate(_) => Ok(Some(Refusal::BeyondLimit)),
-    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -169,7 +179,7 @@ mod tests {
     }
 
     fn verdict(answer: (Score, u32)) -> Option<Refusal> {
-        problem_with(&Game::startpos(), &mut ScriptedJudge::new(&[answer])).unwrap()
+        problem_with(&Game::startpos(), &mut [&mut ScriptedJudge::new(&[answer])]).unwrap()
     }
 
     #[test]
@@ -199,15 +209,38 @@ mod tests {
             }
             // The script is empty: asking the judge anything would fail.
             let mut judge = ScriptedJudge::new(&[]);
-            assert_eq!(problem_with(&game, &mut judge).unwrap(), Some(Refusal::GameOver), "{moves}");
+            assert_eq!(problem_with(&game, &mut [&mut judge]).unwrap(), Some(Refusal::GameOver), "{moves}");
         }
+    }
+
+    #[test]
+    fn of_two_judges_each_can_refuse_an_opening() {
+        let verdict = |first, second| {
+            let (mut one, mut two) = (ScriptedJudge::new(&[first]), ScriptedJudge::new(&[second]));
+            problem_with(&Game::startpos(), &mut [&mut one, &mut two]).unwrap()
+        };
+        let too_short = (Score::Centipawns(0), 0);
+        assert_eq!(verdict(cp(300), cp(-300)), None);
+        for (bad, refusal) in [(cp(301), Refusal::BeyondLimit), (too_short, Refusal::SearchTooShort)] {
+            assert_eq!(verdict(bad, cp(0)), Some(refusal));
+            assert_eq!(verdict(cp(0), bad), Some(refusal));
+        }
+
+        // The opening that is played is one that both have seen and accepted.
+        let mut one = ScriptedJudge::new(&[cp(0), cp(999), cp(1)]);
+        let mut two = ScriptedJudge::new(&[cp(999), cp(2)]);
+        let (game, refused) = draw_opening(&mut Rng::new(1), &mut [&mut one, &mut two]).unwrap();
+        assert_eq!(refused, [Refusal::BeyondLimit; 2]);
+        let played = Some(game.position().to_fen());
+        assert_eq!((one.shown.last(), two.shown.last()), (played.as_ref(), played.as_ref()));
+        assert_eq!((one.shown.len(), two.shown.len()), (3, 2));
     }
 
     #[test]
     fn refused_openings_are_redrawn_until_one_is_good() {
         // The judge dislikes the first three. The fourth must be returned.
         let mut judge = ScriptedJudge::new(&[cp(301), (Score::Mate(-1), 5), (Score::Centipawns(7), 0), cp(-300)]);
-        let (game, refused) = draw_opening(&mut Rng::new(1), &mut judge).unwrap();
+        let (game, refused) = draw_opening(&mut Rng::new(1), &mut [&mut judge]).unwrap();
         assert_eq!(refused, [Refusal::BeyondLimit, Refusal::BeyondLimit, Refusal::SearchTooShort]);
         assert_eq!(judge.shown.len(), 4);
         assert_eq!(game.position().to_fen(), judge.shown[3]);
@@ -222,7 +255,7 @@ mod tests {
     #[test]
     fn giving_up_is_an_error_not_an_endless_loop() {
         let mut judge = ScriptedJudge::new(&vec![cp(9_999); MAX_TRIES + 1]);
-        let problem = draw_opening(&mut Rng::new(1), &mut judge).err().unwrap();
+        let problem = draw_opening(&mut Rng::new(1), &mut [&mut judge]).err().unwrap();
         assert!(problem.contains("--nodes"), "{problem}");
         assert_eq!(judge.shown.len(), MAX_TRIES);
     }
@@ -277,7 +310,7 @@ mod tests {
         let mut refused_in_all = 0;
         for game_number in 0..40 {
             let mut judge = SearchPlayer::new(AnyEval::Pst(PstEval::new()), 2_000, 1);
-            let (game, refused) = draw_opening(&mut game_rng(3, game_number), &mut judge).unwrap();
+            let (game, refused) = draw_opening(&mut game_rng(3, game_number), &mut [&mut judge]).unwrap();
             refused_in_all += refused.len();
             assert_eq!(game.past_hashes().len(), 8);
             assert_eq!(game.status(), GameStatus::Ongoing);
