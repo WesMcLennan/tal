@@ -1,0 +1,60 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Engine on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release -p tal
+      - run: cargo test --release -p tal-core
+      - name: The oldest Rust that should work
+        run: |
+          rustup toolchain install 1.89 --profile minimal
+          cargo +1.89 check -p tal --target-dir target/oldest
+      - name: The search visits the same positions as on a Mac
+        run: |
+          target/release/tal bench | tee bench.txt
+          grep -qx "total 236965677 nodes" bench.txt
+
+  windows:
+    name: Engine on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: cargo build --release -p tal
+      - name: The search visits the same positions as on a Mac
+        shell: bash
+        run: |
+          target/release/tal.exe bench | tr -d '\r' | tee bench.txt
+          grep -qx "total 236965677 nodes" bench.txt
+
+  macos:
+    name: Everything on macOS
+    # Mac runners are free for public repositories only.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup target add wasm32-unknown-unknown
+      - run: scripts/check.sh
