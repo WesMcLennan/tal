@@ -301,7 +301,8 @@ impl Network {
     }
 
     /// Writes the network as a `.talnet` file, in the form it is in. `from_bytes`
-    /// reads back exactly the same network.
+    /// reads back exactly the same network. (The small form does not write the
+    /// rows that no position can use. In a network of that form they are zero.)
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(FILE_BYTES);
         out.extend_from_slice(&self.file_form.magic());

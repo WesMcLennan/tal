@@ -200,9 +200,9 @@ one. It holds the same network. Nothing is rounded.
 `Network::from_bytes` rejects: a wrong text, a wrong length, any header number it
 does not expect, a wrong checksum, and any network that fails 3.6. In a small
 file, the list must also have exactly as many numbers as there are marks, and it
-must not hold a number that fits into one byte. So there is only one right small
-file for a network, and nothing in a file is ever ignored. Reading and writing
-both live in `nnue.rs`. The tests are there and in
+must not hold a number from -127 to 127, because those belong into one byte. So
+there is only one right small file for a network, and nothing in a file is ever
+ignored. Reading and writing both live in `nnue.rs`. The tests are there and in
 `crates/tal-core/tests/net_file.rs`.
 
 **Which file was loaded?** The two files of one network have different checksums.
