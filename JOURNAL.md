@@ -459,3 +459,10 @@ only goes somewhere when a reader presses it. The rule now knows the difference.
 **Tests.** Two new ones: the slider sets the level, shows its name and is remembered with
 the game, and a new game in the middle of a game needs its second press.
 
+**Online.** The page now has an address: <https://wesmclennan.github.io/tal/>. GitHub
+builds it from the source whenever something the page is made of changes, and serves
+the one file. The first build there took 25 seconds. The file came out 136 bytes
+smaller than the one built on the Mac, because the compiler for Linux and the one for
+the Mac do not produce the same WebAssembly down to the byte. A move played on the
+online page got its answer, and the slider, undo, flip and the two presses for a new
+game did what they do at home.
