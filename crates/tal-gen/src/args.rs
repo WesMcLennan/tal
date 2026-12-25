@@ -19,7 +19,7 @@ pub const DEFAULT_HASH_MB: u64 = 16;
 pub const DEFAULT_LABEL_TIMEOUT: u64 = 60;
 
 /// The flags that are followed by a value.
-const FLAGS_WITH_VALUE: [&str; 11] = [
+const FLAGS_WITH_VALUE: [&str; 12] = [
     "--out",
     "--games",
     "--seed",
@@ -28,6 +28,7 @@ const FLAGS_WITH_VALUE: [&str; 11] = [
     "--threads",
     "--hash",
     "--net",
+    "--opponent",
     "--label-engine",
     "--label-depth",
     "--label-timeout",
@@ -61,6 +62,9 @@ pub struct Settings {
     pub hash_mb: usize,
     /// A network to evaluate with, instead of the hand-typed evaluation.
     pub net: Option<PathBuf>,
+    /// Mixed games: the network plays only one side of every game, and the
+    /// hand-typed evaluation the other. Never without a network.
+    pub mixed: bool,
     /// Another engine to score the saved positions, if any.
     pub label: Option<LabelSettings>,
 }
@@ -117,8 +121,21 @@ fn read_settings(args: &[String]) -> Result<Settings, String> {
         threads: number_or(&flags, "--threads", 1..=256, DEFAULT_THREADS)? as usize,
         hash_mb: number_or(&flags, "--hash", 1..=1024, DEFAULT_HASH_MB)? as usize,
         net: flags.get("--net").map(PathBuf::from),
+        mixed: wants_mixed_games(&flags)?,
         label: read_label_settings(&flags)?,
     })
+}
+
+/// Whether the network gets the hand-typed evaluation as its opponent.
+fn wants_mixed_games(flags: &BTreeMap<String, String>) -> Result<bool, String> {
+    let Some(opponent) = flags.get("--opponent") else { return Ok(false) };
+    if opponent != "hand-typed" {
+        return Err(format!("the only opponent there is for --opponent is 'hand-typed', got '{opponent}'"));
+    }
+    if !flags.contains_key("--net") {
+        return Err(String::from("--opponent only makes sense together with --net"));
+    }
+    Ok(true)
 }
 
 fn read_label_settings(flags: &BTreeMap<String, String>) -> Result<Option<LabelSettings>, String> {
@@ -241,6 +258,16 @@ SETTINGS THAT HAVE A DEFAULT
                         Part of the settings: changing it changes the games.
   --net <file>          Evaluate with this network (.talnet file). Default:
                         the hand-typed evaluation.
+  --opponent hand-typed
+                        Mixed games: the network plays only one side, and the
+                        hand-typed evaluation plays the other. The network has
+                        White in the first game, Black in the second, White in
+                        the third and so on. Each side has a memory of its own
+                        (--hash megabytes each). An opening is played only if
+                        both sides find it level. Without --label-engine, the
+                        scores come from both evaluations: each is that of the
+                        side to move. Must be given with --net.
+                        Default: the network plays both sides.
 
 SCORES FROM ANOTHER ENGINE (called a label engine)
   --label-engine <program>
@@ -289,6 +316,10 @@ EXAMPLES
   tal-gen selfplay --out data/labelled-2.bin --games 1000 --seed 2 \\
       --blocklist data/blocklist.bin --threads 5 \\
       --label-engine stockfish --label-depth 8
+
+  tal-gen selfplay --out data/mixed-3.bin --games 1000 --seed 3 \\
+      --blocklist data/blocklist.bin --threads 5 \\
+      --net nets/tal-r1-a1.talnet --opponent hand-typed
 "
     )
 }
@@ -328,6 +359,7 @@ mod tests {
             threads: 1,
             hash_mb: 16,
             net: None,
+            mixed: false,
             label: None,
         };
         assert_eq!(settings(MINIMAL), expected);
@@ -336,8 +368,8 @@ mod tests {
     #[test]
     fn every_setting_is_read_in_any_order() {
         let read = settings(
-            "selfplay --net n.talnet --label-timeout 9 --hash 32 --label-depth 12 --threads 3 --nodes 800 \
-             --label-engine stockfish --blocklist b.bin --seed 0 --games 2 --out c",
+            "selfplay --opponent hand-typed --net n.talnet --label-timeout 9 --hash 32 --label-depth 12 \
+             --threads 3 --nodes 800 --label-engine stockfish --blocklist b.bin --seed 0 --games 2 --out c",
         );
         let expected = Settings {
             out: PathBuf::from("c"),
@@ -348,6 +380,7 @@ mod tests {
             threads: 3,
             hash_mb: 32,
             net: Some(PathBuf::from("n.talnet")),
+            mixed: true,
             label: Some(LabelSettings {
                 program: String::from("stockfish"),
                 depth: 12,
@@ -355,6 +388,21 @@ mod tests {
             }),
         };
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn an_opponent_is_only_for_a_network() {
+        assert!(!settings(&format!("{MINIMAL} --net n.talnet")).mixed);
+        assert!(settings(&format!("{MINIMAL} --net n.talnet --opponent hand-typed")).mixed);
+        for (extra, clue) in [
+            // The hand-typed evaluation would play itself, as it does anyway.
+            ("--opponent hand-typed", "together with --net"),
+            ("--net n.talnet --opponent other.talnet", "'hand-typed', got 'other.talnet'"),
+            ("--net n.talnet --opponent", "--opponent needs a value"),
+        ] {
+            let found = problem(&format!("{MINIMAL} {extra}"));
+            assert!(found.contains(clue), "'{extra}' gave: {found}");
+        }
     }
 
     #[test]
@@ -441,7 +489,7 @@ mod tests {
         // A backslash at the end of a line means that the command goes on.
         let examples = examples.replace("\\\n", " ");
         let commands: Vec<&str> = examples.lines().filter(|line| !line.is_empty()).collect();
-        assert_eq!(commands.len(), 2);
+        assert_eq!(commands.len(), 3);
         for command in commands {
             let arguments = command.trim().strip_prefix("tal-gen ").unwrap();
             assert!(settings(arguments).blocklist.is_some(), "{command}");

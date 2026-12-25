@@ -10,9 +10,12 @@
 use std::fs;
 use std::path::Path;
 
+use tal_core::movegen::legal_moves;
 use tal_core::nnue::checksum;
+use tal_core::position::Position;
 use tal_data::manifest::{bare_name, beside};
-use tal_data::record::{Record, RECORD_BYTES};
+use tal_data::record::{Record, RECORD_BYTES, SOURCE_STOCKFISH_LABELLED};
+use tal_data::rng::Rng;
 
 const REAL_MANIFEST: &str = "\
 # How this file of training positions was made. Written by tal-gen.
@@ -126,10 +129,50 @@ pub fn newer(manifest: &str) -> String {
     text
 }
 
+/// The same manifest as tal-gen writes it since the evening of 24 December 2026.
+/// Since then Stockfish is always told that the 50-move counter is 0.
+pub fn told_0(manifest: &str) -> String {
+    let old = "label_hash_mb = 16\n";
+    assert_eq!(manifest.matches(old).count(), 1);
+    let rule = "label_half_move_counter = always 0 (the 50-move counter that the label engine was told)";
+    manifest.replace(old, &format!("{old}{rule}\n"))
+}
+
 /// Writes a batch: the records, and a manifest that fits them.
 pub fn write_batch(path: &Path, seed: u64, records: &[Record]) {
     let data: Vec<u8> = records.iter().flat_map(|record| record.to_bytes()).collect();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, &data).unwrap();
     fs::write(beside(path), manifest(&bare_name(path), seed, &data)).unwrap();
+}
+
+/// Random games from an endgame in which no pawn can move at first, so that many
+/// half-moves go by without a capture or a pawn move. Three of four positions
+/// are saved. Answers with their records, and with the number that the pool
+/// should go by: the half-moves since the first saved position after the last
+/// capture or pawn move. Here it is found with the real 50-move counter.
+pub fn long_games(seed: u64) -> (Vec<Record>, Vec<u32>) {
+    let mut rng = Rng::new(seed);
+    let (mut records, mut counts) = (Vec::new(), Vec::new());
+    for _ in 0..12 {
+        let mut pos = Position::from_fen("4k2r/8/8/p1p1p2p/P1P1P2P/8/8/R3K3 w Qk - 0 30").unwrap();
+        // How far the game has come, and where it was when the count began.
+        let (mut half_moves, mut began) = (0, 0);
+        while !legal_moves(&pos).is_empty() && pos.halfmove_clock() < 100 {
+            let real = u32::from(pos.halfmove_clock());
+            // The count began before `began` only if positions were not saved.
+            began = began.max(half_moves - real);
+            if rng.below(4) > 0 {
+                let score = rng.below(501) as i32 - 250;
+                records.push(Record::from_position(&pos, score, 1, 8, SOURCE_STOCKFISH_LABELLED).unwrap());
+                counts.push(half_moves - began);
+            } else if began == half_moves {
+                began += 1;
+            }
+            let moves = legal_moves(&pos);
+            pos = pos.play(moves.get(rng.below(moves.len() as u64) as usize)).unwrap();
+            half_moves += 1;
+        }
+    }
+    (records, counts)
 }

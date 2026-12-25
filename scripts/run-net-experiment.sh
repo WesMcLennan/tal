@@ -107,7 +107,7 @@ $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
         # two can do anything. So both are tried again.
         until git add "$conf" &&
             git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; do
+                -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>" -- "$conf"; do
             tries=$((tries + 1))
             [ "$tries" -lt 5 ] || stop "could not commit $conf"
             sleep 5

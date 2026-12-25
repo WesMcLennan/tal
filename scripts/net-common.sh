@@ -37,8 +37,9 @@ NET_SHA="4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0"
 ALL_SWITCHES="UseNullMove UseLateMoveReductions UseReverseFutility UseAspiration UseSee"
 JOIN_ID="v0.2-net-join"
 JOIN_SWITCHES="UseNullMove UseLateMoveReductions"
-# The two versions of Tal that play the join. They keep these names in every
-# later match.
+# The two versions of Tal that play the join. They keep these names in the
+# candidate's ladder and in the pair at 2200. In round 2 a player is called after
+# its network instead (scripts/run-net-round2.sh).
 NAME_WITH="Tal-net-with-nullmove-lmr"
 NAME_WITHOUT="Tal-net-without-nullmove-lmr"
 
@@ -149,7 +150,7 @@ $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
     while ! in_git "$conf"; do
         if git add "$conf" &&
             git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; then
+                -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>" -- "$conf"; then
             break
         fi
         tries=$((tries + 1))

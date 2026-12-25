@@ -1704,6 +1704,10 @@ const KEPT_ROW: Row = (1, PLANNED_NETWORK, PLANNED_NETWORK_SHA256, "0.00584 / 0.
 /// The loss of a new network has to be lower than that of attempt 1. This is.
 const NEW_ROW: Row = (2, NEW_NETWORK, MATERIAL_SHA256, "0.00550 / 0.01500");
 
+/// What `run-net-round2.sh` says if it cannot read the loss in the row of attempt 2.
+const CANNOT_READ_THE_LOSS: &str = "Refusing to run: the validation loss in the row of attempt 2 in nets/README.md does not read like \
+                                    0.00584 / 0.01516, so nobody can tell whether the network may play by the loss rule.";
+
 /// Writes and commits the list of networks, with the columns of the real one.
 fn list_networks(project: &Project, rows: &[Row]) {
     let real = fs::read_to_string(in_real_project("nets/README.md")).unwrap();
@@ -1793,6 +1797,9 @@ fn verdict_of_attempt_2(project: &Project) -> String {
     project.read("results/net-a2-verdict.txt")
 }
 
+/// Stockfish is replaced by another version.
+const ANOTHER_STOCKFISH: &str = "echo '# another version' >>tools/bin/stockfish";
+
 #[test]
 fn a_new_network_plays_the_kept_one_as_the_plan_says() {
     let project = ready_for_attempt_2(End::Pass);
@@ -1801,14 +1808,20 @@ fn a_new_network_plays_the_kept_one_as_the_plan_says() {
     play_parts(&project, &["ladder"]);
     make_up_attempt_2(&project, 2400);
     // The side with the kept network loses on time. That is a loss like any other,
-    // and is written down.
+    // and is written down: each of them is a win for the new network.
     lose_by(&project, "net-a2-trial", 2, "time forfeit", 1);
     lose_by(&project, "net-a2-sprt", 2, "time forfeit", 2);
-    // In one drawn game a clock ran out as well. That was nobody's loss.
+    lose_by(&project, "net-a2-confirm", 2, "time forfeit", 12);
+    // In one drawn game a clock ran out as well. That was nobody's loss. And one
+    // more game was lost on time as the test stopped. The other game of its pair
+    // was not over, so it did not count, and it was nobody's win.
     let draw = |ending: &str| format!("[Result \"1/2-1/2\"]\n[Termination \"{ending}\"]");
+    let half_a_pair = "[Event \"?\"]\n[Round \"151\"]\n[White \"Tal-net-a1\"]\n[Black \"Tal-handtyped\"]\n\
+                       [Result \"1-0\"]\n[Termination \"time forfeit\"]\n\n1. e4 {book} 1-0\n\n";
     let games = project.read("tools/net-a2-sprt.pgn");
     assert!(games.contains(&draw("normal")));
-    project.write("tools/net-a2-sprt.pgn", games.replacen(&draw("normal"), &draw("time forfeit"), 1).as_bytes());
+    let games = games.replacen(&draw("normal"), &draw("time forfeit"), 1) + half_a_pair;
+    project.write("tools/net-a2-sprt.pgn", games.as_bytes());
     let log = play_attempt(&project, &["2"], 0);
 
     // The four matches, with the settings of the plan, saved before the first game.
@@ -1849,29 +1862,34 @@ fn a_new_network_plays_the_kept_one_as_the_plan_says() {
         "Attempt 2: nets/tal-r2-a2.talnet against the kept network, nets/tal-r1-a1.talnet (attempt 1).",
         "Both sides have the search of the candidate. Switches that are on: UseNullMove UseLateMoveReductions.",
         "trial finished: 20 of 20 games, crashes or illegal moves: 0, losses on time: 1 (1 by Tal-net-a1), count agrees with referee: True",
-        "test finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 3 (2 by Tal-net-a1, \
+        "test finished: PASS after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 4 (3 by Tal-net-a1, \
          1 by unknown), count agrees with referee: True",
         "Kept: attempt 2 of 2 listed in nets/README.md. Playing the two confirmation matches.",
-        &format!("confirmation finished: 400 of 400 games, score 0.625, Elo +88.7 (95% interval +59.2 to +119.6), {CLEAN}"),
+        "confirmation finished: 400 of 400 games, score 0.625, Elo +88.7 (95% interval +59.2 to +119.6), crashes or illegal \
+         moves: 0, losses on time: 12 (12 by Tal-net-a1), count agrees with referee: True",
         claim,
         &format!("outside check finished: scored 0.55 in 200 games, {CLEAN}"),
         &format!("outside check: {measured}"),
         "network attempt 2 complete",
     ];
     assert_eq!(without_times(&log), expected);
-    // The verdict, in the words of round 1.
+    // The verdict, in the words of round 1. Beside the Elo figure it also says how
+    // many of the wins were losses on time by the other side.
     let verdict = format!(
         "KEPT: the test said PASS and was clean (attempt 2 of 2 listed in nets/README.md; at a 5% error rate about one useless \
          network in twenty passes). Losses on time by the other side, which counted as wins: 2.\n\
-         CONFIRMATION: Elo +88.7 (95% interval +59.2 to +119.6), 400 of 400 games. {claim}\n\
+         CONFIRMATION: Elo +88.7 (95% interval +59.2 to +119.6), 400 of 400 games. Losses on time by the other side, which \
+         counted as wins: 12. {claim}\n\
          OUTSIDE CHECK: {measured}\n"
     );
     assert_eq!(verdict_of_attempt_2(&project), verdict);
 
     // Asked again, it plays nothing and says the same. That still holds after the
-    // new network has played somewhere else.
+    // new network has played somewhere else, and after Stockfish has changed and the
+    // openings are gone: there is no game left to play with them.
     project.settle("later", "builds/tal", &format!("option.EvalFile={NEW_NETWORK}"), "");
     assert_eq!(project.play("later", "").code, Some(0));
+    shell(&project, &format!("{ANOTHER_STOCKFISH}; rm {OPENINGS}"));
     assert_eq!(without_times(&play_attempt(&project, &["2"], 0)), without_times(&log));
     assert_eq!((matches_played(&project).len(), verdict_of_attempt_2(&project)), (8, verdict));
 }
@@ -1946,13 +1964,15 @@ fn without_a_network_there_is_nothing_to_play() {
         }
     }
 
-    // If the row says something else there, the script does not guess, and the log
-    // says so. It could be the figures of all three training runs, for example.
-    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516", "0.00591 / 0.00577 / 0.00583"] {
+    // If the row says something else there, the script does not guess: it could be
+    // the figures of all three training runs, for example. Then nobody can tell
+    // whether the network may play, so no game is spent on it either. That is a
+    // reason not to go on, and somebody has to put the row right.
+    for other in ["see below", "0.00591, 0.00577, 0.00583 / 0.01516", "0.00591 / 0.00577 / 0.00583", "0,00591 / 0.01516", "0.6 %", ""] {
         list_networks(&project, &[KEPT_ROW, (2, NEW_NETWORK, MATERIAL_SHA256, other)]);
-        let log = play_attempt(&project, &["2", "check"], 0);
-        assert!(log.contains("does not read like 0.00584 / 0.01516, so the loss rule was not checked here."), "{log}");
-        assert!(log.contains("attempt 2 has everything it needs"), "{log}");
+        for args in [&["2"][..], &["2", "check"]] {
+            expect_no_attempt(&project, args, 1, CANNOT_READ_THE_LOSS);
+        }
     }
 
     // If the file has only gone missing, the log does not say that it was never
@@ -2190,7 +2210,8 @@ fn the_outside_check_waits_for_the_last_level_of_the_ladder() {
     assert!(log.contains(&format!("the candidate, with the network of attempt 1, scored 0.5 in the same match ({replay}).")), "{log}");
 }
 
-/// The rule for disturbed matches holds for the outside check as well.
+/// The rule for disturbed matches holds for the outside check as well. What went
+/// wrong in a match that does not count is on record all the same, on both sides.
 #[test]
 fn a_disturbed_outside_check_is_played_once_more() {
     let ready = ready_for_attempt_2(End::Pass);
@@ -2198,9 +2219,22 @@ fn a_disturbed_outside_check_is_played_once_more() {
     play_parts(&ready, &["ladder"]);
     let (outside, replay) = (&outside_match(2200), &format!("{}-replay", outside_match(2200)));
     lose_by(&ready, outside, 2, "time forfeit", 5);
-    make_up_score(&ready, replay, 60, 0);
+    lose_by(&ready, outside, 1, "time forfeit", 3);
+    lose_by(&ready, outside, 1, "abandoned", 2);
+    let in_the_first = "crashes or illegal moves: 2 (2 by Tal-net-a2), losses on time: 8 (5 by Stockfish19-Elo2200, 3 by Tal-net-a2), \
+                        count agrees with referee: True";
 
-    let twice = ready.copy();
+    // The replay breaks off, and then Stockfish changes. What is left of it is not
+    // played with another version.
+    let broken_off = ready.copy();
+    assert!(play_attempt(&broken_off, &["2"], 4).contains("could not play matches/net-a2-vs-sf2200-fast-replay.conf to the end"));
+    shell(&broken_off, ANOTHER_STOCKFISH);
+    let other = format!("tools/bin/stockfish is not the one that results/{} was played with", candidate_match(2200));
+    assert!(play_attempt(&broken_off, &["2"], 1).contains(&other));
+    assert_eq!(matches_played(&broken_off)[5..], [outside.clone(), replay.clone()]);
+
+    make_up_score(&ready, replay, 60, 0);
+    let (twice, too_few) = (ready.copy(), ready.copy());
     let log = play_attempt(&ready, &["2"], 0);
     assert_eq!(matches_played(&ready)[5..], [outside.clone(), replay.clone()]);
     assert_eq!(
@@ -2211,18 +2245,43 @@ fn a_disturbed_outside_check_is_played_once_more() {
     let verdict = verdict_of_attempt_2(&ready);
     let line = verdict.lines().last().unwrap();
     assert!(line.starts_with("OUTSIDE CHECK: scored 0.3 against Stockfish 19 set to 2200 (200 of 200 games);"), "{line}");
-    let end = format!("This is the replay, {replay}. The first match was disturbed: its score of 0.55 decides nothing");
+    let end = format!(
+        "{CLEAN}. This is the replay, {replay}. The first match was disturbed: its score of 0.55 decides nothing. In it: {in_the_first}"
+    );
     assert!(line.ends_with(&end), "{line}");
+    // Asked again, it says the same, also with another Stockfish: there is no game
+    // left to play with it.
+    shell(&ready, ANOTHER_STOCKFISH);
+    assert_eq!(without_times(&play_attempt(&ready, &["2"], 0)), without_times(&log));
+    assert_eq!(verdict_of_attempt_2(&ready), verdict);
 
-    // If that one is disturbed too, there is no result, and the verdict says why.
+    // If that one is disturbed too, there is no result. If not all games were
+    // played, there is none either. The verdict says why, and lists what was played.
     lose_by(&twice, replay, 2, "abandoned", 1);
     let both = format!("{outside} was disturbed, and so was its replay. Neither decides anything, and the cause has to be found.");
-    for _ in 0..2 {
-        let log = play_attempt(&twice, &["2"], 1);
-        assert_eq!(without_times(&log).last(), Some(&format!("Stopping: {both}").as_str()), "{log}");
-        let verdict = verdict_of_attempt_2(&twice);
-        let lines: Vec<_> = verdict.lines().collect();
-        assert_eq!((lines.len(), lines[2]), (3, format!("OUTSIDE CHECK: no result yet: {both}").as_str()), "{verdict}");
+    let listed = format!(
+        "{outside} scored 0.55 in 200 games, {in_the_first}. {replay} scored 0.3 in 200 games, \
+         crashes or illegal moves: 1 (1 by Stockfish19-Elo2200), losses on time: 0, count agrees with referee: True."
+    );
+    make_up(&too_few, outside, "WDL", 150, 0, None);
+    lose_by(&too_few, outside, 1, "illegal move", 1);
+    let not_all = format!(
+        "not all games of {outside} were played, or our count of them does not agree with the referee's. Its score decides \
+         nothing until somebody has looked."
+    );
+    let its_score = format!(
+        "{outside} scored 0.5 in 150 games, crashes or illegal moves: 1 (1 by Tal-net-a2), losses on time: 0, \
+         count agrees with referee: True."
+    );
+    for (project, why, listed) in [(twice, both, listed), (too_few, not_all, its_score)] {
+        for _ in 0..2 {
+            let log = play_attempt(&project, &["2"], 1);
+            assert_eq!(without_times(&log).last(), Some(&format!("Stopping: {why}").as_str()), "{log}");
+            let verdict = verdict_of_attempt_2(&project);
+            let lines: Vec<_> = verdict.lines().collect();
+            assert_eq!((lines.len(), lines[2]), (3, format!("OUTSIDE CHECK: no result yet: {why} {listed}").as_str()), "{verdict}");
+            shell(&project, ANOTHER_STOCKFISH);
+        }
     }
 }
 
@@ -2770,12 +2829,21 @@ fn the_evening_does_not_start_if_something_is_not_in_order() {
         ("echo '# another version' >>tools/bin/stockfish", above, "tools/bin/stockfish is not the one that"),
         ("rm openings/8moves_v3.pgn", above, "Not found: openings/8moves_v3.pgn"),
         ("rm tools/fastchess", above, "/tools/fastchess, the referee."),
-        // A new network that is not in git yet, or not in the list of networks.
+        // A new network that is not in git yet, or not in the list of networks, or
+        // whose loss cannot be read there.
         ("cp nets/material.talnet nets/tal-r2-a2.talnet", above, "nets/tal-r2-a2.talnet must be in git, unchanged"),
         (
             "cp nets/material.talnet nets/tal-r2-a2.talnet; echo '| 1 | the kept one |' >nets/README.md; git add nets; git commit -qm new",
             above,
             "the table in nets/README.md must have a row for attempt 2",
+        ),
+        (
+            &format!(
+                "cp nets/material.talnet {NEW_NETWORK}; echo '| 1 | {PLANNED_NETWORK} | {PLANNED_NETWORK_SHA256} |' >nets/README.md; \
+                 echo '| 2 | {NEW_NETWORK} | {MATERIAL_SHA256} | | | 0.6 % |' >>nets/README.md; git add nets; git commit -qm new"
+            ),
+            above,
+            CANNOT_READ_THE_LOSS,
         ),
         ("echo '# changed' >>matches/slow-sf2000.conf", slow_settings, ""),
         ("git rm -q --cached matches/slow-sf2000.conf; git commit -qm removed", slow_settings, ""),

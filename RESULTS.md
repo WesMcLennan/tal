@@ -41,9 +41,9 @@ the files on 24 December 2026:
   767,260 bytes.
 - 100,912 of the 569,840 bytes of `builds/tal-p2r1` are a table of names
   that is only used for finding faults (measured by removing it from a
-  copy). Most of the rest is not chess: roughly two thirds of the program's
-  code is the Rust language's own library code (worked out from that table
-  of names, so only roughly).
+  copy). Most of the rest is not chess: 70% to 75% of the program's code is
+  the Rust language's own library code (counted in two ways, see
+  `docs/research/small-engines.md` and `docs/size-trials.md`).
 - Load: in every match so far each engine used one processor thread and
   32 MB for its hash table. The time control is given with each match.
 - Size says nothing by itself. Stockfish is far bigger and far stronger.
