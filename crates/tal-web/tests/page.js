@@ -69,7 +69,7 @@ async function everythingStarted() {
 /** Something on the page, such as a button. Also stands in for the window itself. */
 class Thing {
   constructor() {
-    Object.assign(this, { children: [], parent: null, listeners: [], dataset: {}, className: "", words: "", open: false });
+    Object.assign(this, { children: [], parent: null, listeners: [], dataset: {}, attributes: {}, className: "", words: "", open: false });
     this.style = { setProperty(name, value) { this[name] = value; } };
     this.classList = {
       add: (name) => { this.className += " " + name; },
@@ -84,7 +84,8 @@ class Thing {
     this.children.push(...children);
   }
   replaceChildren(...children) { this.textContent = ""; this.append(...children); }
-  setAttribute(name, value) { if (name === "class") this.className = value; }
+  setAttribute(name, value) { if (name === "class") this.className = value; else this.attributes[name] = String(value); }
+  getAttribute(name) { return name === "class" ? this.className : this.attributes[name] ?? null; }
   addEventListener(type, action, first = false) { this.listeners.push({ type, action, first }); }
   is(selector) { return this.className.split(" ").includes(selector.slice(1)); }  // only ".name"
   closest(selector) { return this.is(selector) ? this : this.parent?.closest(selector) ?? null; }
@@ -186,7 +187,7 @@ async function openPage({ hash = "", forAllWindows = makeStorage(), forThisWindo
       getElementById: element,
       createElement: () => new Thing(),
       createElementNS: () => new Thing(),
-      documentElement: { clientWidth: 320 },
+      documentElement: Object.assign(new Thing(), { clientWidth: 320 }),
     },
     addEventListener: (type, action) => window.addEventListener(type, action),
     location: { hash },
@@ -254,6 +255,7 @@ async function openPage({ hash = "", forAllWindows = makeStorage(), forThisWindo
 
   return {
     see, clock, element, threads, mouse, report,
+    document: browser.document,
     pressKey: (key) => report("keydown", element("board"), { key }),
     movesPlayed: () => see("game.moves.map((move) => move.uci).join(' ')"),
     aPieceIsHeld: () => element("board").querySelector(".held") !== null,
@@ -584,6 +586,7 @@ const TESTS = {
     const slider = page.element("level");
     equal(page.see("level"), 1, "the level of a new page");
     equal(Number(slider.value), 1, "where the slider stands on a new page");
+    equal(Number(slider.max), 4, "the last stop of the slider");
     says(page, "level-name", "Easy");
     equal(page.element("level-stops").children.length, 5, "marks under the slider");
     says(page, "level-lowest", "Beginner");
@@ -595,9 +598,17 @@ const TESTS = {
     equal(page.see("level"), 3, "the level while the knob is dragged");
     says(page, "level-name", "Hard");
     says(page, "level-words", "Hard.");
+    equal(slider.getAttribute("aria-valuetext"), "Hard", "the name of the level that a screen reader hears from the slider");
     equal(slider.style["--at"], "0.75", "how far the line is filled");
+    equal(JSON.parse(storage.getItem("tal-play")).level, 3, "the saved level, right after the knob has moved");
     page.report("change", slider);
     equal(page.see("level"), 3, "the level when the knob is let go");
+    // A browser may also report nothing but the end.
+    slider.value = "2";
+    page.report("change", slider);
+    equal(page.see("level"), 2, "the level when only the end is reported");
+    slider.value = "3";
+    page.report("change", slider);
 
     // Something that is no level changes nothing.
     for (const nonsense of ["7", "-1", "x"]) {
@@ -634,18 +645,26 @@ const TESTS = {
     equal(page.movesPlayed(), "e2e4 e7e5", "the game after the first press");
     says(page, "new-game-words", "Give up?");
     equal(black.className.includes("sure"), true, "the pressed button is marked");
+    equal(black.getAttribute("aria-label"), "Give up this game? Press again for a new game as Black.", "the name of the button that waits");
+    equal(black.title, "Give up this game? Press again.", "the tip on the button that waits");
 
     // The other button takes over: only one of the two waits.
     page.report("click", white);
     equal(page.movesPlayed(), "e2e4 e7e5", "the game after a press on the other button");
     equal(black.className.includes("sure"), false, "the first button is calm again");
+    equal(black.getAttribute("aria-label"), "New game as Black", "the name of the first button again");
+    equal(black.title, "New game as Black", "the tip on the first button again");
     equal(white.className.includes("sure"), true, "the second one is marked");
 
-    // Nobody presses again: after a while everything is as before.
-    await page.clock.pass(4100);
+    // Nobody presses again. The button waits for ten seconds: a screen reader needs
+    // some of them just to read the question out. Then everything is as before.
+    await page.clock.pass(8000);
+    says(page, "new-game-words", "Give up?");
+    equal(white.className.includes("sure"), true, "the mark after eight seconds");
+    await page.clock.pass(2100);
     says(page, "new-game-words", "New game");
-    equal(white.className.includes("sure"), false, "the mark after four seconds");
-    equal(page.movesPlayed(), "e2e4 e7e5", "the game after four seconds");
+    equal(white.className.includes("sure"), false, "the mark after ten seconds");
+    equal(page.movesPlayed(), "e2e4 e7e5", "the game after ten seconds");
 
     // Two presses on the same button give up the game.
     page.report("click", black);
@@ -653,6 +672,154 @@ const TESTS = {
     equal(page.movesPlayed(), "", "the moves of the new game");
     equal(page.see("game.playerIsBlack"), true, "the new game is played as Black");
     says(page, "new-game-words", "New game");
+  },
+
+  "a button that waits for its second press stops asking when there is nothing left to give up": async () => {
+    const playing = async () => {
+      const page = await openPage();
+      page.threads[0].says({ ready: true });
+      page.mouse.click("e2");
+      page.mouse.click("e4");
+      await page.talPlays("e7e5");
+      return page;
+    };
+    const waits = (page, button) => page.element("new-game-words").textContent === "Give up?" && button.className.includes("sure");
+
+    // The game ends while the button waits: Tal's answer is checkmate.
+    let page = await playing();
+    let black = page.element("new-black");
+    page.mouse.click("d2");
+    page.mouse.click("d4");
+    page.report("click", black);
+    equal(waits(page, black), true, "the button waits while Tal is thinking");
+    page.see("referee").state = () => "checkmate";
+    await page.talPlays("d7d5");
+    says(page, "status", "Checkmate.");
+    says(page, "new-game-words", "New game");
+    equal(black.className.includes("sure"), false, "the mark when the game is over");
+    equal(black.getAttribute("aria-label"), "New game as Black", "the name of the button when the game is over");
+    // When a game is over, one press is enough.
+    page.report("click", black);
+    equal(page.movesPlayed(), "", "the moves after one press when the game is over");
+    equal(page.see("game.playerIsBlack"), true, "the new game is played as Black");
+    equal(waits(page, black), false, "the button waits after that press");
+
+    // Tal stops working while the button waits.
+    page = await playing();
+    const white = page.element("new-white");
+    page.mouse.click("d2");
+    page.mouse.click("d4");
+    page.report("click", white);
+    equal(waits(page, white), true, "the button waits while Tal is thinking");
+    for (const attempt of [1, 2]) page.threads.at(-1).says({ problem: "it broke" });
+    says(page, "status", "Tal has stopped working.");
+    says(page, "new-game-words", "New game");
+    equal(white.className.includes("sure"), false, "the mark when Tal has stopped");
+    equal(page.element("undo").disabled, true, "undo is switched off when Tal has stopped");
+    page.report("click", white);
+    equal(page.movesPlayed(), "", "the moves after one press when Tal has stopped");
+    says(page, "status", "Your move.");
+
+    // The player takes back the only move while the button waits.
+    page = await playing();
+    black = page.element("new-black");
+    page.report("click", black);
+    equal(waits(page, black), true, "the button waits after the first press");
+    page.report("click", page.element("undo"));
+    equal(page.movesPlayed(), "", "the moves after undo");
+    says(page, "new-game-words", "New game");
+    equal(black.className.includes("sure"), false, "the mark when no move is left to take back");
+  },
+
+  "undo is offered only when there is a move to take back, and a flipped board is remembered": async () => {
+    const storage = makeStorage();
+    const page = await openPage({ forAllWindows: storage });
+    page.threads[0].says({ ready: true });
+    const undo = page.element("undo");
+    equal(undo.disabled, true, "undo is switched off before the first move");
+    page.mouse.click("e2");
+    page.mouse.click("e4");
+    equal(undo.disabled, false, "undo is switched off after the player's move");
+    await page.talPlays("e7e5");
+    page.report("click", undo);
+    equal(page.movesPlayed(), "", "the moves after undo");
+    equal(undo.disabled, true, "undo is switched off when nothing is left to take back");
+
+    page.report("click", page.element("flip"));
+    equal(page.see("flipped"), true, "the board is flipped after a press");
+    equal(page.see("squareInCell(0)"), "h1", "the square at the top left of a flipped board");
+    const next = await openPage({ forAllWindows: storage });
+    equal(next.see("flipped"), true, "the board is flipped on the next page");
+  },
+
+  "Tal is asked at the level that the slider shows": async () => {
+    const page = await openPage();
+    page.threads[0].says({ ready: true });
+    const slider = page.element("level");
+    slider.value = "3";
+    page.report("input", slider);
+    page.mouse.click("e2");
+    page.mouse.click("e4");
+    equal(page.threads[0].questions.at(-1).level, 3, "the level in the question to Tal");
+  },
+
+  "a finger that scrolls the page and starts on the slider leaves the level as it was": async () => {
+    const storage = makeStorage();
+    const page = await openPage({ forAllWindows: storage });
+    const slider = page.element("level");
+    const saved = () => JSON.parse(storage.getItem("tal-play")).level;
+    const finger = (type) => page.report(type, slider, { pointerType: "touch" });
+    // The finger comes down on the right end of the slider. The browser moves the knob
+    // there at once, and only then takes the finger for scrolling the page.
+    finger("pointerdown");
+    slider.value = "4";
+    page.report("input", slider);
+    finger("pointercancel");
+    equal(page.see("level"), 1, "the level after the finger has scrolled the page");
+    equal(Number(slider.value), 1, "where the slider stands after that");
+    says(page, "level-name", "Easy");
+    equal(saved(), 1, "the saved level after that");
+    // Should the browser still report the end of a movement, nothing has moved by then.
+    page.report("change", slider);
+    equal(page.see("level"), 1, "the level after the end was reported");
+
+    // A finger that drags the knob along the line, or taps on the line, chooses a level.
+    finger("pointerdown");
+    slider.value = "3";
+    page.report("input", slider);
+    finger("pointerup");
+    page.report("change", slider);
+    equal(page.see("level"), 3, "the level after a drag along the line");
+    equal(saved(), 3, "the saved level after the drag");
+    // The next finger that scrolls goes back to this level, not to an older one.
+    finger("pointerdown");
+    slider.value = "0";
+    page.report("input", slider);
+    finger("pointercancel");
+    equal(page.see("level"), 3, "the level after a second finger has scrolled the page");
+    equal(saved(), 3, "the saved level after that");
+  },
+
+  "the box for choosing a piece stays inside the window": async () => {
+    for (const [what, windowWidth, boardLeft, boardWidth, boxWidth, expectedLeft] of [
+      // A low window: the board is at the left edge, and the box is wider than the board.
+      ["a low window", 568, 8, 272, 388, 8],
+      ["a wide window, the box over the middle of the board", 1280, 249, 458, 388, 284],
+      ["a narrow window, the board in its middle", 320, 16, 288, 284, 18],
+    ]) {
+      const page = await openPage({ hash: "#fen=" + PAWN_BEFORE_THE_LAST_ROW.replaceAll(" ", "_") });
+      const box = page.element("promotion");
+      // Before it is moved, the browser puts the box in the middle of the window.
+      const inTheMiddle = (windowWidth - boxWidth) / 2;
+      page.document.documentElement.clientWidth = windowWidth;
+      page.element("board").getBoundingClientRect = () => ({ left: boardLeft, top: 8, width: boardWidth, height: boardWidth });
+      box.getBoundingClientRect = () => ({ left: inTheMiddle, top: 60, width: boxWidth, height: 150 });
+      page.mouse.click("a7");
+      page.mouse.click("a8");
+      equal(box.open, true, `the box is open (${what})`);
+      const moved = /^translateX\((-?[0-9.]+)px\)$/.exec(box.style.transform);
+      equal(inTheMiddle + Number(moved?.[1]), expectedLeft, `the left edge of the box (${what})`);
+    }
   },
 
   // ---- Tests: words ----
@@ -674,11 +841,33 @@ const TESTS = {
     }
   },
 
-  "a browser without WebAssembly is told what may be the reason": async () => {
+  "the line about the sizes keeps the name of the network in one piece": async () => {
+    const page = await openPage();
+    says(page, "sizes", "the program", "the network", "(test)", "loads nothing from the internet");
+    equal(page.element("sizes").querySelector(".whole")?.textContent, "(test)", "the piece that is not broken over two lines");
+  },
+
+  "a browser without WebAssembly is told what may be the reason, and is shown nothing that cannot work": async () => {
+    const mark = (page) => page.document.documentElement.className.trim();
     for (const WebAssembly of [undefined, { validate: () => false }]) {
       const page = await openPage({ more: { WebAssembly } });
       says(page, "status", "too old", "WebAssembly", "Lockdown Mode");
+      // The board, the buttons, the slider and the list of moves cannot work there. The
+      // page gets a mark, and its styles leave out whatever is on a page with that mark.
+      equal(mark(page), "no-tal", "the mark on a page that cannot run Tal");
     }
+    equal(mark(await openPage()), "", "the mark on a page that runs Tal");
+    equal(/\.no-tal\s+:is\(([^)]*)\)\s*\{\s*display:\s*none;?\s*\}/.exec(PAGE)?.[1], ".board, .tools, .tal-says, .panel", "what the styles leave out on a page with the mark");
+  },
+
+  // What follows is written in the page itself and not set by its scripts, so the test
+  // reads it there. A screen reader reads out a place marked aria-live="polite" when
+  // its words change, and says nothing about a place marked aria-live="off".
+  "a screen reader hears the question \"Give up?\", and hears the name of the level only once": async () => {
+    const tag = (id) => new RegExp(`<\\w+\\s[^>]*\\bid="${id}"[^>]*>`).exec(PAGE)?.[0] ?? "";
+    const live = (id) => /\saria-live="([a-z]+)"/.exec(tag(id))?.[1] ?? null;
+    equal(live("new-game-words"), "polite", "aria-live of the words that turn into the question");
+    equal(live("level-name"), "off", "aria-live of the name of the level, which the slider says itself");
   },
 };
 

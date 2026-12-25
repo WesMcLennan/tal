@@ -92,7 +92,11 @@
   .logo { flex: none; width: 36px; height: 36px; border-radius: 9px; background: var(--dark-square); }
   .logo .piece { position: static; width: 100%; height: 100%; }
   h1 { margin: 0; font: 400 40px/1 var(--display); letter-spacing: .01em; }
-  header p { margin: 0 0 0 auto; max-width: 19em; color: var(--quiet); font-size: 13.5px; line-height: 1.35; text-align: right; }
+  /* (balance: where the sentence needs two lines, they are about equally long.) */
+  header p {
+    margin: 0 0 0 auto; max-width: 19em; color: var(--quiet); font-size: 13.5px; line-height: 1.35; text-align: right;
+    text-wrap: balance;
+  }
   .label { font-size: 11.5px; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; color: var(--quiet); }
 
   /* In a wide window the slider and the moves go beside the board, not below it. */
@@ -100,8 +104,6 @@
     .layout { grid-template-columns: minmax(0, var(--board)) 280px; }
     header, footer { grid-column: 1 / -1; }
     header p { max-width: none; }
-    /* Room for the longest description, so that the moves below stay where they are. */
-    .level-words { min-height: 7.3em; }
   }
 
   /* ---- The line above the board: whose turn it is, or how the game ended ---- */
@@ -134,6 +136,12 @@
     -webkit-user-select: none; user-select: none; touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
+  /* Until Tal has started there is no board yet, only its place: no shadow there. */
+  .board:empty { box-shadow: none; }
+  /* A browser that cannot run Tal says why in the line above the board, and the page
+     gets the mark "no-tal" (see the end of the script). Then nothing is shown that
+     cannot work there: no place for the board, no buttons, no slider, no list of moves. */
+  .no-tal :is(.board, .tools, .tal-says, .panel) { display: none; }
   .square {
     appearance: none; -webkit-appearance: none;
     position: relative; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0;
@@ -155,7 +163,9 @@
   @media (hover: hover) {
     .square.target:hover { background-image: linear-gradient(rgba(86, 140, 70, .45), rgba(86, 140, 70, .45)); }
   }
-  .square:focus-visible { outline: 3px solid #1f6fd6; outline-offset: -3px; z-index: 1; }
+  /* The square that the keys are on: a blue line, and a light one inside it. The blue is
+     about as dark as a dark square, so there the light line is the one that stands out. */
+  .square:focus-visible { outline: 3px solid #1f6fd6; outline-offset: -3px; box-shadow: inset 0 0 0 5px #fdfaf3; z-index: 1; }
 
   .piece { position: absolute; inset: 4%; width: 92%; height: 92%; pointer-events: none; }
   .piece { stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
@@ -208,6 +218,9 @@
   .tool.as-black, .tool.as-black:hover:not(:disabled) { background: var(--light-square); }
   .tool.side .piece { position: static; width: 36px; height: 36px; stroke-width: 2.6; }
   .tool.side.sure { box-shadow: 0 0 0 2px var(--page), 0 0 0 5px var(--accent); }
+  /* With the keys, the line that shows where the keys are lies exactly on that mark and
+     would hide it. Then the mark goes inside the edge of the button. */
+  .tool.side.sure:focus-visible { box-shadow: inset 0 0 0 3px var(--accent); }
   .new-game.asking .label { color: var(--accent); }
 
   .tal-says { margin: 10px 0 0; min-height: 4.4em; color: var(--quiet); font-size: 13.5px; line-height: 1.45; }
@@ -217,6 +230,9 @@
   .panel section + section { border-top: 1px solid var(--line); padding-top: 18px; }
   .strength-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .level-name { font: 400 27px/1.1 var(--display); color: var(--accent); text-align: right; }
+  /* While the page loads the name is still missing. Its line is kept free (by a space
+     that has no width), so that nothing below it moves when the name arrives. */
+  .level-name:empty::before { content: "\200b"; }
   .slide { position: relative; }
   .slide input {
     appearance: none; -webkit-appearance: none;
@@ -225,10 +241,11 @@
     -webkit-tap-highlight-color: transparent;
   }
   .slide input:focus { outline: none; }
-  /* The line is filled as far as the knob. --at is where the knob stands, from 0 to 1. */
+  /* The line is filled as far as the knob. --at is where the knob stands, from 0 to 1.
+     (.25 until the page has loaded: that is where the knob stands before.) */
   .slide input::-webkit-slider-runnable-track {
     height: 4px; border-radius: 2px;
-    background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 0 / calc(var(--at, 0) * (100% - 24px) + 12px) 100%, var(--line);
+    background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 0 / calc(var(--at, .25) * (100% - 24px) + 12px) 100%, var(--line);
   }
   .slide input::-webkit-slider-thumb {
     -webkit-appearance: none; width: 24px; height: 24px; margin-top: -10px;
@@ -246,12 +263,16 @@
   /* One small mark under the line for each level. */
   .stops { position: absolute; left: 12px; right: 12px; top: 37px; display: flex; justify-content: space-between; pointer-events: none; }
   .stops i { width: 1px; height: 5px; background: var(--quiet); opacity: .7; }
-  .ends { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; font-size: 12px; color: var(--quiet); }
+  /* (min-height: the line of the two names is there before the names are.) */
+  .ends { display: flex; justify-content: space-between; gap: 12px; min-height: 1.5em; margin-top: 2px; font-size: 12px; color: var(--quiet); }
   .level-words { margin: 10px 0 0; min-height: 3em; font-size: 13.5px; line-height: 1.45; color: var(--quiet); }
 
   .panel h2 { margin: 0 0 8px; }
+  /* The list is a whole number of lines high. One line is 28.5px: letters of 15px on a
+     line one and a half times as high, and 3px above and below. So when a long game has
+     scrolled down to its latest move, the line at the top is not cut in half. */
   .moves {
-    max-height: 232px; min-height: 48px; overflow-y: auto; margin: 0; padding: 0; list-style: none;
+    max-height: 228px; min-height: 48px; overflow-y: auto; margin: 0; padding: 0; list-style: none;
     font-size: 15px; font-variant-numeric: tabular-nums;
   }
   .moves li { display: grid; grid-template-columns: 2.7em 1fr 1fr; padding: 3px 0; }
@@ -259,31 +280,62 @@
   .moves .latest { font-weight: 700; color: var(--accent); }
   .moves .no-moves { display: block; padding: 0; color: var(--quiet); font-size: 14px; }
   @media (min-width: 760px) {
-    .moves { max-height: max(150px, calc(var(--board) - 250px)); }
+    /* As high as fits beside the board, rounded down to whole lines. (A browser that
+       does not know round() keeps the line before it.) */
+    .moves {
+      max-height: max(150px, calc(var(--board) - 250px));
+      max-height: round(down, max(150px, calc(var(--board) - 250px)), 28.5px);
+    }
+    /* Room for the longest description, so that the moves below stay where they are. */
+    .level-words { min-height: 7.3em; }
   }
 
   footer { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 14px; color: var(--quiet); font-size: 13px; line-height: 1.5; }
   footer p { margin: 0 0 6px; max-width: 62em; }
   footer .made { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 20px; margin: 14px 0 0; max-width: none; }
   .made b { font: italic 400 19px/1.3 var(--display); color: var(--text); }
-  footer a { color: var(--accent); text-underline-offset: 3px; }
+  /* The name of the network has hyphens in it. It is not broken over two lines. */
+  footer .whole { white-space: nowrap; }
+  footer a { position: relative; color: var(--accent); text-underline-offset: 3px; }
+  /* A finger hits the link more easily: 12px above and below it count as well. */
+  footer a::after { content: ""; position: absolute; inset: -12px 0; }
   footer a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
 
   /* ---- A low window, such as a phone held sideways ----
      The board gets the whole height and stays in view. Everything else goes beside
      it, with the line that says whose turn it is on top. (svh: the height that is
-     left when the browser shows all its own bars.) */
+     left when the browser shows all its own bars.) The board leaves at least 264px of
+     the width to what is beside it: the row of buttons needs that much. */
   @media (max-height: 500px) and (min-width: 560px) {
     .layout {
-      --board: max(240px, calc(100svh - 16px));
+      --board: max(240px, min(calc(100svh - 16px), calc(100vw - 296px)));
       grid-template-columns: var(--board) minmax(0, 310px); gap: 8px 16px; padding: 8px;
     }
     header { display: none; }
     .play { display: contents; }
-    .board { grid-column: 1; grid-row: 1 / span 4; align-self: start; position: sticky; top: 8px; }
-    .status, .tools, .tal-says, .panel { grid-column: 2; margin: 0; }
-    .moves { max-height: 232px; }
-    footer { grid-column: 1 / -1; }
+    .board { grid-column: 1; grid-row: 1 / span 5; align-self: start; position: sticky; top: 8px; }
+    .status, .tools, .tal-says, .panel, footer { grid-column: 2; margin: 0; }
+    .moves { max-height: 228px; }
+    /* Where Tal cannot run there is no board to stand beside: the reason and the
+       last lines of the page take the whole width. */
+    .no-tal :is(.status, footer) { grid-column: 1 / -1; }
+  }
+
+  /* ---- Contrast themes, such as those of Windows ("forced colours") ----
+     There the browser paints everything in the few colours of the theme, and leaves out
+     shadows and whatever is drawn as a background. The board, the squares under the
+     kings and the pieces to choose from keep their own colours: the pieces can only be
+     told apart on them. The slider gets back, in the colours of the theme, what it
+     would lose: its line, its marks, and a frame that shows where the keys are. */
+  .board, .logo, .tool.side, .promotion-choices { forced-color-adjust: none; }
+  @media (forced-colors: active) {
+    .slide input::-webkit-slider-runnable-track { background: CanvasText; }
+    .slide input::-webkit-slider-thumb { background: Canvas; }
+    .slide input::-moz-range-track { background: CanvasText; }
+    .slide input::-moz-range-progress { background: CanvasText; }
+    .slide input::-moz-range-thumb { background: Canvas; }
+    .stops i { background: CanvasText; opacity: 1; }
+    .slide input:focus-visible { outline: 3px solid Highlight; outline-offset: -2px; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -347,8 +399,10 @@
       <button type="button" class="tool" id="flip" aria-label="Flip the board" title="Flip the board">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.500 20V4M4 7.500 7.500 4 11 7.500"/><path d="M16.500 4v16M13 16.500l3.500 3.500 3.500-3.500"/></svg>
       </button>
+      <!-- aria-live: a screen reader reads these words out when they change to the
+           question "Give up?", which not every one does for the name of a button. -->
       <div class="new-game" id="new-game">
-        <span class="label" id="new-game-words">New game</span>
+        <span class="label" id="new-game-words" aria-live="polite">New game</span>
         <button type="button" class="tool side as-white" id="new-white" aria-label="New game as White" title="New game as White">
           <svg class="piece white" viewBox="0 0 64 64" aria-hidden="true"><use href="#piece-k"/></svg>
         </button>
@@ -370,7 +424,9 @@
     <section class="strength" id="levels">
       <div class="strength-top">
         <label class="label" for="level">Strength</label>
-        <output class="level-name" id="level-name" for="level"></output>
+        <!-- aria-live="off": a screen reader hears the name of the level from the slider
+             itself. Without this it would hear it a second time from here. -->
+        <output class="level-name" id="level-name" for="level" aria-live="off"></output>
       </div>
       <div class="slide">
         <input type="range" id="level" min="0" max="4" step="1" value="1" aria-describedby="level-words">
@@ -568,6 +624,9 @@ const SECONDS_UNTIL_ANSWERED = 30;
 const SHORTEST_ANSWER_MS = 500;
 // The second click of a double click comes within this time.
 const DOUBLE_CLICK_MS = 400;
+// How long a "new game" button waits for its second press. Not short: a screen reader
+// needs some seconds just to read the question out, and not everybody presses fast.
+const SECOND_PRESS_MS = 10000;
 const NORMAL_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 const element = (id) => document.getElementById(id);
@@ -594,6 +653,8 @@ const playersTurn = () => isPlayersMove(game.moves.length);
 const mayMove = () => !trouble && legal.length > 0 && !referee.state() && playersTurn();
 const movesFrom = (square) => (mayMove() ? legal.filter((move) => move.startsWith(square)) : []);
 const canUndo = () => game.moves.some((_, number) => isPlayersMove(number));
+/** Is there a game that a new game would give up? */
+const inTheMiddle = () => canUndo() && !referee.state() && !trouble;
 
 /** What stands on each square, such as { e1: "K", d8: "q" }. Capitals are White. */
 function piecesOnBoard() {
@@ -801,6 +862,9 @@ function drawEverything() {
   drawMoves();
   drawStatus();
   element("undo").disabled = !canUndo() || Boolean(trouble);
+  // A "new game" button that waits for its second press (see askTwice) stops asking
+  // when there is nothing left to give up: the game is over, or Tal has stopped.
+  if (asked && !inTheMiddle()) asked.calm();
 }
 
 // ---- Playing ----
@@ -843,11 +907,16 @@ function askForPromotion(choices) {
     button.addEventListener("click", () => { element("promotion").close(); playMove(move, true); });
     box.append(button);
   }
-  // A dialog appears in the middle of the window. Move it over the board.
+  // A dialog appears in the middle of the window. Move it over the board, but no
+  // further than it fits: in a low window the board is at the left edge, and the
+  // dialog is wider than a small board. 8px stay free between it and the edge.
+  const dialog = element("promotion");
+  dialog.showModal();  // nothing else can be clicked until it closes
   const board = element("board").getBoundingClientRect();
-  const aside = board.left + board.width / 2 - document.documentElement.clientWidth / 2;
-  element("promotion").style.transform = `translateX(${aside}px)`;
-  element("promotion").showModal();  // nothing else can be clicked until it closes
+  const across = document.documentElement.clientWidth;
+  const room = Math.max(0, (across - dialog.getBoundingClientRect().width) / 2 - 8);
+  const aside = board.left + board.width / 2 - across / 2;
+  dialog.style.transform = `translateX(${Math.max(-room, Math.min(room, aside))}px)`;
   askedForPieceAt = performance.now();
 }
 
@@ -1043,6 +1112,18 @@ function buildLevels() {
       save();
     });
   }
+  // A finger that sets out to scroll the page may start on the slider. The browser
+  // moves the knob to the finger at once, and only then takes the finger for
+  // scrolling: it reports that as "pointercancel". Then the level goes back to what
+  // it was when the finger came down.
+  let before = level;
+  slider.addEventListener("pointerdown", () => { before = level; });
+  slider.addEventListener("pointercancel", () => {
+    if (level === before) return;
+    level = before;
+    drawLevelWords();
+    save();
+  });
   element("level-stops").replaceChildren(...levels.map(() => document.createElement("i")));
   element("level-lowest").textContent = levels[0].name;
   element("level-highest").textContent = levels[levels.length - 1].name;
@@ -1216,10 +1297,9 @@ function askTwice(button, name, action) {
     element("new-game-words").textContent = "New game";
   };
   button.addEventListener("click", () => {
-    const inTheMiddle = canUndo() && !referee.state() && !trouble;
-    if (inTheMiddle && asked?.button !== button) {
+    if (inTheMiddle() && asked?.button !== button) {
       asked?.calm();
-      asked = { button, calm, timer: setTimeout(calm, 4000) };
+      asked = { button, calm, timer: setTimeout(calm, SECOND_PRESS_MS) };
       button.classList.add("sure");
       button.setAttribute("aria-label", `Give up this game? Press again for a ${name[0].toLowerCase()}${name.slice(1)}.`);
       button.title = "Give up this game? Press again.";
@@ -1266,10 +1346,14 @@ async function start() {
   engineFile = embeddedFile("engine-file");
   networkFile = embeddedFile("network-file");
   const bytes = (count) => count.toLocaleString("en-US") + " bytes";
-  element("sizes").textContent =
-    `Size of what plays here: the program ${bytes(engineFile.length)}, ` +
-    `the network (${element("network-file").dataset.name}) ${bytes(networkFile.length)}. ` +
-    "This page loads nothing from the internet and sends nothing.";
+  // The name of the network has hyphens in it. In a piece of its own it can be kept
+  // on one line (see "whole" in the styles).
+  const name = document.createElement("span");
+  name.className = "whole";
+  name.textContent = `(${element("network-file").dataset.name})`;
+  element("sizes").replaceChildren(
+    `Size of what plays here: the program ${bytes(engineFile.length)}, the network `, name,
+    ` ${bytes(networkFile.length)}. This page loads nothing from the internet and sends nothing.`);
   if (typeof WebAssembly !== "object" || !WebAssembly.validate(engineFile)) {
     throw new Error("This browser cannot run Tal. Either it is too old: Tal needs a Chrome, Edge, Firefox or Safari " +
       "from summer 2023 or later (on an iPhone: iOS 16.4 or later). Or WebAssembly, the format that Tal's engine " +
@@ -1288,6 +1372,9 @@ start().catch((problem) => {
   const box = element("status");
   box.className = "status loss";
   box.textContent = problem.message;
+  // If Tal did not get as far as putting up the board, nothing on the page can work.
+  // The mark tells the styles to leave all of that out (see "no-tal" there).
+  if (squareButtons.length === 0) document.documentElement.classList.add("no-tal");
 });
 </script>
 </body>
