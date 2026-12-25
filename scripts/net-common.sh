@@ -140,7 +140,7 @@ $(diff "$conf" - <<<"$wanted" | grep '^[<>]')"
     while ! in_git "$conf"; do
         if git add "$conf" &&
             git commit -q -m "Settings for $(basename "$conf" .conf), saved before the match" \
-                -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" -- "$conf"; then
+                -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>" -- "$conf"; then
             break
         fi
         tries=$((tries + 1))
