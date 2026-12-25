@@ -163,8 +163,11 @@ fn bench_uses_the_network_that_is_loaded_and_says_so() {
 /// before it knew the small form (commit e61564b).
 #[test]
 fn the_small_file_of_a_network_is_searched_exactly_like_the_big_one() {
+    // The newer switches of that program, by name. `NEWER_SWITCHES` grows with
+    // every new technique, and then its totals are others.
+    let the_newer_ones = [NULL, REDUCTIONS, REVERSE_FUTILITY, ASPIRATION, SEE, HOPELESS, HISTORY, CLOCK];
     let folder = TemporaryFolder::new();
-    for (name, bytes, only_the_old_switches, every_switch) in [
+    for (name, bytes, only_the_old_switches, with_the_newer_ones) in [
         ("tal-r1-a1", [197_420, 95_420], 1_782_392, 226_987),
         ("tal-r2-a2", [197_420, 97_102], 1_835_183, 205_516),
     ] {
@@ -181,7 +184,7 @@ fn the_small_file_of_a_network_is_searched_exactly_like_the_big_one() {
         assert_ne!(labels[0], labels[1]);
         for path in &paths {
             assert_eq!(total(path, &[], 6), only_the_old_switches, "{path}");
-            assert_eq!(total(path, &NEWER_SWITCHES, 8), every_switch, "{path}");
+            assert_eq!(total(path, &the_newer_ones, 8), with_the_newer_ones, "{path}");
         }
     }
 }
