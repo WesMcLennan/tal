@@ -25,10 +25,12 @@
 # over when it is divided by 3: nothing for the first sort, 1 for the second and
 # 2 for the third. So a chain that is started again carries on in the same way.
 #
-# A seed counts as used if a batch of any of the three sorts has it, finished or
-# not. The same seed gives the same random openings, and no two batches should
-# begin their games alike. The network must be in git, unchanged, so that the
-# record of the data points at exact bytes.
+# A seed counts as used if a batch of any of the three sorts has it, with any
+# label depth, finished or not. The same seed gives the same random openings, and
+# no two batches should begin their games alike. If a batch is moved out of
+# data/selfplay/, leave its manifest there. Then its seed still counts as used.
+# The network must be in git, unchanged, so that the record of the data points at
+# exact bytes.
 #
 # This is not a measurement: games use a fixed number of positions per move
 # and no clock, so the result is the same on a busy laptop as on an idle one.
@@ -66,8 +68,9 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
 [ -x "$GEN" ] || { say "tal-gen program not found: $GEN"; exit 1; }
 [ -f "$BLOCKLIST" ] || { say "block-list not found: $BLOCKLIST (make it with tal-data blocklist)"; exit 1; }
 command -v stockfish >/dev/null || { say "stockfish is not installed"; exit 1; }
-case "$SEED" in ''|*[!0-9]*) say "the seed must be a whole number"; exit 1 ;; esac
-case "$DEPTH" in ''|*[!0-9]*) say "the label depth must be a whole number"; exit 1 ;; esac
+# Bash would take 0040 for 32, and 008 for a mistake.
+case "$SEED" in ''|*[!0-9]*|0?*) say "the first seed must be a whole number, without a zero in front, not '$SEED'"; exit 1 ;; esac
+case "$DEPTH" in ''|*[!0-9]*|0*) say "the label depth must be a whole number from 1 up, without a zero in front, not '$DEPTH'"; exit 1 ;; esac
 mkdir -p "$OUT"
 
 # Who plays the games: the hand-typed evaluation, a network that is on record, or
@@ -98,13 +101,12 @@ case "$ORDER" in
     *) say "the fifth argument can only be the word in-turn, not '$ORDER'"; exit 1 ;;
 esac
 
-# Whether a batch of any sort has this seed, finished or not.
+# Whether there is any file of a batch with this seed: of any sort, with any label
+# depth, finished or not.
 is_used() {
-    local sort
-    for sort in "" -mix -net; do
-        if [ -e "$OUT/sf$DEPTH$sort-seed$1.bin" ] || [ -e "$OUT/sf$DEPTH$sort-seed$1.bin.part" ]; then
-            return 0
-        fi
+    local file
+    for file in "$OUT"/sf*-seed"$1".bin*; do
+        if [ -e "$file" ]; then return 0; fi
     done
     return 1
 }
@@ -112,7 +114,11 @@ is_used() {
 say "chain started: program $GEN (sha256 $(shasum -a 256 "$GEN" | cut -d' ' -f1)), first seed $SEED, Stockfish depth $DEPTH, $GAMES_PER_BATCH games a batch, games played with $PLAYED_BY"
 
 net="$NET" opponent="" pairing=""
-while [ ! -f "$OUT/STOP" ]; do
+while true; do
+    if [ -f "$OUT/STOP" ]; then
+        say "STOP file found. Chain stopped cleanly. Next unused seed: $SEED"
+        exit 0
+    fi
     if pgrep -x fastchess >/dev/null; then
         sleep 60
         continue
@@ -146,4 +152,7 @@ while [ ! -f "$OUT/STOP" ]; do
     SEED=$((SEED + 1))
 done
 
-say "STOP file found. Chain stopped cleanly. Next unused seed: $SEED"
+# The chain never ends here if all goes well. But after some mistakes, such as a sum
+# that cannot be worked out, bash leaves the loop and carries on below it.
+say "THE CHAIN BROKE OFF at seed $SEED. Nobody asked it to stop. Bash says why, in the lines above this one"
+exit 1

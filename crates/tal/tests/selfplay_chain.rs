@@ -125,13 +125,52 @@ fn without_the_word_in_turn_all_batches_are_of_one_sort() {
     chain.0.write_program("tools/tal-gen", older_generator().as_bytes());
     let hand_typed = [call("sf6-seed7", 7, 6, ""), call("sf6-seed8", 8, 6, "")];
     assert_eq!(chain.calls(2, &["7", "6"]), hand_typed);
-    assert_eq!(chain.calls(1, &["7"]), [call("sf8-seed7", 7, 8, "")]);
+    assert_eq!(chain.calls(1, &["9"]), [call("sf8-seed9", 9, 8, "")]);
     let network = [20, 21, 22].map(|seed| call(&format!("sf6-net-seed{seed}"), seed, 6, &format!(" --net {NET}")));
     assert_eq!(chain.calls(3, &["20", "6", NET]), network);
 
     // No sort takes a seed that another one has.
     let expected = [call("sf6-seed19", 19, 6, ""), call("sf6-seed23", 23, 6, "")];
     assert_eq!(chain.calls(2, &["19", "6"]), expected);
+}
+
+/// The same seed makes the same games. With scores from another depth, most of
+/// their positions would only be repeats. But if the first batch is one of those
+/// that networks are judged by, they would be trained on the very same games.
+#[test]
+fn a_seed_is_used_whatever_the_depth_of_the_scores() {
+    let chain = Chain::new();
+    // Also if somebody has moved the data away and only the manifest is left.
+    for name in ["sf8-seed7.bin", "sf10-mix-seed8.bin.part", "sf8-net-seed9.bin.manifest.txt"] {
+        chain.0.write(&format!("data/selfplay/{name}"), b"");
+    }
+    assert_eq!(chain.calls(1, &["7", "6"]), [call("sf6-seed10", 10, 6, "")]);
+    assert_eq!(chain.calls(1, &["7"]), [call("sf8-seed11", 11, 8, "")]);
+}
+
+#[test]
+fn it_waits_while_a_match_is_being_played() {
+    let chain = Chain::new();
+    // A match begins after the first batch. It is there when the chain looks for
+    // the second and the third time.
+    let is_there = "#!/bin/bash\n[ \"$*\" = \"-x fastchess\" ] || exit 2\necho >>tools/looks.txt\n\
+                    case $(grep -c '' tools/looks.txt) in 2 | 3) exit 0 ;; *) exit 1 ;; esac\n";
+    chain.0.write_program("tools/bin/pgrep", is_there.as_bytes());
+    chain.0.write_program("tools/bin/sleep", b"#!/bin/bash\necho \"sleep $*\" >>tools/generator-calls.txt\n");
+    let expected = [call("sf6-seed39", 39, 6, ""), "sleep 60".into(), "sleep 60".into(), call("sf6-seed40", 40, 6, "")];
+    assert_eq!(chain.calls(2, &["39", "6"]), expected);
+}
+
+#[test]
+fn the_number_of_games_at_once_is_read_before_every_batch() {
+    let chain = Chain::new();
+    // The generator leaves another number behind each time. The last two are none.
+    let numbers = "case \"$left\" in 3) echo 12 ;; 2) echo 0 ;; 1) echo many ;; esac >data/selfplay/THREADS\n";
+    chain.0.write_program("tools/tal-gen", format!("{STAND_IN_GENERATOR}{numbers}").as_bytes());
+    chain.0.write("data/selfplay/THREADS", b"5\n");
+    let calls = chain.calls(4, &["39", "6"]);
+    let threads: Vec<&str> = calls.iter().map(|call| call.rsplit_once(" --threads ").unwrap().1).collect();
+    assert_eq!(threads, ["5", "12", "3", "3"]);
 }
 
 #[test]
@@ -148,6 +187,15 @@ fn nothing_is_made_if_the_order_makes_no_sense() {
     refuses(&["7", "6", "in-turn"], "the network must be given as nets/<name>.talnet, not as 'in-turn'");
     chain.0.write("nets/new.talnet", b"not in git yet");
     refuses(&["7", "6", "nets/new.talnet", "in-turn"], "must be in git first, unchanged");
+    chain.0.write("nets/constant.talnet", b"changed since its commit");
+    refuses(&["7", "6", "nets/constant.talnet"], "must be in git first, unchanged");
+    // Bash would take 0040 for 32, and 008 for a mistake.
+    for seed in ["008", "0040", "00", "x", "-1"] {
+        refuses(&[seed, "6", NET, "in-turn"], &format!("the first seed must be a whole number, without a zero in front, not '{seed}'"));
+    }
+    for depth in ["06", "0", "six"] {
+        refuses(&["7", depth], &format!("the label depth must be a whole number from 1 up, without a zero in front, not '{depth}'"));
+    }
     chain.0.write_program("tools/tal-gen", older_generator().as_bytes());
     refuses(&["7", "6", NET, "in-turn"], "tools/tal-gen is too old for in-turn");
 }
@@ -160,4 +208,17 @@ fn a_batch_that_fails_stops_the_chain() {
     let run = chain.run(1, &["40", "6", NET, "in-turn"]);
     assert_eq!(run.code, Some(1), "{}{}", run.out, run.err);
     assert!(run.out.contains("batch with seed 40 FAILED") && run.out.contains("Stockfish gave up"), "{}", run.out);
+}
+
+/// Some mistakes make bash leave the loop in the middle and go on after it. Here
+/// tal-gen says that all went well, but there is no file whose size could be
+/// looked up. Nobody asked the chain to stop, so it must not say so.
+#[test]
+fn a_chain_that_breaks_off_does_not_say_that_it_was_stopped() {
+    let chain = Chain::new();
+    let forgetful = STAND_IN_GENERATOR.replace("head -c 64 /dev/zero >\"$3\"", ":");
+    chain.0.write_program("tools/tal-gen", forgetful.as_bytes());
+    let run = chain.run(2, &["40", "6"]);
+    assert_eq!(run.code, Some(1), "{}{}", run.out, run.err);
+    assert!(run.out.contains("THE CHAIN BROKE OFF at seed 40") && !run.out.contains("STOP file found"), "{}", run.out);
 }
