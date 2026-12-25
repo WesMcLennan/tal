@@ -133,6 +133,8 @@ impl Project {
             "env.sh",
             "net-common.sh",
             "play.sh",
+            "read-decision.py",
+            "report-match.py",
             "run-evening-queue.sh",
             "run-ladder.sh",
             "run-match.sh",

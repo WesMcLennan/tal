@@ -68,10 +68,26 @@ pub fn fill_in_the_fingerprint(project: &Project, sha256: &str) {
     project.write(file, text.replace(places[0], &format!("V03_BUILD_SHA=\"{sha256}\"")).as_bytes());
 }
 
-/// Puts this program where the new frozen one belongs, and fills in its fingerprint.
+/// The real matches/README.md, in which the plan has its date. Somebody fills that in
+/// before the first game.
+fn dated_plan() -> String {
+    let text = fs::read_to_string(in_real_project("matches/README.md")).unwrap();
+    text.replace("<date and time of the commit>", "24 December 2026, 21:00")
+}
+
+/// Saves the plan with its date, and the scripts as they are, in git.
+fn fix_the_rules(project: &Project) {
+    project.write("matches/README.md", dated_plan().as_bytes());
+    shell(project, "git add scripts matches/README.md; git diff --cached --quiet || git commit -q -m 'the rules'");
+}
+
+/// Does what has to be done before the first game: puts this program where the new
+/// frozen one belongs, fills in its fingerprint and the date of the plan, and saves
+/// both in git.
 fn freeze(project: &Project, program: &str) {
     project.write_program(NEW_BUILD, program.as_bytes());
     fill_in_the_fingerprint(project, &fingerprint(&project.root.join(NEW_BUILD)));
+    fix_the_rules(project);
 }
 
 /// Adds the new program to a project, and stand-ins with a quick `bench` for both.
@@ -205,16 +221,62 @@ fn run_out_of_time(project: &Project, id: &str, engine: usize, left: &[u32]) {
     project.write(&file, text.as_bytes());
 }
 
+/// Gives the engines a speed in the made-up games of a match: engine 1 and engine 2,
+/// in thousands of positions a second, for one block of 20 games after the other.
+fn play_at_speeds(project: &Project, id: &str, blocks: &[[u32; 2]]) {
+    let file = format!("tools/{id}.pgn");
+    let mut text = String::new();
+    for (number, game) in project.read(&file).split("[Event ").skip(1).enumerate() {
+        let [new, old] = blocks[number / 20];
+        let (white, black) = if number % 2 == 0 { (new, old) } else { (old, new) };
+        let work = |speed: u32| format!("{{+0.10/9 0.200s, tl=5.000s, n={}}}", 200 * speed);
+        let moves = format!("1. e4 {{book}} e5 {{book}} 2. Nf3 {} Nc6 {}", work(white), work(black));
+        text += &format!("[Event {}", game.replace("1. e4 {book}", &moves));
+    }
+    project.write(&file, text.as_bytes());
+}
+
+/// Plays a step that is cut off once and then carries on.
+fn play_with_an_interruption(project: &Project, part: &str) -> String {
+    let run = project.run("run-v03-steps.sh", &[part], "exit 3");
+    assert_eq!((run.code, run.err.as_str()), (Some(4), ""), "{part}: {}", run.out);
+    play_new(project, &[part], 0)
+}
+
+/// Writes down what somebody has decided about a match, and saves it in git.
+fn decide(project: &Project, id: &str, decision: &str, repeated: &str) {
+    let text = format!("match: {id}\ndecision: {decision}\ndate: 27 December 2026\nreason: We looked at it.\n{repeated}");
+    write_decision(project, id, &text);
+}
+
+fn write_decision(project: &Project, id: &str, text: &str) {
+    let file = format!("results/{id}/decision.txt");
+    project.write(&file, text.as_bytes());
+    shell(project, &format!("git add {file} && git commit -q -m 'A decision about {id}'"));
+}
+
+/// How the log quotes such a decision.
+fn decided(id: &str, decision: &str) -> String {
+    format!("DECIDED after a look at {id} (results/{id}/decision.txt): {decision}. 27 December 2026. Reason: We looked at it.")
+}
+
+/// What the log says about step 4 of the older plan before it plays anything.
+fn aspiration_is(says: &str, state: &str) -> String {
+    format!("Step 4 of the older plan (aspiration windows) says: {says}. So that technique is {state}.")
+}
+
 #[test]
 fn step_1_is_played_as_the_plan_says() {
     let project = after_the_older_steps(End::Pass, End::Pass);
     make_up_test(&project, NEW_STEPS[0].id, End::Pass);
     let log = play_new(&project, &["hopeless"], 0);
     let expected = [
+        &aspiration_is("NOT PLAYED", "off here"),
         "step 0: comparing the new program with the older one, without games. This takes a minute or two.",
         "step 0 finished: both programs look at the same positions (236965677 without a network, 2839889 with \
          nets/tal-r1-a1.talnet and UseNullMove UseLateMoveReductions UseReverseFutility UseSee). See results/v0.3-step0-bench.txt",
         &format!("step 1 (hopeless) finished: PASS after 300 of at most 4000 games, {CLEAN}"),
+        "step 1 (hopeless): speed of the side without the new technique: the saved games do not say",
         "step 1 (hopeless) is accepted: on for both sides from here on. (One of three tests in this plan. Each has a 5% \
          chance of passing a technique that does nothing.)",
         "run-v03-steps.sh finished: hopeless",
@@ -253,6 +315,8 @@ fn nothing_is_played_unless_both_programs_search_alike() {
             let log = play_new(&project, &["hopeless"], 1);
             assert!(log.contains("Step 0 failed: ") && log.contains(complaint) && log.contains(failed), "{complaint}: {log}");
         }
+        // Somebody can find that out before he starts the evening queue.
+        expect_nothing_new(&project, &["check"], complaint);
         assert_eq!(new_matches(&project), [""; 0]);
         assert!(!project.exists("matches/v0.3-step1-hopeless.conf"));
         expect_nothing_new(&project, &["history"], "If step 1 has not been played yet, play it first");
@@ -267,6 +331,10 @@ fn nothing_is_played_unless_both_programs_search_alike() {
         assert!(log.contains("Step 0 failed: without a network, bench must give 236965677."), "{plain}: {log}");
         assert_eq!(new_matches(&project), [""; 0]);
     }
+    // The older program is another one, even if it gives the right numbers.
+    let project = ready.copy();
+    project.write_program(PLANNED_BUILD, frozen("another older program", PLAIN, WITH_NETWORK).as_bytes());
+    expect_nothing_new(&project, &["hopeless"], "builds/tal-p2r1 is not the frozen program that the plan names");
 
     // Both programs are asked the same: once with nothing else, and once with the
     // kept network and what has passed (here not step 3).
@@ -333,15 +401,26 @@ fn the_check_says_everything_at_once_and_plays_nothing() {
     add_the_new_program(&project);
     let state = || (matches_played(&project), files_in(&project, "matches"), files_in(&project, "results"));
     let before = state();
-    let waits = "What these steps wait for: the join says NOT PLAYED, step 3 (rfp) NOT PLAYED, step 5 (see) NOT PLAYED.";
+    let waits = "What these steps wait for: the join says NOT PLAYED, step 3 (rfp) NOT PLAYED, step 5 (see) NOT PLAYED. Step 4 (aspiration) \
+                 may come later. It says NOT PLAYED, and the technique is on only after a PASS.";
     let kept = "The kept network as things stand: nets/tal-r1-a1.talnet.";
-    assert_eq!(without_times(&play_new(&project, &["check"], 0)), [waits, kept, "run-v03-steps.sh finished: check"]);
-    assert!(state() == before && !project.exists("tools/benches.txt"), "the check did something");
+    let not_tried = "Step 0 was not tried. To try it before the first match: scripts/run-v03-steps.sh check";
+    assert_eq!(without_times(&play_new(&project, &["quick-check"], 0)), [waits, kept, not_tried, "run-v03-steps.sh finished: quick-check"]);
+    assert!(!project.exists("tools/benches.txt"), "the quick check is not quick");
+    let step_0 = [
+        "step 0: comparing the new program with the older one, without games. This takes a minute or two.",
+        "step 0 finished: both programs look at the same positions (236965677 without a network, 2839889 with \
+         nets/tal-r1-a1.talnet and none of the techniques).",
+    ];
+    let log = play_new(&project, &["check"], 0);
+    assert_eq!(without_times(&log), [waits, kept, step_0[0], step_0[1], "run-v03-steps.sh finished: check"]);
+    assert!(state() == before, "the check wrote or played something");
 
     // Attempt 2 has begun and has no verdict. That is still to come as well.
     project.write("results/net-a2-trial/match.conf", b"it has begun\n");
     let log = play_new(&project, &["check"], 0);
     assert!(log.contains("not known, because network attempt 2 has begun and has no final verdict yet"), "{log}");
+    assert!(log.contains("Step 0 was not tried, because the kept network is not known."), "{log}");
 
     // All of this is missing, and one look at the log is enough to know it.
     let change = format!(
@@ -376,14 +455,18 @@ fn without_the_older_steps_nothing_is_played() {
         (End::Fail, "FAIL", &NEW_PARTS[..]),
         (End::NoDecision, "NO DECISION", &["hopeless"]),
         (End::Crash, "HELD (crash or illegal move)", &["hopeless"]),
-        (End::WrongCount, "HELD (count of games disagrees)", &["hopeless"]),
-        (End::TooEarly, "ENDED TOO EARLY", &["hopeless"]),
     ] {
         write_result(&project, JOIN, end);
         let complaint = format!("The join did not pass (it says: {says}). By the plan none of the v0.3 steps is played then.");
         for part in parts {
             expect_nothing_new(&project, &[part], &complaint);
         }
+    }
+    // Nobody knows yet whether it passed. That is something else.
+    for (end, says) in [(End::WrongCount, "HELD (count of games disagrees)"), (End::TooEarly, "ENDED TOO EARLY")] {
+        write_result(&project, JOIN, end);
+        let complaint = format!("The join has no final result (it says: {says}). The v0.3 steps wait until somebody has looked at that match.");
+        expect_nothing_new(&project, &["hopeless"], &complaint);
     }
 
     // Step 3 and step 5 come first. Both need an answer, but not a yes.
@@ -461,14 +544,14 @@ fn the_log_says_how_each_step_ended() {
         (End::Fail, 0, "is not accepted and stays off.", true, true),
         (End::NoDecision, 0, "is not accepted and stays off.", true, true),
         (End::Crash, 0, "is HELD, not accepted: there was a crash or an illegal move. It stays off. Needs a look.", true, false),
-        (End::WrongCount, 0, "is HELD, neither accepted nor off: our count of the games does not agree with the referee's.", false, false),
-        (End::TooEarly, 1, "ended without a decision, but not all its games were played. That is no result.", false, false),
+        // It was cut off once, and that explains a wrong count. Somebody has to look.
+        (End::WrongCount, 0, "is HELD, neither accepted nor off. Somebody has to look at it.", false, false),
     ] {
         let project = ready.copy();
         make_up_test(&project, id, end);
         make_up_test(&project, NEW_STEPS[1].id, End::Fail);
         make_up_test(&project, NEW_STEPS[2].id, End::Fail);
-        let log = play_new(&project, &["hopeless"], code);
+        let log = if may_go_on { play_new(&project, &["hopeless"], code) } else { play_with_an_interruption(&project, "hopeless") };
         assert!(log.contains(&format!("step 1 (hopeless) {says}")) || log.contains(says), "{end:?}: {log}");
         // Step 1b needs a switch that does not exist yet. So it is only said that it
         // is owed, and once more after the last step.
@@ -507,18 +590,39 @@ fn all_steps_have_the_network_that_is_kept_when_step_1_begins() {
         assert_eq!(settings_of(&project, NEW_STEPS[0].id), new_step_settings(&NEW_STEPS[0], PLANNED_NETWORK, &OLDER_ONES), "{end:?}");
     }
 
-    // It is under way, or its pass is held, or its test had no result. Nobody knows
-    // yet which network is kept, so step 1 waits.
-    let waits = "Step 1 waits: network attempt 2 has begun and has no final verdict yet (results/net-a2-verdict.txt)";
-    for end in [None, Some(End::Crash), Some(End::WrongCount), Some(End::TooEarly)] {
+    // It ended without a verdict: its trial was not clean, or its pass is held, or
+    // its test had no result. Nothing has been shown for its network, so the one that
+    // was kept before plays. The log says so.
+    let run = ready.run("run-net-round2.sh", &["2"], "exit 3");
+    assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
+    for (end, verdict) in [
+        (None, "STOPPED AFTER TRIAL"),
+        (Some(End::Crash), "HELD"),
+        (Some(End::WrongCount), "HELD"),
+        (Some(End::TooEarly), "NO VERDICT"),
+    ] {
         let project = ready.copy();
         match end {
-            None => assert_eq!(project.run("run-net-round2.sh", &["2"], "exit 3").code, Some(4)),
-            Some(end) => {
-                make_up_test(&project, "net-a2-sprt", end);
-                play_attempt(&project, &["2"], 1);
-            }
+            None => lose_by(&project, "net-a2-trial", 1, "abandoned", 1),
+            Some(end) => make_up_test(&project, "net-a2-sprt", end),
         }
+        play_attempt(&project, &["2"], 1);
+        let log = play_new(&project, &["hopeless"], 0);
+        let passed_over = format!(
+            "These steps are played with nets/tal-r1-a1.talnet, the network that was kept before: network attempt 2 ended without \
+             a verdict (results/net-a2-verdict.txt says: {verdict}). So nothing has been shown for its network."
+        );
+        assert!(without_times(&log).contains(&passed_over.as_str()), "{end:?}: {log}");
+        assert_eq!(settings_of(&project, NEW_STEPS[0].id), new_step_settings(&NEW_STEPS[0], PLANNED_NETWORK, &OLDER_ONES), "{end:?}");
+    }
+
+    // It is under way, or its verdict cannot be read. Nobody knows which network is
+    // kept, so step 1 waits.
+    let waits = "Step 1 waits: network attempt 2 has begun and has no final verdict yet (results/net-a2-verdict.txt)";
+    let project = ready.copy();
+    expect_nothing_new(&project, &["hopeless"], waits);
+    for text in ["", "KEPT", "The test said PASS.\n"] {
+        project.write("results/net-a2-verdict.txt", text.as_bytes());
         expect_nothing_new(&project, &["hopeless"], waits);
     }
 
@@ -527,12 +631,27 @@ fn all_steps_have_the_network_that_is_kept_when_step_1_begins() {
     let project = ready.copy();
     play_attempt(&project, &["2"], 0);
     // But only the very file that was tested.
+    let another = "Refusing to run: the network that attempt 2 tested must be in git, unchanged: nets/tal-r2-a2.talnet";
     project.write(NEW_NETWORK, &constant_network().to_bytes());
-    expect_nothing_new(&project, &["hopeless"], "nets/tal-r2-a2.talnet must be in git, unchanged");
+    expect_nothing_new(&project, &["hopeless"], another);
     project.commit("nets");
-    expect_nothing_new(&project, &["hopeless"], "is not the network that attempt 2 tested");
+    expect_nothing_new(&project, &["hopeless"], another);
     project.write(NEW_NETWORK, &material_network().to_bytes());
     project.commit("nets");
+
+    // A later attempt was kept as well. Its file may be called as it likes, because the
+    // record of its test says which one it is.
+    let third = "nets/tal-r3-a3.talnet";
+    let later = project.copy();
+    later.write(third, &material_network().to_bytes());
+    later.commit("nets");
+    later.write("results/net-a3-verdict.txt", b"KEPT: the test said PASS and was clean.\n");
+    expect_nothing_new(&later, &["hopeless"], "results/net-a3-sprt/versions.txt does not say which network attempt 3 tested");
+    let record = later.read("results/net-a2-sprt/versions.txt").replace(NEW_NETWORK, third);
+    later.write("results/net-a3-sprt/versions.txt", record.as_bytes());
+    play_new(&later, &["hopeless"], 0);
+    assert_eq!(settings_of(&later, NEW_STEPS[0].id), new_step_settings(&NEW_STEPS[0], third, &OLDER_ONES));
+
     let log = play_new(&project, &NEW_PARTS, 0);
     assert!(network_of(&project, &NEW_STEPS[0]), "{log}");
     let all = [&OLDER_ONES[..], &NEW_SWITCHES].concat();
@@ -541,19 +660,31 @@ fn all_steps_have_the_network_that_is_kept_when_step_1_begins() {
         assert!(project.read(&format!("matches/{}.conf", step.id)).contains(MATERIAL_SHA256));
     }
     assert_eq!(settings_of(&project, "v0.3c-ladder-sf2200-fast"), next_ladder_settings(2200, NEW_NETWORK, &all));
-    assert!(log.contains("The networks differ too, so a difference is training and code change together."), "{log}");
+    assert!(log.contains("The networks differ too, so a real difference is training and code change together."), "{log}");
 
     // Attempt 2 is kept after step 1 has begun. The network stays what it was.
     let project = ready;
+    project.write("results/net-a2-verdict.txt", b"NO VERDICT: the test ended after 300 games.\n");
     let run = project.run("run-v03-steps.sh", &["hopeless"], "exit 3");
     assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
     play_attempt(&project, &["2"], 0);
-    let log = play_new(&project, &NEW_PARTS, 0);
+    let log = play_new(&project, &["hopeless"], 0);
+    // But only this very file. A changed one does not play in the later steps.
+    let right = fs::read(project.root.join(PLANNED_NETWORK)).unwrap();
+    let another = "Refusing to run: the network that matches/v0.3-step1-hopeless.conf names must be in git, unchanged: nets/tal-r1-a1.talnet";
+    project.write(PLANNED_NETWORK, b"another network\n");
+    for _ in 0..2 {
+        expect_nothing_new(&project, &["history"], another);
+        shell(&project, "git add nets; git diff --cached --quiet || git commit -q -m 'another network'");
+    }
+    project.write(PLANNED_NETWORK, &right);
+    project.commit("nets");
+    let log = log + &play_new(&project, &NEW_PARTS[1..], 0);
     for (step, on) in NEW_STEPS.iter().zip([4, 5, 6]) {
         assert_eq!(settings_of(&project, step.id), new_step_settings(step, PLANNED_NETWORK, &all[..on]));
     }
     assert_eq!(settings_of(&project, "v0.3c-ladder-sf2200-fast"), next_ladder_settings(2200, PLANNED_NETWORK, &all));
-    assert!(log.contains("The network is the same, so a difference is a code change."), "{log}");
+    assert!(log.contains("The network is the same, so a real difference is a code change."), "{log}");
 }
 
 /// Step 4 of the older plan may be played before these steps or after them.
@@ -566,10 +697,17 @@ fn aspiration_windows_are_on_as_soon_as_they_have_passed() {
     let with_aspiration = [&OLDER_ONES[..], &["UseAspiration"]].concat();
 
     // Before.
-    for (end, on) in [(End::Pass, &with_aspiration[..]), (End::Fail, &OLDER_ONES)] {
+    for (end, on, says) in [
+        (End::Pass, &with_aspiration[..], aspiration_is("PASS", "on here")),
+        (End::Fail, &OLDER_ONES, aspiration_is("FAIL", "off here")),
+        // Nobody knows yet whether this one has passed. Then it is off, and the log
+        // says so.
+        (End::WrongCount, &OLDER_ONES, aspiration_is("HELD (count of games disagrees)", "off here")),
+    ] {
         let project = ready.copy();
         write_result(&project, STEPS[2].id, end);
-        play_new(&project, &["hopeless"], 0);
+        let log = play_new(&project, &["hopeless"], 0);
+        assert_eq!(without_times(&log)[0], says, "{log}");
         assert_eq!(settings_of(&project, NEW_STEPS[0].id), new_step_settings(&NEW_STEPS[0], PLANNED_NETWORK, on), "{end:?}");
         assert_eq!(project.read("tools/benches.txt").matches("UseAspiration value true").count(), if on.len() == 5 { 2 } else { 0 });
     }
@@ -580,7 +718,9 @@ fn aspiration_windows_are_on_as_soon_as_they_have_passed() {
     let run = project.run("run-v03-steps.sh", &["hopeless"], "exit 3");
     assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
     write_result(&project, STEPS[2].id, End::Pass);
-    play_new(&project, &["hopeless", "history"], 0);
+    let log = play_new(&project, &["hopeless", "history"], 0);
+    let too_late = aspiration_is("PASS", "off here all the same, because the settings of this match were written before that");
+    assert_eq!(without_times(&log)[0], too_late, "{log}");
     assert_eq!(settings_of(&project, NEW_STEPS[0].id), new_step_settings(&NEW_STEPS[0], PLANNED_NETWORK, &OLDER_ONES));
     let on = [&with_aspiration[..], &["UseHopelessMoves"]].concat();
     assert_eq!(settings_of(&project, NEW_STEPS[1].id), new_step_settings(&NEW_STEPS[1], PLANNED_NETWORK, &on));
@@ -618,8 +758,9 @@ fn a_disturbed_step_is_played_once_more_and_the_replay_counts() {
         assert_eq!(new_matches(&project), [id, replay, NEW_STEPS[1].id]);
         let why = "The side without the new technique lost 5 games on time and 0 by a crash (more than 4 in all)";
         let disturbed = format!(
-            "DISTURBED: {id}, which says {first_says}. {why}. By the plan it decides nothing. The match is played once more, \
-             with the same settings and seed, as {replay}. That one counts, whatever its result."
+            "DISTURBED: {id}, which says {first_says} after 300 of at most 4000 games, crashes or illegal moves: 0, losses on time: 5 \
+             (5 by Tal-net-without-hopeless), count agrees with referee: True. {why}. By the plan it decides nothing. The match is \
+             played once more, with the same settings and seed, as {replay}. That one counts, whatever its result."
         );
         assert!(without_times(&log).contains(&disturbed.as_str()), "{log}");
         // Only the replay's result is given as the step's.
@@ -644,7 +785,8 @@ fn a_disturbed_step_is_played_once_more_and_the_replay_counts() {
         // Asked again, it plays nothing and says the same, but for step 0, which is
         // over.
         let again = play_new(&project, &["hopeless", "history"], 0);
-        assert_eq!(without_times(&again), without_times(&log)[2..]);
+        let before: Vec<&str> = without_times(&log).into_iter().filter(|line| !line.starts_with("step 0")).collect();
+        assert_eq!(without_times(&again), before);
         assert_eq!(new_matches(&project).len(), 3);
     }
 }
@@ -686,17 +828,213 @@ fn only_the_side_without_the_new_technique_makes_a_step_disturbed() {
     lose_by(&project, id, old, "abandoned", 5);
     make_up_test(&project, replay, End::Pass);
     lose_by(&project, replay, old, "time forfeit", 6);
-    let both = format!("{id} was disturbed, and so was its replay. Neither decides anything, and the cause has to be found.");
+    let both = format!(
+        "{id} decides nothing (DISTURBED), and neither does its replay (DISTURBED. The side without the new technique lost 6 games on \
+         time and 0 by a crash (more than 4 in all)). The cause has to be found."
+    );
     for _ in 0..2 {
         let log = play_new(&project, &["hopeless"], 1);
-        assert!(without_times(&log).ends_with(&[&format!("Stopping: {both}")]), "{log}");
+        assert!(without_times(&log).last().unwrap().starts_with(&format!("Stopping: {both} Somebody has to look at it.")), "{log}");
         assert_eq!(new_matches(&project), [id, replay]);
     }
     expect_nothing_new(&project, &["history"], &format!("Step 1 (hopeless) comes before 'history' in the plan and has no final result: {both}"));
 
     // And one that was cut short is not an answer yet.
     fs::remove_file(project.root.join(format!("results/{replay}/DONE"))).unwrap();
-    expect_nothing_new(&project, &["history"], &format!("{id} was disturbed, and {replay} has not been played to the end."));
+    expect_nothing_new(&project, &["history"], &format!("{id} decides nothing (DISTURBED), and {replay} has not been played to the end."));
+}
+
+/// The other sign of a disturbed laptop: the side without the new technique was more
+/// than 20% slower than in its fastest 20 games, in more than one in ten of the blocks
+/// of 20 games. The 300 games here are 15 blocks.
+#[test]
+fn a_step_is_disturbed_if_the_side_without_the_new_technique_was_slow() {
+    let ready = after_the_older_steps(End::Pass, End::Pass);
+    let (id, replay) = (NEW_STEPS[0].id, &format!("{}-replay", NEW_STEPS[0].id));
+    let blocks = |slow: usize, speeds: [u32; 2]| -> Vec<[u32; 2]> { (0..15).map(|number| if number < slow { speeds } else { [1000, 1000] }).collect() };
+    for (speeds, disturbed, says) in [
+        (blocks(0, [0, 0]), false, "its slowest block of 20 games was 0% slower than its fastest"),
+        (blocks(1, [500, 500]), false, "its slowest block of 20 games was 50% slower than its fastest"),
+        (blocks(14, [801, 801]), false, "its slowest block of 20 games was 20% slower than its fastest"),
+        // If only the side with the new technique is slow, that is its own doing.
+        (blocks(14, [300, 990]), false, "its slowest block of 20 games was 1% slower than its fastest"),
+        (blocks(2, [1000, 799]), true, "in 2 of 15 blocks of 20 games it was more than 20% slower than in its fastest block"),
+        (blocks(14, [500, 500]), true, "in 14 of 15 blocks of 20 games it was more than 20% slower than in its fastest block"),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, id, End::Pass);
+        play_at_speeds(&project, id, &speeds);
+        make_up_test(&project, replay, End::NoDecision);
+        let log = play_new(&project, &["hopeless"], 0);
+        assert_eq!(new_matches(&project).len(), 1 + usize::from(disturbed), "{says}: {log}");
+        if disturbed {
+            let why = format!("The side without the new technique was slow: {says}. By the plan it decides nothing.");
+            assert!(log.contains(&format!("DISTURBED: {id}, which says PASS")) && log.contains(&why), "{says}: {log}");
+            assert!(log.contains("step 1 (hopeless) finished: NO DECISION after "), "{says}: {log}");
+            assert!(project.read(&format!("matches/{replay}.conf")).contains(&format!("# Why: that match was disturbed. The side without the new technique was slow: {says}.\n")));
+        } else {
+            let speed = format!("step 1 (hopeless): speed of the side without the new technique: {says}");
+            assert!(without_times(&log).contains(&speed.as_str()), "{says}: {log}");
+            assert!(log.contains("step 1 (hopeless) finished: PASS after "), "{says}: {log}");
+        }
+    }
+}
+
+/// A match without a result is played once more from the start, with other openings: by
+/// the plan 1000 is added to its seed.
+#[test]
+fn a_step_without_a_result_is_played_once_more_with_another_seed() {
+    let ready = after_the_older_steps(End::Pass, End::Pass);
+    let (id, replay) = (NEW_STEPS[0].id, &format!("{}-replay", NEW_STEPS[0].id));
+    make_up_test(&ready, NEW_STEPS[1].id, End::Fail);
+    let with_hopeless = [&OLDER_ONES[..], &["UseHopelessMoves"]].concat();
+    let too_early = "It ended without a decision, but not all its games were played";
+    for (first, second, first_says, why, on) in [
+        (End::TooEarly, End::Pass, "ENDED TOO EARLY", too_early, &with_hopeless[..]),
+        (End::TooEarly, End::Fail, "ENDED TOO EARLY", too_early, &OLDER_ONES),
+        // This match was never cut off, so nothing explains the wrong count.
+        (
+            End::WrongCount,
+            End::NoDecision,
+            "HELD (count of games disagrees)",
+            "It says PASS, but our count of the games does not agree with the referee's: the two counts of its games are 2 apart after \
+             0 interruption(s), and the plan allows 4 for each",
+            &OLDER_ONES,
+        ),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, id, first);
+        make_up_test(&project, replay, second);
+        let log = play_new(&project, &["hopeless", "history"], 0);
+        assert_eq!(new_matches(&project), [id, replay, NEW_STEPS[1].id]);
+        assert!(log.contains(&format!("NO RESULT: {id}, which says {first_says} after 300 of at most 4000 games, ")), "{log}");
+        let once_more = format!(". {why}. By the plan it decides nothing. The match is played once more, with the same settings but seed 1311, as {replay}.");
+        assert!(log.contains(&once_more), "{log}");
+        assert_eq!(settings_of(&project, NEW_STEPS[1].id), new_step_settings(&NEW_STEPS[1], PLANNED_NETWORK, on), "{log}");
+
+        let changes = [("MATCH_ID", replay.as_str()), ("SEED", "1311")];
+        assert_eq!(settings_of(&project, replay), with(settings_in(HOPELESS_SETTINGS), &changes));
+        let text = project.read(&format!("matches/{replay}.conf"));
+        let header = format!(
+            "# REPLAY of {id} (matches/{id}.conf).\n\
+             # Same engines, options and time. The seed is another one, so the openings are others too.\n\
+             # Why: that match has no result. {why}.\n"
+        );
+        assert!(text.starts_with(&header), "{text}");
+        expect_saved_before_the_match(&project, replay);
+        // Asked again, it plays nothing more.
+        play_new(&project, &["hopeless", "history"], 0);
+        assert_eq!(new_matches(&project).len(), 3);
+    }
+
+    // Neither has a result: everything after it waits. A third time is not planned.
+    let project = ready.copy();
+    make_up_test(&project, id, End::TooEarly);
+    make_up_test(&project, replay, End::WrongCount);
+    let neither = format!("{id} decides nothing (NO RESULT), and neither does its replay (NO RESULT. It says PASS, but our count of the games");
+    for _ in 0..2 {
+        let log = play_new(&project, &["hopeless"], 1);
+        assert!(log.contains(&format!("Stopping: {neither}")), "{log}");
+        assert_eq!(new_matches(&project), [id, replay]);
+    }
+    expect_nothing_new(&project, &["history"], &format!("has no final result: {neither}"));
+
+    // A match that is spoiled can never have a result.
+    let project = ready;
+    make_up_test(&project, id, End::Pass);
+    make_up_test(&project, replay, End::Fail);
+    let run = project.run("run-v03-steps.sh", &["hopeless"], "exit 3");
+    assert_eq!(run.code, Some(4), "{}{}", run.out, run.err);
+    fs::remove_file(project.root.join(format!("results/{id}/network-1.talnet"))).unwrap();
+    assert!(play_new(&project, &["hopeless"], 4).contains("This match is spoiled."));
+    let log = play_new(&project, &["hopeless"], 0);
+    let why = format!("This match is spoiled. results/{id}/network-1.talnet is gone, so some games may have been played without it");
+    assert!(log.contains(&format!("NO RESULT: {id}. {why}. By the plan it decides nothing.")), "{log}");
+    assert!(log.contains("step 1 (hopeless) finished: FAIL after 300"), "{log}");
+    assert_eq!(settings_of(&project, replay)["SEED"], "1311");
+}
+
+/// A busy laptop explains a loss on time. It does not explain an illegal move, or a
+/// crash of the side with the new technique.
+#[test]
+fn what_a_match_has_shown_is_not_forgotten_because_it_is_played_once_more() {
+    let ready = after_the_older_steps(End::Pass, End::Pass);
+    let (id, replay) = (NEW_STEPS[0].id, &format!("{}-replay", NEW_STEPS[0].id));
+    make_up_test(&ready, NEW_STEPS[1].id, End::Fail);
+    let (new, old) = (1, 2);
+    let held = "step 1 (hopeless) passed on the evidence score but is HELD, not accepted: in the match before the replay there was an illegal \
+                move, or the side with the new technique crashed.";
+    for (first, problems, second, on) in [
+        (End::Pass, &[(old, "time forfeit", 5), (new, "illegal move", 3)][..], End::Pass, false),
+        (End::Pass, &[(old, "time forfeit", 5), (new, "abandoned", 2)], End::Pass, false),
+        (End::Fail, &[(old, "abandoned", 5), (old, "illegal move", 1)], End::Pass, false),
+        (End::TooEarly, &[(new, "abandoned", 1)], End::Pass, false),
+        // This is what a busy laptop does.
+        (End::Pass, &[(old, "time forfeit", 5), (old, "abandoned", 1), (new, "time forfeit", 2)], End::Pass, true),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, id, first);
+        for (engine, ending, count) in problems {
+            lose_by(&project, id, *engine, ending, *count);
+        }
+        make_up_test(&project, replay, second);
+        let log = play_new(&project, &["hopeless", "history"], 0);
+        assert_eq!(new_matches(&project), [id, replay, NEW_STEPS[1].id], "{problems:?}");
+        assert_eq!(log.contains(held), !on, "{problems:?}: {log}");
+        assert_eq!(log.contains("step 1 (hopeless) is accepted"), on, "{problems:?}: {log}");
+        let on = if on { &[&OLDER_ONES[..], &["UseHopelessMoves"]].concat()[..] } else { &OLDER_ONES };
+        assert_eq!(settings_of(&project, NEW_STEPS[1].id), new_step_settings(&NEW_STEPS[1], PLANNED_NETWORK, on), "{problems:?}");
+    }
+
+    // In step 3 the clock can run down. In a disturbed match that proves nothing, but
+    // the log names it. In one that was not disturbed it is what the plan calls faulty.
+    let id = NEW_STEPS[2].id;
+    make_up_test(&ready, NEW_STEPS[0].id, End::Fail);
+    play_new(&ready, &["hopeless", "history"], 0);
+    make_up_test(&ready, &format!("{id}-replay"), End::Pass);
+    for (first, lost_by_the_old_side, says) in [
+        (End::Pass, 5, "step 3 (clock) is accepted: on for both sides from here on."),
+        (End::TooEarly, 0, "step 3 (clock) passed on the evidence score but is HELD for good: with less than 0.22 seconds left,"),
+    ] {
+        let project = ready.copy();
+        make_up_test(&project, id, first);
+        run_out_of_time(&project, id, new, &[210]);
+        lose_by(&project, id, old, "time forfeit", lost_by_the_old_side);
+        let log = play_new(&project, &["clock"], 0);
+        let named = format!(
+            "{id} decides nothing, but the side with the new clock rule lost on time there. This is how much time it had left when it \
+             began the move: round 2 (0.210 seconds)"
+        );
+        assert!(without_times(&log).contains(&named.as_str()) && log.contains(says), "{first:?}: {log}");
+    }
+}
+
+/// A replay can take as long as the match itself. Whoever has asked the queue to stop
+/// does not wait for that.
+#[test]
+fn a_replay_does_not_begin_once_somebody_has_asked_the_queue_to_stop() {
+    let project = ready_for_the_evening();
+    add_the_new_program(&project);
+    let mut evening = make_up_the_evening(&project);
+    let (id, replay) = (NEW_STEPS[0].id, &format!("{}-replay", NEW_STEPS[0].id));
+    make_up_test(&project, id, End::Pass);
+    lose_by(&project, id, 2, "time forfeit", 5);
+    make_up_test(&project, replay, End::Fail);
+    // Somebody asks for it during step 1, and that match is disturbed.
+    let during_step_1 = format!("case \"$state\" in */{id}/*) {ASK_TO_STOP} ;; esac; {AS_MADE_UP}");
+    let run = project.run("run-evening-queue.sh", &[], &during_step_1);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
+    assert!(run.out.contains("results/evening-queue.STOP is there, so the replay is not played now."), "{}", run.out);
+    let log = whole_queue_log(&run.out);
+    assert_eq!(log[log.len() - 2..], ["START v0.3 step 1, skipping hopeless moves", &asked_to_stop(8)], "{}", run.out);
+    evening.push(id.to_string());
+    assert_eq!(matches_played(&project), evening);
+    assert!(!project.exists(&format!("matches/{replay}.conf")));
+
+    // Without that request it goes on where it was.
+    fs::remove_file(project.root.join("results/evening-queue.STOP")).unwrap();
+    play_new(&project, &["hopeless"], 0);
+    assert_eq!(new_matches(&project), [id, replay]);
 }
 
 /// Step 3 changes the clock rule itself. So its pass is held if the side with the
@@ -718,8 +1056,8 @@ fn a_pass_of_the_clock_step_is_held_if_the_new_rule_lost_on_time() {
 
     let never = "is HELD for good: with less than 0.22 seconds left, the new rule had let the clock run down. It stays off, \
                  and by the plan this pass never counts later.";
-    let repeats = "is HELD, neither accepted nor off. OWED by the plan: give Tal the position before each of these moves again, 100 times,";
-    let unknown = "is HELD, neither accepted nor off: a saved game does not say how much time was left.";
+    let repeats = "OWED by the plan: give Tal the position before each of these moves again, 100 times, with the same time on the clock";
+    let unknown = "a saved game does not say how much time was left. Somebody has to find that out first.";
     let accepted = "is accepted: on for both sides from here on.";
     struct Case<'a> {
         new_side: &'a [u32],
@@ -745,6 +1083,7 @@ fn a_pass_of_the_clock_step_is_held_if_the_new_rule_lost_on_time() {
         let log = play_new(&project, &["clock"], 0);
         assert!(log.contains(case.says), "{}: {log}", case.says);
         assert!(log.contains(case.games), "{}: {log}", case.games);
+        assert_eq!(log.contains("is HELD, neither accepted nor off."), case.ladder.is_none(), "{}: {log}", case.says);
         match case.ladder {
             Some(on) => {
                 play_new(&project, &["ladder"], 0);
@@ -781,14 +1120,231 @@ fn a_pass_of_the_clock_step_is_held_if_the_new_rule_lost_on_time() {
     assert!(log.contains("step 3 (clock) is not accepted and stays off."), "{log}");
     assert!(log.contains("round 1 (0.100 seconds)"), "{log}");
 
-    // A pass whose games do not add up waits for somebody. It does not if the clock
-    // had run down: then the answer is no, whatever the count.
-    for (left, says) in [(300, "HELD (count of games disagrees)"), (100, "HELD (the new rule had let the clock run down)")] {
+    // A pass whose games do not add up waits for somebody. If there was a loss on time
+    // as well, the repeats are owed too, and the log says both. It does not wait if the
+    // clock had run down: then the answer is no, whatever the count.
+    let count = "step 3 (clock): our count of the games does not agree with the referee's.";
+    for (left, says, waits) in [
+        (&[][..], "HELD (count of games disagrees)", true),
+        (&[300], "HELD (count of games disagrees, and losses on time have to be judged)", true),
+        (&[100], "HELD (the new rule had let the clock run down)", false),
+    ] {
         let project = ready.copy();
         make_up_test(&project, clock.id, End::WrongCount);
-        run_out_of_time(&project, clock.id, 1, &[left]);
-        let log = play_new(&project, &["clock"], 0);
-        assert!(log.contains(&format!("step 3 (clock) finished: {says} after ")), "{left}: {log}");
+        run_out_of_time(&project, clock.id, 1, left);
+        let log = play_with_an_interruption(&project, "clock");
+        assert!(log.contains(&format!("step 3 (clock) finished: {says} after ")), "{left:?}: {log}");
+        assert_eq!((log.contains(count), log.contains(repeats)), (waits, waits && !left.is_empty()), "{left:?}: {log}");
+        if waits {
+            let complaint = format!("Step 3 (clock) comes before 'ladder' in the plan and has no final result: v0.3-step3-clock says: {says}.");
+            expect_nothing_new(&project, &["ladder"], &complaint);
+        }
+    }
+
+    // When somebody has given Tal these positions again, he writes down how it went.
+    let project = ready.copy();
+    make_up_test(&project, clock.id, End::Pass);
+    run_out_of_time(&project, clock.id, 1, &[1500, 300]);
+    play_new(&project, &["clock"], 0);
+    let first = "repeated: round 2, 1.500 seconds left, 100 times, 0 too late\n";
+    for (repeated, why) in [
+        ("", "it has no line 'repeated:' for the move that came too late in round 2 with 1.500 seconds left"),
+        (first, "it has no line 'repeated:' for the move that came too late in round 4 with 0.300 seconds left"),
+    ] {
+        decide(&project, clock.id, "accepted", repeated);
+        let complaint = format!("HELD (positions have to be repeated). Until somebody has looked at that match, nobody knows whether its technique is on (results/{}/decision.txt does not count: {why}).", clock.id);
+        expect_nothing_new(&project, &["ladder"], &complaint);
+    }
+    decide(&project, clock.id, "accepted", &format!("{first}repeated: round 4, 0.300 seconds left, 120 times, 0 too late\n"));
+    let log = play_new(&project, &["clock", "ladder"], 0);
+    assert_eq!(log.matches(&decided(clock.id, "accepted")).count(), 2, "{log}");
+    assert!(log.contains("step 3 (clock) is accepted: on for both sides from here on."), "{log}");
+    assert_eq!(settings_of(&project, "v0.3c-ladder-sf2200-fast"), next_ladder_settings(2200, PLANNED_NETWORK, with_clock));
+}
+
+/// Some results wait until somebody has looked. What he decides stands in a file in
+/// git, and the plan goes on from there. Nobody has to change a script or a result.
+#[test]
+fn what_somebody_has_decided_about_a_held_step_counts() {
+    let ready = after_the_older_steps(End::Pass, End::Pass);
+    let (id, replay) = (NEW_STEPS[0].id, &format!("{}-replay", NEW_STEPS[0].id));
+    make_up_test(&ready, id, End::WrongCount);
+    make_up_test(&ready, NEW_STEPS[1].id, End::Fail);
+    let log = play_with_an_interruption(&ready, "hopeless");
+    let look = format!("is HELD, neither accepted nor off. Somebody has to look at it. What he decides goes into results/{id}/decision.txt");
+    assert!(log.contains(&look), "{log}");
+    let waits = "Step 1 (hopeless) comes before 'history' in the plan and has no final result: v0.3-step1-hopeless says: HELD (count of games disagrees).";
+    expect_nothing_new(&ready, &["history"], waits);
+
+    // A file that is not in git does not count, and neither does one that says
+    // something else.
+    let right = format!("match: {id}\ndecision: accepted\ndate: 27 December 2026\nreason: We looked at it.\n");
+    ready.write(&format!("results/{id}/decision.txt"), right.as_bytes());
+    expect_nothing_new(&ready, &["history"], &format!("(results/{id}/decision.txt does not count: it must be in git, unchanged)."));
+    write_decision(&ready, id, &right.replace("step1", "step2"));
+    expect_nothing_new(&ready, &["history"], &format!("(results/{id}/decision.txt does not count: it is about another match, v0.3-step2-hopeless)."));
+
+    // Accepted: on from here on. Off: off from here on.
+    for (decision, on, says) in [
+        ("accepted", &[&OLDER_ONES[..], &["UseHopelessMoves"]].concat()[..], "step 1 (hopeless) is accepted: on for both sides from here on."),
+        ("off", &OLDER_ONES, "step 1 (hopeless) is not accepted and stays off."),
+    ] {
+        let project = ready.copy();
+        decide(&project, id, decision, "");
+        let log = play_new(&project, &["hopeless", "history"], 0);
+        assert_eq!(log.matches(&decided(id, decision)).count(), 2, "{log}");
+        assert!(log.contains(says), "{log}");
+        assert_eq!(new_matches(&project), [id, id, NEW_STEPS[1].id]);
+        assert_eq!(settings_of(&project, NEW_STEPS[1].id), new_step_settings(&NEW_STEPS[1], PLANNED_NETWORK, on));
+    }
+
+    // Two matches that decide nothing: there is nothing to accept, but the technique
+    // can be left off, and then the others are played.
+    let project = after_the_older_steps(End::Pass, End::Pass);
+    make_up_test(&project, NEW_STEPS[1].id, End::Pass);
+    for id in [id, replay] {
+        make_up_test(&project, id, End::Pass);
+        lose_by(&project, id, 2, "time forfeit", 5);
+    }
+    play_new(&project, &["hopeless"], 1);
+    decide(&project, replay, "accepted", "");
+    expect_nothing_new(&project, &["history"], "decision.txt does not count: a match that decides nothing cannot be accepted)");
+    decide(&project, replay, "off", "");
+    let log = play_new(&project, &["hopeless", "history"], 0);
+    assert_eq!(log.matches(&decided(replay, "off")).count(), 2, "{log}");
+    assert_eq!(settings_of(&project, NEW_STEPS[1].id), new_step_settings(&NEW_STEPS[1], PLANNED_NETWORK, &OLDER_ONES));
+
+    // A result that does not wait stays what it is.
+    for (end, says) in [(End::Fail, "is not accepted and stays off."), (End::Crash, "is HELD, not accepted: there was a crash")] {
+        let project = after_the_older_steps(End::Pass, End::Pass);
+        make_up_test(&project, id, end);
+        play_new(&project, &["hopeless"], 0);
+        decide(&project, id, "accepted", "");
+        let log = play_new(&project, &["hopeless"], 0);
+        let nothing = format!("results/{id}/decision.txt changes nothing: this result does not wait for a decision.");
+        assert!(without_times(&log).contains(&nothing.as_str()) && log.contains(says), "{end:?}: {log}");
+    }
+}
+
+/// The older plan and round 2 have results that wait, too. Their scripts read the same
+/// file, so nobody can be told two different things.
+#[test]
+fn what_somebody_has_decided_counts_in_the_older_plans_too() {
+    let ready = ready_for_the_steps();
+    make_up_test(&ready, JOIN, End::WrongCount);
+    make_up_test(&ready, STEPS[0].id, End::Fail);
+    assert_eq!(ready.run("run-v02-net.sh", &["join"], "exit 3").code, Some(4));
+    play_parts(&ready, &["join"]);
+    expect_no_part(&ready, &["rfp"], "The join did not pass (it says: HELD (count of games disagrees))");
+
+    let project = ready.copy();
+    decide(&project, JOIN, "accepted", "");
+    let log = play_parts(&project, &["join", "rfp"]);
+    assert!(log.contains(&decided(JOIN, "accepted")) && log.contains("the join is accepted: on for both sides from here on."), "{log}");
+    assert_eq!(settings_of(&project, STEPS[0].id), step_settings(&STEPS[0], &JOINED));
+    let project = ready;
+    decide(&project, JOIN, "off", "");
+    let log = play_parts(&project, &["join"]);
+    assert!(log.contains(&decided(JOIN, "off")) && log.contains("the join is not accepted and stays off."), "{log}");
+    expect_no_part(&project, &["rfp"], "The join did not pass (it says: OFF (decided after a look at the match))");
+    add_the_new_program(&project);
+    let none = "The join did not pass (it says: OFF (decided after a look at the match)). By the plan none of the v0.3 steps is played then.";
+    expect_nothing_new(&project, &["hopeless"], none);
+
+    // Round 2: the test of a new network.
+    let test = "net-a2-sprt";
+    let ready = ready_for_attempt_2(End::Pass);
+    make_up_test(&ready, test, End::WrongCount);
+    let cut_off = format!("case \"$state\" in */{test}/*) exit 3 ;; esac; {AS_MADE_UP}");
+    assert_eq!(ready.run("run-net-round2.sh", &["2"], &cut_off).code, Some(4));
+    play_attempt(&ready, &["2"], 1);
+    assert!(verdict_of_attempt_2(&ready).starts_with("HELD: "));
+    let project = ready.copy();
+    decide(&project, test, "off", "");
+    let log = play_attempt(&project, &["2"], 0);
+    let verdict = "NOT KEPT: decided after a look at the test (results/net-a2-sprt/decision.txt). The kept network stays.\n";
+    assert!(verdict_of_attempt_2(&project) == verdict && log.contains(&decided(test, "off")), "{log}");
+    let project = ready;
+    make_up_level(&project, 2200, 100, 0);
+    play_parts(&project, &["ladder"]);
+    decide(&project, test, "accepted", "");
+    let log = play_attempt(&project, &["2"], 0);
+    let kept = "KEPT: the test said PASS and was accepted after a look at it (results/net-a2-sprt/decision.txt) (attempt 2 of 2";
+    assert!(verdict_of_attempt_2(&project).starts_with(kept) && log.contains(&decided(test, "accepted")), "{log}");
+}
+
+/// Nobody can decide against the plan: a file that does not fit it is not taken for a
+/// decision. The rules are in matches/README.md, "When somebody has looked at a held
+/// result".
+#[test]
+fn a_decision_has_to_fit_the_plan() {
+    let project = Project::new();
+    let read = |verdict: &str, problems: &str, count: &str, text: &str, clock_rule: &str| {
+        let summary = format!(
+            "{{\"engine1\": \"New\", \"engine2\": \"Old\", \"sprt\": {{\"verdict\": \"{verdict}\"}}, \"problems\": [{problems}], {count}}}"
+        );
+        project.write("results/a-match/summary.json", summary.as_bytes());
+        project.write("results/a-match/decision.txt", text.as_bytes());
+        shell(&project, &format!("python3 -I scripts/read-decision.py results/a-match {clock_rule}"))
+    };
+    let agrees = "\"matches_referee_count\": true, \"games_apart\": 0, \"interruptions\": 0";
+    let apart = |games: u32, interruptions: u32| {
+        format!("\"matches_referee_count\": false, \"games_apart\": {games}, \"interruptions\": {interruptions}")
+    };
+    let accepted = "# What we found out.\nmatch: a-match\ndecision: accepted\ndate: today\nreason: It is: fine.\n";
+    let off = &accepted.replace("accepted", "off");
+    let yes = "accepted today. Reason: It is: fine.";
+
+    // What the text of the file has to be like.
+    let no_reason = &accepted.replace("reason: It is: fine.\n", "");
+    for (text, answer) in [
+        (accepted, yes),
+        (off, "off today. Reason: It is: fine."),
+        ("", "refused there is no line 'match:'"),
+        (no_reason, "refused there is no line 'reason:'"),
+        (&accepted.replace("It is: fine.", ""), "refused this line cannot be read, or it is there twice: 'reason:'"),
+        (&(accepted.to_string() + "decision: off\n"), "refused this line cannot be read, or it is there twice: 'decision: off'"),
+        (&(accepted.to_string() + "repeated: 100 times\n"), "refused this line cannot be read, or it is there twice: 'repeated: 100 times'"),
+        (&accepted.replace("a-match", "b-match"), "refused it is about another match, b-match"),
+        (&accepted.replace("accepted", "yes"), "refused the decision has to be 'accepted' or 'off', not 'yes'"),
+    ] {
+        assert_eq!(read("PASS", "", agrees, text, ""), answer, "{text}");
+    }
+
+    // What can be accepted. To leave a technique off is always possible.
+    let crash = "{\"engine\": \"Old\", \"kind\": \"crash or disconnect\"}";
+    for (verdict, problems, count, answer) in [
+        ("PASS", "", &apart(4, 1), yes),
+        ("PASS", "", &apart(8, 2), yes),
+        ("PASS", "", &apart(5, 1), "refused the two counts of its games are 5 apart after 1 interruption(s), and the plan allows 4 for each"),
+        ("PASS", "", &apart(2, 0), "refused the two counts of its games are 2 apart after 0 interruption(s), and the plan allows 4 for each"),
+        ("PASS", "", &apart(0, 0), "refused the two counts of its games are 0 apart after 0 interruption(s), and the plan allows 4 for each"),
+        ("PASS", "", &"\"matches_referee_count\": null, \"games_apart\": null, \"interruptions\": 1".to_string(), "refused the referee left no count of its own in log.txt"),
+        ("PASS", "", &"\"matches_referee_count\": false".to_string(), "refused summary.json was written by an older version of scripts/summarize-match.py, so it does not say how far the two counts are apart. Run that script on the match again"),
+        ("NO DECISION", "", &agrees.to_string(), "refused only a PASS can be accepted, and the evidence of this match does not say PASS"),
+        ("PASS", crash, &apart(4, 1), "refused there was a crash or an illegal move, and by the plan such a pass never counts"),
+    ] {
+        assert_eq!(read(verdict, problems, count, accepted, ""), answer, "{verdict}, {problems}, {count}");
+        assert_eq!(read(verdict, problems, count, off, ""), "off today. Reason: It is: fine.");
+    }
+
+    // A test of a new clock rule: every move that came too late has to be repeated.
+    let late = |engine: &str, round: u32, left: &str| {
+        format!("{{\"engine\": \"{engine}\", \"kind\": \"loss on time\", \"round\": \"{round}\", \"clock_before_move_ms\": {left}}}")
+    };
+    let line = |round: u32, left: &str, times: u32, late: u32| format!("repeated: round {round}, {left} seconds left, {times} times, {late} too late\n");
+    let two = [late("New", 7, "300"), late("New", 9, "null"), late("Old", 8, "10")].join(", ");
+    for (repeated, answer) in [
+        (line(7, "0.300", 100, 0) + &line(9, "0.220", 100, 0), yes),
+        (String::new(), "refused it has no line 'repeated:' for the move that came too late in round 7 with 0.300 seconds left"),
+        (line(7, "0.301", 100, 0), "refused it has no line 'repeated:' for the move that came too late in round 7 with 0.300 seconds left"),
+        (line(7, "0.300", 100, 0), "refused it has no line 'repeated:' for the move that came too late in round 9"),
+        (line(7, "0.300", 100, 0) + &line(9, "0.219", 100, 0), "refused in round 9 the clock had run down to less than 0.22 seconds, and by the plan such a pass never counts"),
+        (line(7, "0.300", 99, 0), "refused the position in round 7 was repeated 99 times, and the plan asks for 100"),
+        (line(7, "0.300", 100, 1), "refused an answer in round 7 came too late again. By the plan Tal has a bug then, and the technique stays off"),
+        (line(7, "0.300", 100, 0) + &line(9, "0.220", 100, 0) + &line(8, "0.300", 100, 0), "refused it has a line 'repeated:' for a move in round 8 that did not come too late"),
+    ] {
+        assert_eq!(read("PASS", &two, agrees, &(accepted.to_string() + &repeated), "220"), answer, "{repeated}");
     }
 }
 
@@ -823,9 +1379,11 @@ fn the_next_candidate_climbs_from_where_the_last_one_stopped() {
     write_result(&project, STEPS[2].id, End::Pass);
     let log = play_new(&project, &["ladder"], 0);
     let expected = [
+        aspiration_is("PASS", "off here all the same, because the settings of this match were written before that"),
         format!("next candidate's ladder, level 2400 finished: scored 0.7025 in 200 games, {CLEAN}"),
         "At 2400 both candidates played the same match: the last one scored 0.5 (v0.2c-vs-sf19-elo2400-fast), the next one 0.7025 \
-         (v0.3c-vs-sf19-elo2400-fast). The network is the same, so a difference is a code change."
+         (v0.3c-vs-sf19-elo2400-fast). The network is the same, so a real difference is a code change. But 200 games each leave wide \
+         margins: nothing is claimed beyond the 95% intervals in the two summaries."
             .to_string(),
         format!("next candidate's ladder, level 2600 finished: scored 0.7 in 200 games, {CLEAN}"),
         "Score is not above 0.70, so the next candidate's ladder stops at 2600.".to_string(),
@@ -883,9 +1441,76 @@ fn a_new_freeze_does_not_go_on_with_the_results_of_the_old_one() {
         make_up_test(&project, step.id, End::Pass);
     }
     play_new(&project, &["hopeless"], 0);
+
+    // The record of the match has to name this program, and this network on both sides.
+    let record = "results/v0.3-step1-hopeless/versions.txt";
+    let right = project.read(record);
+    for (old, new, complaint) in [
+        (fingerprint(&project.root.join(NEW_BUILD)).as_str(), CONSTANT_SHA256, "that match was not played by builds/tal-v0.3-dev"),
+        ("  network 1:  nets/tal-r1-a1", "  network 1:  nets/other", "that match was not played by builds/tal-v0.3-dev"),
+        ("  network 2:  nets/tal-r1-a1", "  network 2:  nets/other", "the second engine did not play with nets/tal-r1-a1.talnet"),
+    ] {
+        assert!(right.contains(old), "{right}");
+        project.write(record, right.replace(old, new).as_bytes());
+        expect_nothing_new(&project, &["hopeless"], &format!("Stopping: by {record}, {complaint}"));
+        expect_nothing_new(&project, &["history"], &format!("has no final result: by {record}, v0.3-step1-hopeless was not played by"));
+    }
+    project.write(record, right.as_bytes());
+
     freeze(&project, &frozen("another new program", PLAIN, WITH_NETWORK));
     expect_nothing_new(&project, &["history"], "v0.3-step1-hopeless was not played by builds/tal-v0.3-dev");
     expect_nothing_new(&project, &["hopeless"], "is there already and does not say what the plan would play now");
+}
+
+/// The program is asked for before every part. But a part can be two matches, one after
+/// the other.
+#[test]
+fn a_program_that_changes_during_a_step_does_not_play_its_replay() {
+    let project = after_the_older_steps(End::Pass, End::Pass);
+    let id = NEW_STEPS[0].id;
+    make_up_test(&project, id, End::Pass);
+    lose_by(&project, id, 2, "time forfeit", 5);
+    make_up_test(&project, &format!("{id}-replay"), End::Pass);
+    let run = project.run("run-v03-steps.sh", &["hopeless"], &format!("echo '# changed' >>{NEW_BUILD}; {AS_MADE_UP}"));
+    assert_eq!((run.code, run.err.as_str()), (Some(1), ""), "{}", run.out);
+    let complaint = format!("Stopping before matches/{id}-replay.conf: {PLANNED_NETWORK} or {NEW_BUILD} has changed since this script started.");
+    assert!(run.out.contains(&complaint), "{}", run.out);
+    assert_eq!(new_matches(&project), [id]);
+}
+
+/// A plan is worth something only if it was fixed before the first game. So was
+/// everything that carries it out.
+#[test]
+fn nothing_is_played_before_the_plan_and_the_scripts_are_fixed() {
+    let project = after_the_older_steps(End::Pass, End::Pass);
+    make_up_test(&project, NEW_STEPS[0].id, End::Pass);
+    make_up_test(&project, NEW_STEPS[1].id, End::Pass);
+    let refused = |complaint: &str| {
+        for part in ["hopeless", "check", "quick-check"] {
+            expect_nothing_new(&project, &[part], complaint);
+        }
+    };
+    // The heading as it is until somebody fills in the date.
+    let plan = dated_plan();
+    let heading = plan.lines().find(|line| line.starts_with("## The plan for the v0.3 search steps (fixed on ")).unwrap();
+    let undated = "## The plan for the v0.3 search steps (fixed on <date and time of the commit>, before any of these games)";
+    project.write("matches/README.md", plan.replace(heading, undated).as_bytes());
+    project.commit("matches/README.md");
+    refused("in matches/README.md the heading of the plan for the v0.3 search steps has no date yet.");
+    project.write("matches/README.md", plan.as_bytes());
+    refused("must be in git, unchanged, before the first game. These are not: matches/README.md");
+    project.commit("matches/README.md");
+    shell(&project, "echo '# changed' >>scripts/net-common.sh; echo '# changed' >>scripts/summarize-match.py");
+    refused("These are not: scripts/net-common.sh scripts/summarize-match.py");
+    project.commit("scripts");
+    shell(&project, "git rm -q --cached scripts/read-decision.py; git commit -q -m 'without one'");
+    refused("These are not: scripts/read-decision.py");
+    project.commit("scripts");
+
+    // Later nobody asks for it any more: this file is also the place for other plans.
+    play_new(&project, &["hopeless"], 0);
+    shell(&project, "echo 'Another plan.' >>matches/README.md; echo '# changed' >>scripts/play.sh");
+    play_new(&project, &["hopeless", "history"], 0);
 }
 
 #[test]
@@ -1013,6 +1638,9 @@ fn the_summary_says_how_much_time_was_left_before_a_lost_move() {
     let late = "0.00/11 0.179s, tl=-0.041s, n=10553";
     let never_came = "Nc6 {-0.20/9 0.100s, tl=5.250s, n=1000, White loses on time (100ms overrun)}";
     let games = [
+        // This game was cut off with its match and played again. So it does not count,
+        // but it is listed all the same.
+        game(1, "", "0-1", "time forfeit", &format!("{opening} 3. Bc4 {{{late}, White loses on time (41ms overrun)}}")),
         // The late move is in the game: 0.179 seconds less 0.041.
         game(1, "", "0-1", "time forfeit", &format!("{opening} 3. Bb5 {{{late}, White loses on time (41ms overrun)}}")),
         game(2, "", "1-0", "time forfeit", &format!("{opening} 3. Bb5 {{+0.31/9 0.100s, tl=1.000s, n=9}} a6 {{{late}, Black loses on time (41ms overrun)}}")),
@@ -1034,7 +1662,7 @@ fn the_summary_says_how_much_time_was_left_before_a_lost_move() {
     assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{}", run.out);
 
     let read = "import json; print([p.get('clock_before_move_ms', '-') for p in json.load(open('results/late/summary.json'))['problems']])";
-    assert_eq!(shell(&project, &format!("python3 -I -c \"{read}\"")), "[138, 138, 138, 138, None, None, '-']");
+    assert_eq!(shell(&project, &format!("python3 -I -c \"{read}\"")), "[138, 138, 138, 138, None, None, '-', 138]");
     let summary = project.read("results/late/summary.md");
     for row in [
         "| Game | Round | What | Who | Clock before that move | Referee's note |",
@@ -1042,6 +1670,7 @@ fn the_summary_says_how_much_time_was_left_before_a_lost_move() {
         "| 2 | 2 | loss on time | Two | 0.138 s | Black loses on time (41ms overrun) |",
         "| 6 | 6 | loss on time | One | not in the saved game | time forfeit |",
         "| 7 | 7 | crash or disconnect | One |  | White disconnects |",
+        "| not counted | 1 | loss on time | One | 0.138 s | White loses on time (41ms overrun) |",
     ] {
         assert!(summary.lines().any(|line| line == row), "{row}: {summary}");
     }
