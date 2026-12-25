@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use tal_core::eval::{Evaluator, PstEval};
-use tal_core::nnue::{checksum, feature_index, FILE_BYTES, HIDDEN};
+use tal_core::nnue::{checksum, feature_index, FILE_BYTES, HIDDEN, LONGEST_FILE_BYTES};
 use tal_core::position::Position;
 use tal_core::types::{Color, PieceType};
 
@@ -42,10 +42,13 @@ fn a_good_network_is_loaded_announced_and_used() {
     let folder = TemporaryFolder::new();
     let position = format!("position fen {MIDDLEGAME}");
     let board = Position::from_fen(MIDDLEGAME).unwrap();
-    for seed in 1..4 {
-        let net = random_network(seed);
+    for (seed, small) in [(1, false), (2, false), (3, false), (1, true), (2, true), (3, true)] {
+        let mut net = random_network(seed);
+        if small {
+            net = net.in_small_form();
+        }
         let bytes = net.to_bytes();
-        let path = folder.write(&format!("random-{seed}.talnet"), &bytes);
+        let path = folder.write(&format!("random-{seed}-{small}.talnet"), &bytes);
         let run = uci(&[&load(&path), "isready", &position, "eval", "quit"]);
         assert_eq!(run.code, Some(0), "{}", run.err);
 
@@ -180,8 +183,9 @@ fn a_file_that_is_no_good_stops_the_program() {
 
     // Two files whose checksum is right, so only the later checks can object.
     let repaired = |mut bytes: Vec<u8>| {
-        let sum = checksum(&bytes[..FILE_BYTES - 8]);
-        bytes[FILE_BYTES - 8..].copy_from_slice(&sum.to_le_bytes());
+        let end = bytes.len() - 8;
+        let sum = checksum(&bytes[..end]);
+        bytes[end..].copy_from_slice(&sum.to_le_bytes());
         bytes
     };
     let mut wrong_shape = good.clone();
@@ -191,6 +195,14 @@ fn a_file_that_is_no_good_stops_the_program() {
 
     let mut twice = good.clone();
     twice.extend_from_slice(&good);
+
+    // The same for the small form of a network file.
+    let small = random_network(5).in_small_form().to_bytes();
+    let mut small_changed = small.clone();
+    small_changed[5_000] ^= 0x40;
+    let small_and_more = [&small[..], &[0, 0]].concat();
+    // Far more bytes than any network file can have.
+    let endless = [b"TALNET02".as_slice(), &vec![0; 2 * LONGEST_FILE_BYTES]].concat();
 
     std::fs::create_dir(folder.path().join("a-folder")).unwrap();
     let missing = folder.path().join("missing.talnet").to_str().unwrap().to_string();
@@ -204,6 +216,13 @@ fn a_file_that_is_no_good_stops_the_program() {
         (folder.write("text.talnet", b"this is not a network"), "bytes"),
         (folder.write("shape.talnet", &repaired(wrong_shape)), "hidden size"),
         (folder.write("large.talnet", &too_large.to_bytes()), "too large"),
+        (folder.write("small-damaged.talnet", &small_changed), "damaged"),
+        (folder.write("small-cut-short.talnet", &small[..small.len() - 1]), "damaged"),
+        (folder.write("small-half.talnet", &small[..50_000]), "bytes"),
+        (folder.write("small-and-more.talnet", &small_and_more), "damaged"),
+        (folder.write("small-list-cut.talnet", &repaired(small[..small.len() - 2].to_vec())), "the list has"),
+        (folder.write("small-large.talnet", &too_large.in_small_form().to_bytes()), "too large"),
+        (folder.write("endless.talnet", &endless), "no network file has more than"),
         (folder.path().join("a-folder").to_str().unwrap().to_string(), "directory"),
     ];
     for (path, reason) in cases {

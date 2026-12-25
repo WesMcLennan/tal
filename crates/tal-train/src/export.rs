@@ -84,17 +84,27 @@ pub fn back_to_decimals(network: &Network) -> Params<f32, HIDDEN> {
 }
 
 /// Writes the network of a checkpoint as a `.talnet` file and returns it as
-/// read back from the disk. A network with artificial data in it has to be
-/// called `ARTIFICIAL-...`.
+/// read back from the disk.
+pub fn write_network(checkpoint: &Checkpoint, path: &Path) -> Result<Network, String> {
+    write_network_file(&round_weights(&checkpoint.weights)?, checkpoint.artificial_examples() > 0, path)
+}
+
+/// Whether a network file is called `ARTIFICIAL-...`.
+pub fn is_marked_as_artificial(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(ARTIFICIAL_NAME))
+}
+
+/// Writes a `.talnet` file and returns the network as read back from the disk.
+/// If the network was trained with artificial data, the file has to be called
+/// `ARTIFICIAL-...`.
 ///
 /// Before anything is written, the bytes go through the engine's own reader,
 /// so a file the engine would refuse is never made.
-pub fn write_network(checkpoint: &Checkpoint, path: &Path) -> Result<Network, String> {
+pub fn write_network_file(network: &Network, artificial: bool, path: &Path) -> Result<Network, String> {
     if path.extension().is_none_or(|ending| ending != "talnet") {
         return Err(format!("the name of a network file must end in .talnet, not {}", path.display()));
     }
-    let marked = path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(ARTIFICIAL_NAME));
-    if checkpoint.artificial_examples() > 0 && !marked {
+    if artificial && !is_marked_as_artificial(path) {
         return Err(format!(
             "this network was trained with artificial test data, so it must never play a recorded game. To make that \
              plain to everybody who comes across the file, its name must begin with {ARTIFICIAL_NAME}"
@@ -107,11 +117,10 @@ pub fn write_network(checkpoint: &Checkpoint, path: &Path) -> Result<Network, St
             path.display()
         ));
     }
-    let network = round_weights(&checkpoint.weights)?;
     let bytes = network.to_bytes();
     let read_back = |bytes: &[u8]| {
         let back = Network::from_bytes(bytes).map_err(|e| format!("the engine would refuse this network: {e}"))?;
-        if back != network {
+        if back != *network {
             return Err("the network changed while being written and read back".to_string());
         }
         Ok(back)

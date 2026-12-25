@@ -290,6 +290,15 @@ fn a_network_can_do_the_evaluating() {
 
     let evaluation = folder.manifest("net.bin")["evaluation"].clone();
     assert_eq!(evaluation, format!("network some.talnet, checksum {:016x}", net.file_checksum()));
+    // The same network in the small form of the file plays the same games. The
+    // manifest says which of the two files it was.
+    let small = net.in_small_form();
+    fs::write(folder.path("small.talnet"), small.to_bytes()).unwrap();
+    let settings = settings.replace("some.talnet", "small.talnet");
+    succeed(folder.tal_gen(&format!("selfplay --out small.bin {settings}")));
+    assert_eq!(folder.records("small.bin"), folder.records("net.bin"));
+    let evaluation = folder.manifest("small.bin")["evaluation"].clone();
+    assert_eq!(evaluation, format!("network small.talnet, checksum {:016x}", small.file_checksum()));
     // And it really was the network: the hand-typed evaluation plays other games.
     assert_ne!(all_records(&retell(PstEval::new, 4, 3, 300)), all_records(&expected));
 }

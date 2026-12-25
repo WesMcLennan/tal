@@ -142,18 +142,11 @@ check_listed "$KEPT" "$KEPT_NET" "$KEPT_SHA"
 say "Attempt $N: $NEW against the kept network, $KEPT_NET (attempt $KEPT)."
 
 # One network, one attempt. A network that has already played may not be tested
-# again under a new number. The settings files are searched too: they are in git,
-# so they still know about a match whose results folder is gone. Once the attempt
+# again under a new number, and that goes for both of its files. Once the attempt
 # has begun this is not asked any more: a network that was kept plays elsewhere
 # later on.
 if [ ! -f "results/net-a$N-trial/match.conf" ]; then
-    for other in results/*/versions.txt matches/*.conf; do
-        [ -f "$other" ] || continue
-        case "$other" in "results/net-a$N-"* | "matches/net-a$N-"*) continue ;; esac
-        if grep -q "$NEW_SHA" "$other"; then
-            stop "Refusing to run: this network already played, see $other. The same network is never tested twice."
-        fi
-    done
+    stop_if_it_has_played "$N" "$NEW" "$NEW_SHA"
 fi
 
 if [ "$ONLY_CHECK" = "yes" ]; then

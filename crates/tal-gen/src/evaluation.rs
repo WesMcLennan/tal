@@ -87,16 +87,19 @@ mod tests {
     fn a_network_evaluator_gives_the_networks_scores() {
         let folder = Folder::new("network");
         let file = folder.paths().data;
-        fs::write(&file, pawn_network().to_bytes()).unwrap();
-        let choice = EvalChoice::load(Some(&file)).unwrap();
-        let mut eval = choice.evaluator();
-        assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")), 400);
-        // Black to move: White's pawn is not Black's own, so it counts 0.
-        assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1")), 0);
-        // Black's own pawn on e7 is the mirror image of White's on e2.
-        assert_eq!(eval.evaluate(&pos("4k3/4p3/8/8/8/8/8/4K3 b - - 0 1")), 400);
-        assert!(choice.description().contains(&file.display().to_string()));
-        assert_eq!(choice.network_checksum(), Some(pawn_network().file_checksum()));
+        // A network file can have two forms, and either will do.
+        for net in [pawn_network(), pawn_network().in_small_form()] {
+            fs::write(&file, net.to_bytes()).unwrap();
+            let choice = EvalChoice::load(Some(&file)).unwrap();
+            let mut eval = choice.evaluator();
+            assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")), 400);
+            // Black to move: White's pawn is not Black's own, so it counts 0.
+            assert_eq!(eval.evaluate(&pos("4k3/8/8/8/8/8/4P3/4K3 b - - 0 1")), 0);
+            // Black's own pawn on e7 is the mirror image of White's on e2.
+            assert_eq!(eval.evaluate(&pos("4k3/4p3/8/8/8/8/8/4K3 b - - 0 1")), 400);
+            assert!(choice.description().contains(&file.display().to_string()));
+            assert_eq!(choice.network_checksum(), Some(net.file_checksum()));
+        }
     }
 
     #[test]

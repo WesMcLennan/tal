@@ -12,22 +12,56 @@ December 2026).
 
 ## What a network is
 
-A file of about 197,000 bytes ending in `.talnet`: the numbers of a small
-neural network that judges chess positions in place of Tal's hand-typed
-evaluation. The exact format is in `docs/phase2-design.md` (section 3.5). The
-file ends with a checksum, and the engine refuses a file whose checksum does
-not match. To use one:
+A file ending in `.talnet`: the numbers of a small neural network that judges
+chess positions in place of Tal's hand-typed evaluation. The exact format is in
+`docs/phase2-design.md` (section 3.5). The file ends with a checksum, and the
+engine refuses a file whose checksum does not match. To use one:
 
 ```
 setoption name EvalFile value nets/<name>.talnet
 ```
 
+**Big and small files** (new on 24 December 2026). A network can be stored in two
+ways. The big file has two bytes for every number. The small one has one byte for
+every number, and in full only the few that do not fit into one byte. That is
+about half the size. Nothing is rounded, so Tal plays exactly the same moves with
+either file. Only a program built after this change can read a small file. The one
+that played with attempt 1, `builds/tal-p2r1`, refuses it with a message.
+
+The files in this folder are the big ones. This makes the small one, always the
+same, byte for byte:
+
+```
+cargo run --release -p tal-train -- shrink --net nets/<name>.talnet --out <new file>.talnet
+```
+
+The two files have different checksums. Tal prints the checksum of the file it has
+loaded, so this list says which file that was. The last column is the count of
+positions from `tal bench 9 --net <file>`. If two files give the same count, the
+search went the same way with both.
+
+**Both files are one network, and one network is one attempt.** The small file of a
+network that has played is not a new try, and neither is the big one after the small
+one. So both files are in this list before either of them plays a recorded game. The
+scripts that play the tests look here. They refuse a network that has already played as
+its other file, and one that does not have both of its files in this list. (If a new
+kind of network can be stored in one way only, its row has to say "the only form".)
+
+| Network | File | Bytes | Checksum that Tal prints | sha256 | `bench 9` |
+|---|---|---|---|---|---|
+| `tal-r1-a1` | big, in this folder | 197,420 | `1fdb548806dfd607` | 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0 | 186,210,678 |
+| `tal-r1-a1` | small, in the play page | 95,420 | `7dd01ed1039c640e` | b4ca82eb861352ebd68bd6e09c3cc9903da2a4f43faa18b8446900795813e4c4 | 186,210,678 |
+| `tal-r2-a2` | big, in this folder | 197,420 | `e20926180d85b3d6` | a2d0299b8c714fbd7566f97cef8ee466b5e70614a817d6df6badb5d89304a615 | 193,121,326 |
+| `tal-r2-a2` | small | 97,102 | `df6b9ab17558e290` | 8023c76562953ce093c06b7969df76363c187d1a98c93f5d8ffe28aa7600a650 | 193,121,326 |
+
 ## How a network gets onto this list
 
 1. It is trained with `tal-train` on data made with `tal-data` or `tal-gen`.
    The run's settings and log are kept under `training/<run>/`.
-2. Its file is saved here and committed, and a row is added below with its
-   sha256, **before** it plays a single recorded game.
+2. Its file is saved here and committed, a row is added below with its sha256,
+   and both of its files go into the list above, **before** it plays a single
+   recorded game. (`tal-train shrink` makes the small file and prints the bytes,
+   the checksum and the sha256 of both.)
 3. It is tested under rules that were fixed before it was trained. They are in
    `matches/README.md`. Attempt 1 played against the hand-typed evaluation ("The
    plan for Phase 2, round 1", `scripts/run-net-experiment.sh`). From attempt 2

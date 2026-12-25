@@ -469,6 +469,15 @@ were deleted and their loss, 0.00805, says nothing about the real one.)
 - If the join is waiting for a look, nobody knows the candidate's search,
   and round 2 waits.
 
+**Added in the evening of 24 December 2026, before the first game of any
+network of round 2.** Since today a network can be stored in two files, a big
+and a small one, with different fingerprints (`docs/phase2-design.md`, section
+3.5). Tal plays the same moves with either. So **both files are one network and
+one attempt**, in this round and in every other: a network that has played as
+one of them is never tested again as the other. Both are listed in
+`nets/README.md` before either of them plays. The scripts look for both, and
+refuse a network whose two files are not listed. This makes no pass easier.
+
 **Order of play from the evening of 24 December 2026:** the join, the
 candidate's ladder, the pair at 2200, the matches of attempt 2 if its
 network is ready, step 3, step 5, the slow match that the v0.1.0 plan still

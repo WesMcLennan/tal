@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tal_core::eval::{AnyEval, Evaluator};
 use tal_core::game::Game;
 use tal_core::net_eval::{NetEval, Workload};
-use tal_core::nnue::{Network, FILE_BYTES};
+use tal_core::nnue::{Network, LONGEST_FILE_BYTES};
 use tal_core::perft::perft_divide;
 use tal_core::position::Position;
 use tal_core::search::{Features, Limits, Score, SearchControl, SearchReport, Searcher};
@@ -446,7 +446,7 @@ fn parse_set_option(line: &str) -> Option<(String, &str)> {
         if word.is_empty() || word == "value" {
             break;
         }
-        name.push(word.to_lowercase());
+        name.push(word.to_ascii_lowercase());
     }
     if name.is_empty() {
         return None;
@@ -486,7 +486,7 @@ fn read_number(text: &str) -> Result<u64, String> {
 
 /// Reads the value of an option that is either on or off.
 fn read_switch(text: &str) -> Result<bool, String> {
-    match text.to_lowercase().as_str() {
+    match text.to_ascii_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(format!("'{text}' is neither 'true' nor 'false'")),
@@ -500,7 +500,9 @@ fn asks_for_hand_typed(path: &str) -> bool {
 }
 
 /// Says in words which evaluation this is. For a network: its file, and the
-/// checksum that tells it from every other network.
+/// checksum at the end of that file, which tells it from every other network
+/// file. (One network can be stored in two forms, a big and a small file. Their
+/// checksums are different, so this also says which of the two was loaded.)
 ///
 /// This looks at the evaluation itself every time, instead of remembering what
 /// was asked for. So if the two ever differed, Tal's own output would show it.
@@ -527,13 +529,13 @@ fn warning_about(eval: &AnyEval) -> Option<String> {
 /// Reads a network file and gets the network ready for play.
 fn load_network(path: &str) -> Result<NetEval, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
-    // Read at most one byte more than a network file has. That is enough to
-    // notice a file that is too long, and it means that a wrong path (say, 20
-    // GB of training data) cannot fill the computer's memory.
+    // Read at most one byte more than the longest network file can have. That
+    // is enough to notice a file that is too long, and it means that a wrong
+    // path (say, 20 GB of training data) cannot fill the computer's memory.
     let mut bytes = Vec::new();
-    file.take(FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > FILE_BYTES {
-        return Err(format!("a network file must be exactly {FILE_BYTES} bytes, and this one is longer"));
+    file.take(LONGEST_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > LONGEST_FILE_BYTES {
+        return Err(format!("no network file has more than {LONGEST_FILE_BYTES} bytes, and this one has"));
     }
     NetEval::new(Network::from_bytes(&bytes)?)
 }
@@ -672,13 +674,25 @@ fn run_bench(depth: u32, features: Features, eval: AnyEval, eval_label: String) 
 /// update the last position's totals, and how often it had to start again.
 fn describe_workload(workload: &Workload) -> String {
     let scores = workload.updates + workload.recounts;
-    let percent = |part: u64| 100.0 * part as f64 / scores.max(1) as f64;
     format!(
-        "network scores {scores}: {:.3}% by updating ({:.2} inputs changed on average), {:.3}% counted from scratch",
-        percent(workload.updates),
-        workload.changed_inputs as f64 / workload.updates.max(1) as f64,
-        percent(workload.recounts),
+        "network scores {scores}: {}% by updating ({} inputs changed on average), {}% counted from scratch",
+        divide(100 * workload.updates, scores, 3),
+        divide(workload.changed_inputs, workload.updates, 2),
+        divide(100 * workload.recounts, scores, 3),
     )
+}
+
+/// `number / by` with this many digits after the point, rounded.
+///
+/// Rust can print decimal numbers by itself. But nothing else in this program
+/// does, and that one line made it more than 12,000 bytes bigger
+/// (`docs/size-trials.md`, section 4). So this stays with whole numbers: for
+/// three digits it works out how many thousandths there are.
+fn divide(number: u64, by: u64, digits: u32) -> String {
+    let by = by.max(1);
+    let one = 10u64.pow(digits);
+    let parts = (number * one + by / 2) / by;
+    format!("{}.{:0width$}", parts / one, parts % one, width = digits as usize)
 }
 
 /// Does what the command line asks, without waiting for typed input. See
@@ -764,4 +778,27 @@ fn main() {
     }
     // The app closed our input without saying "quit": shut down cleanly.
     engine.finish_search();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::divide;
+
+    #[test]
+    fn dividing_whole_numbers_prints_what_decimal_numbers_would() {
+        assert_eq!(divide(100 * 2, 3, 3), "66.667");
+        assert_eq!(divide(100, 100_000, 3), "0.001");
+        assert_eq!(divide(100, 1, 3), "100.000");
+        assert_eq!(divide(7, 2, 2), "3.50");
+        // With no positions at all there is nothing to divide by.
+        assert_eq!(divide(0, 0, 3), "0.000");
+        // The same text as Rust's own. (Only a number exactly half way between
+        // two results could differ, and with these there is none.)
+        for (part, whole) in (1..2_000).map(|i| (i * 104_729, i * 7_919 + 150_000_000)) {
+            let percent = 100.0 * part as f64 / whole as f64;
+            assert_eq!(divide(100 * part, whole, 3), format!("{percent:.3}"), "{part} of {whole}");
+            let average = whole as f64 / part as f64;
+            assert_eq!(divide(whole, part, 2), format!("{average:.2}"), "{whole} by {part}");
+        }
+    }
 }

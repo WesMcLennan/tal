@@ -184,3 +184,5 @@ grep -E '^(limit for the 50-move counter|input files|records in all inputs|dropp
     sed 's/^/  pool manifest: /' || true
 echo "  check-net, last lines:"
 tail -6 "$best_dir.check-net.out" | sed 's/^/    /'
+echo "  and both files of the network in the list of big and small files. This prints what belongs there:"
+echo "    cargo run --release -p tal-train -- shrink --net $NET --out <new file>.talnet"

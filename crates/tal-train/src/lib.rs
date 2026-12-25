@@ -27,6 +27,7 @@
 //! * `manifest` - the notes on where a data file came from
 //! * `validation` - measuring how well something predicts the teacher
 //! * `export`   - rounding the weights and writing the engine's network file
+//! * `shrink`   - making a smaller file of the same network
 //! * `check`    - do the trainer and the engine agree?
 //! * `config`   - `config.txt`, the record of how a run was made
 //! * `log`      - `log.txt`, the record of how it went
@@ -52,6 +53,7 @@ pub mod overlap;
 pub mod parallel;
 pub mod recipe;
 pub mod settings;
+pub mod shrink;
 pub mod train;
 pub mod trainer;
 pub mod validation;

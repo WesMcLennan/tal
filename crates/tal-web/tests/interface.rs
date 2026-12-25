@@ -13,7 +13,7 @@ use std::path::Path;
 use tal_core::eval::AnyEval;
 use tal_core::game::{Game, GameStatus};
 use tal_core::net_eval::NetEval;
-use tal_core::nnue::{Network, FILE_BYTES};
+use tal_core::nnue::Network;
 use tal_core::position::{Position, START_FEN};
 use tal_core::search::{Features, Limits, Score, SearchControl, Searcher};
 use tal_core::types::Color;
@@ -80,10 +80,16 @@ fn load_network(bytes: &[u8]) -> i32 {
     tal_load_network(send(bytes))
 }
 
-/// The network that the page is built with.
-fn network_file() -> Vec<u8> {
+/// The network that the page is built with, as it is kept in `nets/`.
+fn big_network_file() -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nets/tal-r1-a1.talnet");
     std::fs::read(&path).unwrap_or_else(|problem| panic!("{}: {problem}", path.display()))
+}
+
+/// The same network in the small form, which is what `scripts/build-web.sh` puts
+/// into the page.
+fn network_file() -> Vec<u8> {
+    Network::from_bytes(&big_network_file()).unwrap().in_small_form().to_bytes()
 }
 
 /// An answer such as `e2e4 cp 35 depth 12 positions 1000000`, taken apart.
@@ -305,7 +311,8 @@ fn a_finished_game_has_no_best_move() {
 #[test]
 fn a_network_gives_the_scores_that_tal_core_works_out() {
     let file = network_file();
-    let network = Network::from_bytes(&file).unwrap();
+    // What is right comes from the big file: both forms must give its scores.
+    let network = Network::from_bytes(&big_network_file()).unwrap();
     let hand_typed: Vec<i32> = POSITIONS.iter().map(|fen| {
         set_position(fen);
         tal_evaluate()
@@ -346,7 +353,8 @@ fn a_damaged_network_is_refused_and_the_one_in_use_stays() {
     damaged[5_000] ^= 1;
     assert_eq!(load_network(&damaged), 0);
     assert!(answer().contains("damaged"), "{}", answer());
-    assert_eq!(load_network(&file[..FILE_BYTES - 1]), 0);
+    assert_eq!(load_network(&file[..file.len() - 1]), 0);
+    assert_eq!(load_network(&big_network_file()[..file.len()]), 0);
     assert_eq!(load_network(b"not a network"), 0);
     assert_eq!(load_network(b""), 0);
 
