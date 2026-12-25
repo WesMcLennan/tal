@@ -1,7 +1,7 @@
 //! From tal-gen's batches to the finished pool: `pool`, run as a program.
 
 mod common;
-use common::batches::{manifest, newer, told_0, write_batch};
+use common::batches::{long_games, manifest, newer, told_0, write_batch};
 use common::samples::{blocked_positions, blocklist, Samples};
 use common::{as_the_mover_sees_it, check_random_order, mirrored, records, sorted, tal_data, Answer, Folder};
 
@@ -327,37 +327,6 @@ fn the_validation_set_does_not_depend_on_the_other_batches() {
     // All three are different pools.
     let hashes: HashSet<String> = ["all.bin", "fewer.bin", "piles.bin"].map(|out| sha256(&folder.read(out))).into();
     assert_eq!(hashes.len(), 3);
-}
-
-/// Random games from an endgame in which no pawn can move at first, so that many
-/// half-moves go by without a capture or a pawn move. Three of four positions
-/// are saved. Answers with their records, and with the number that the pool
-/// should go by: the half-moves since the first saved position after the last
-/// capture or pawn move. Here it is found with the real 50-move counter.
-fn long_games(seed: u64) -> (Vec<Record>, Vec<u32>) {
-    let mut rng = Rng::new(seed);
-    let (mut records, mut counts) = (Vec::new(), Vec::new());
-    for _ in 0..12 {
-        let mut pos = Position::from_fen("4k2r/8/8/p1p1p2p/P1P1P2P/8/8/R3K3 w Qk - 0 30").unwrap();
-        // How far the game has come, and where it was when the count began.
-        let (mut half_moves, mut began) = (0, 0);
-        while !legal_moves(&pos).is_empty() && pos.halfmove_clock() < 100 {
-            let real = u32::from(pos.halfmove_clock());
-            // The count began before `began` only if positions were not saved.
-            began = began.max(half_moves - real);
-            if rng.below(4) > 0 {
-                let score = rng.below(501) as i32 - 250;
-                records.push(Record::from_position(&pos, score, 1, 8, SOURCE_STOCKFISH_LABELLED).unwrap());
-                counts.push(half_moves - began);
-            } else if began == half_moves {
-                began += 1;
-            }
-            let moves = legal_moves(&pos);
-            pos = pos.play(moves.get(rng.below(moves.len() as u64) as usize)).unwrap();
-            half_moves += 1;
-        }
-    }
-    (records, counts)
 }
 
 #[test]
