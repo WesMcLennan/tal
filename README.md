@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Tal is a chess engine written in Rust. It runs on one CPU core and judges
-positions with a small neural network. The program is about 570 KB, the network
+positions with a small neural network. The program is under 600 KB, the network
 is 197 KB, and there are no outside libraries.
 
 It's named after Mikhail Tal, the 1960 world champion, who was famous for
