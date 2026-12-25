@@ -29,12 +29,11 @@ fi
 # simd128: lets the compiler use instructions that treat many numbers at once.
 #   The network is mostly long rows of numbers, so this makes Tal about 3 times
 #   as fast (measured on 24 December 2026). Browsers know them since 2023.
-# strip: leaves out the table of function names, which only helps when debugging.
 #
 # --target-dir: the variable CARGO_TARGET_DIR could send the new file somewhere
 #   else. Then the page would be made with an old one.
 # --offline: Tal needs nothing from the internet, so cargo must not ask for it.
-CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128 -C strip=symbols" \
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
     cargo build -p tal-web --release --target "$TARGET" --target-dir target --offline --quiet
 
 # The page gets the small form of the network file: the same network, so the same

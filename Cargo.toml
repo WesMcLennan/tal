@@ -17,67 +17,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-
-# Size trials (24 December 2026). Each profile below is the release profile with
-# something changed to make the program smaller. They exist to be measured, and the
-# results are in docs/size-trials.md. No match has been played with any of them, and
-# `cargo build --release` does not use them. To build one, for example:
-#   cargo build -p tal --profile size-strip
-
-# Leaves the table of function names out of the program. Nothing else changes.
-[profile.size-strip]
-inherits = "release"
+# Leaves out a table of function names of about 100,000 bytes. It is only used for
+# finding faults. docs/size-trials.md, section 9, says how to build with it again.
 strip = "symbols"
-
-# The proposal for a small edition, not adopted: no names, and the compiler tries
-# one step less hard to make the code fast.
-[profile.small]
-inherits = "release"
-strip = "symbols"
-opt-level = 2
-
-# Everything built for size: "s" prefers small code, "z" wants the smallest at any
-# price. With the network, Tal is several times slower. Do not use these.
-[profile.size-s]
-inherits = "release"
-opt-level = "s"
-
-[profile.size-z]
-inherits = "release"
-opt-level = "z"
-
-[profile.size-s-strip]
-inherits = "size-s"
-strip = "symbols"
-
-[profile.size-z-strip]
-inherits = "size-z"
-strip = "symbols"
-
-# Meant to build the thinking (tal-core) for speed and only the rest for size. It
-# does not work: the search is compiled as part of the final program, and the final
-# program's setting also decides how the network's sums are done. Do not use these.
-[profile.size-mixed-s]
-inherits = "size-s-strip"
-[profile.size-mixed-s.package.tal-core]
-opt-level = 3
-
-[profile.size-mixed-z]
-inherits = "size-z-strip"
-[profile.size-mixed-z.package.tal-core]
-opt-level = 3
-
-# The other way round: the final program, with the search in it, for speed, and the
-# rest of tal-core for size. Hardly smaller, and slow with the network.
-[profile.size-core-s]
-inherits = "size-strip"
-[profile.size-core-s.package.tal-core]
-opt-level = "s"
-
-[profile.size-core-z]
-inherits = "size-strip"
-[profile.size-core-z.package.tal-core]
-opt-level = "z"
 
 # Tests count millions of positions, so they need optimised code too.
 [profile.dev]
