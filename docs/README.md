@@ -14,7 +14,8 @@ every commit a new ID. Match records and documents from before then quote the ol
 ones. [commit-ids.txt](commit-ids.txt) lists both, so you can still check that the
 settings of a match were committed before its games.
 
-Times in the saved games and match records are in UTC.
+The clock times in documents, saved games and match records were changed to UTC at the
+same time. A date without a clock time can be one day behind.
 
-A few comments and logs mention files in `docs/research/`. Those are working notes
-and aren't part of this repository.
+A few comments and logs mention files in `docs/research/` and `docs/proposals/`. Those
+are working notes and aren't part of this repository.

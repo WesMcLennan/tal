@@ -24,14 +24,16 @@ Tal with its network scored 90.5% in 200 games against Stockfish 19 set to
 | 0.1.0, no network | Stockfish 19 at 2000 | 200 | 135 / 8 / 57 | 69.5% | +143 (+94 to +198) |
 | with the network | the same build without it | 400 | 342 / 38 / 20 | 90.2% | +387 (+342 to +442) |
 
-The games were played at 10 seconds plus 0.1 per move on an Apple A18 Pro
-laptop, with one thread and 32 MB of hash on each side. The build with the
-network is 569,840 bytes plus 197,420 for the network file. Version 0.1.0 is
-495,088 bytes.
+The games were played at 10 seconds plus 0.1 seconds per move on an Apple A18 Pro
+laptop, with one thread and 32 MB of hash on each side. The program that played
+with the network is 569,840 bytes, and its network file is 197,420. Version 0.1.0
+is 495,088 bytes. The code here is newer than those builds, but it still searches
+exactly the same positions.
 
 `UCI_Elo` is Stockfish's own dial for playing weaker. It isn't a FIDE, chess.com
-or Lichess rating, so please don't read these numbers as one. Stockfish at full
-strength is far better than Tal.
+or Lichess rating, so please don't read these numbers as one. Stockfish also scored
+the positions Tal's network was trained on, which makes it a less independent
+opponent than I'd like. At full strength it is far better than Tal.
 
 Match settings are committed before the first game, and every recorded game is in
 `results/`. [RESULTS.md](RESULTS.md) covers all of the matches, including one
@@ -71,13 +73,13 @@ search and move ordering. Null-move pruning and late-move reductions passed thei
 tests, but only without the network, so they're off by default until the
 combination has been tested too.
 
-The network has 768 inputs for each side, 128 hidden units and one output. It
-learned from 6.9 million positions out of Tal's own games, each scored by
-Stockfish 19. That is supervised learning: Tal copies the judgement of a much
-stronger engine. It doesn't teach itself anything yet.
+For each side the network has 768 inputs and 128 hidden units, and both halves feed
+one output. It was trained on 6.9 million positions from Tal's own games, each
+scored by Stockfish 19. In other words, it copies the judgement of a much stronger
+engine (supervised learning). Tal doesn't learn from its own results yet.
 
-[LEARNING.md](LEARNING.md) explains every part for people who have never looked
-inside a chess engine.
+[LEARNING.md](LEARNING.md) explains the engine, the training and the tests for
+people who have never looked inside a chess engine.
 
 ## Built with AI tools
 
@@ -88,8 +90,8 @@ engine.
 
 ## Contributing
 
-Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the setup,
-the tests and how a change gets in, and it ends with a list of things that need
+Bug reports, speed figures from other computers and code are all welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md), which ends with a list of things that need
 doing.
 
 ## License

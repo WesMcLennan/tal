@@ -1,0 +1,3 @@
+# Leave line endings alone. Git for Windows would otherwise change the scripts, the
+# saved games and the match settings.
+* -text

@@ -40,8 +40,8 @@ all run on Linux or Windows yet.
 | `matches`, `results` | settings of every test match, and the games |
 | `nets`, `training` | the networks and the logs of the runs that made them |
 
-[LEARNING.md](LEARNING.md) goes through the code file by file in plain words. The
-network's file format and arithmetic are specified in
+[LEARNING.md](LEARNING.md) goes through the engine and the trainer file by file, in
+plain words. The network's file format and arithmetic are specified in
 [docs/phase2-design.md](docs/phase2-design.md).
 
 `tal-core` has no file, network, thread or clock code, no dependencies and no
@@ -57,27 +57,34 @@ quick way to check:
 target/release/tal bench
 ```
 
-This searches twelve fixed positions and counts the positions it visits. The last
-line has to say `total 236965677 nodes`. For a speedup, include your timings from
-before and after.
+This searches twelve fixed positions and counts the positions it visits. The total
+has to be `236965677 nodes`. For a speedup, include your timings from before and
+after.
 
 ## Changes that affect play
 
-If the bench number changes, the change needs a match.
+Anything that makes Tal choose different moves needs a match. That includes a new
+technique that is off by default, even though the bench total stays the same.
 
 1. Put the new behaviour behind a UCI option that is off by default, as
    `UseNullMove` does. Then one program can play both sides, and your change is
    the only difference between them.
-2. Copy a settings file such as `matches/v0.2-step1-nullmove.conf`, adjust it, and
-   commit it before the first game. The script refuses to start otherwise.
-3. Run `scripts/run-match.sh matches/<name>.conf`. You can stop it and start it
-   again; it picks up where it left off.
+2. Run `scripts/setup-tools.sh` once. It fetches the match runner and the openings.
+3. Commit your change and run `scripts/build-release.sh my-idea`. This makes
+   `builds/tal-my-idea`, a frozen copy of the program for the match.
+4. Copy `matches/v0.2-step1-nullmove.conf` to a new file. Change `MATCH_ID`, the two
+   engine names, the options you are testing, and both `ENGINE_CMD` lines so they
+   point at your build. Add `option.EvalFile=nets/tal-r1-a1.talnet` to the options of
+   both sides, so that they play with the network.
+5. Commit the settings file, then run `scripts/run-match.sh matches/my-idea.conf`.
+   The script won't start with settings that aren't committed. You can stop it at
+   any time, and the same command carries on where it left off.
 
 New search techniques play a sequential test (SPRT) with bounds of 0 and 20 Elo at
-8 seconds plus 0.08 per move, for at most 4,000 games. A technique is switched on
-if it passes. If it fails, the result is still written up in
-[RESULTS.md](RESULTS.md). [matches/README.md](matches/README.md) has the full
-rules, including the ones for new networks.
+8 seconds plus 0.08 seconds per move, for at most 4,000 games. Passing makes a
+technique a candidate for being switched on. If it fails, the result still goes into
+[RESULTS.md](RESULTS.md). [matches/README.md](matches/README.md) has the full rules,
+including the ones for new networks.
 
 If you can't spare a computer for a few thousand games, send the pull request
 anyway and say so.
@@ -95,9 +102,9 @@ anyway and say so.
 
 ## Pull requests
 
-Keep each pull request to one change. Run `scripts/check.sh` first if you're on a
-Mac; it takes about ten minutes. GitHub runs the same checks, plus a build on
-Linux and Windows.
+Keep each pull request to one change. On a Mac, run `scripts/check.sh` first. It
+takes about ten minutes. On Linux or Windows, run `cargo test --release -p tal-core`
+and `tal bench`, and GitHub will run the rest on a Mac.
 
 The code isn't formatted with rustfmt yet, so please don't let your editor
 reformat whole files. It hides the actual change.
@@ -112,8 +119,8 @@ output of `target/release/tal bench`.
 
 ## Things that need doing
 
-- Try Tal in the chess program you use. It has played hundreds of games under
-  fastchess, but the steps for En Croissant in [PLAYING.md](PLAYING.md) were
+- Try Tal in the chess program you use. It has played about 2,700 recorded games
+  under fastchess, but the steps for En Croissant in [PLAYING.md](PLAYING.md) were
   written from its source code and need somebody to walk through them.
 - Report how fast it runs on Intel, AMD and Linux machines. So far it has only
   been measured on Apple chips.

@@ -12,10 +12,10 @@ scripts/build-web.sh
 Then open `web/dist/tal-play.html`. The board, the engine and the network are all
 inside that one file, and it works without an internet connection.
 
-The page has five levels. Beginner, Easy, Medium and Hard are weakened on purpose:
-Tal looks only a few moves ahead, sometimes forgets to check your reply, and
-misjudges positions by a random amount. We haven't measured how strong those four
-are. On the last level, Full strength, nothing is held back.
+The page has five levels. Beginner, Easy, Medium and Hard are weakened on purpose. On
+those, Tal looks only a few moves ahead and misjudges positions by a random amount,
+and on the first three it sometimes forgets to check your reply. Nobody has measured
+how strong the four are yet. On Full strength nothing is held back.
 
 ## In a chess program
 
