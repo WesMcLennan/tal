@@ -148,7 +148,7 @@ esac
 # The v0.3 steps come last, and nothing else on the list needs them. So nothing that
 # is missing for them keeps the queue from starting. It is only said here.
 scripts/run-v03-steps.sh check 9>&- ||
-    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. There is time to put it right until the queue gets there. Everything before them is played all the same."
+    say "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. Everything before them is played all the same. Do not put it right while a match is being played: building a program slows both engines down. Stop the queue first: touch $STOP"
 
 # ---- a quiet laptop
 

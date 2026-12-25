@@ -919,7 +919,8 @@ fn whole_queue_log(log: &str) -> Vec<&str> {
 }
 
 const NOTICE: &str = "the v0.3 steps at the end of the list cannot be played like this: the lines above say what is missing for them. \
-                      There is time to put it right until the queue gets there. Everything before them is played all the same.";
+                      Everything before them is played all the same. Do not put it right while a match is being played: \
+                      building a program slows both engines down. Stop the queue first: touch results/evening-queue.STOP";
 
 #[test]
 fn the_evening_goes_straight_on_with_the_v0_3_steps() {
