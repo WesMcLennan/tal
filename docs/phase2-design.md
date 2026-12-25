@@ -680,7 +680,9 @@ anybody noticing)
   fails. `scripts/build-web.sh` uses it for the play page. (changed 24 December
   2026: new)
 - **Check:** `tal-train check-net` compares every number in the file with its
-  trained weight. Then it scores the validation positions in three ways: (a)
+  trained weight. For that it reads the bytes by itself, by the tables in 3.5,
+  and not with the engine's reader, which shares its order of the numbers with
+  the writer. Then it scores the validation positions in three ways: (a)
   decimals with the trained weights, (b) decimals with the rounded weights, (c)
   the engine's whole numbers (3.4). (b) and (c) may differ by at most 1.1
   centipawns, because the engine drops fractions in two divisions. More is a

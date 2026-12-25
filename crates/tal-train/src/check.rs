@@ -7,7 +7,10 @@
 //! nothing else would show why. So there are three checks.
 //!
 //! **1. The numbers.** Every number in the network file must be the trained
-//! weight that belongs in that place, rounded.
+//! weight that belongs in that place, rounded. This check reads the file by
+//! itself. The engine's reader would not do: it takes the order of the numbers
+//! from the same few lines as the code that writes the file, so it could not
+//! find a mistake in them.
 //!
 //! **2. The scores.** Three ways of scoring the same positions are compared:
 //!
@@ -34,7 +37,7 @@
 
 use std::ops::Range;
 
-use tal_core::nnue::{Network, EVAL_LIMIT, HIDDEN, INPUTS, SCALE};
+use tal_core::nnue::{Network, EVAL_LIMIT, HIDDEN, SCALE};
 use tal_data::record::Record;
 
 use crate::data::{DataFile, RawRecord};
@@ -147,12 +150,35 @@ impl Report {
 /// nearest whole number, so at most half a step away. Returns how many numbers
 /// there are.
 ///
-/// `network` is what the engine's own reader made of the file, because those are
-/// the numbers that will play, whichever form the file has. This is a second
-/// look at the work of `export`, so it shares no code with the rounding there. A
-/// mistake in shared code would be made twice, and nobody would notice. The
-/// factors are typed in again from the table in the design (3.4).
-fn check_numbers(weights: &Params<f32, HIDDEN>, network: &Network) -> Result<u64, String> {
+/// This is a second look at the work of `export` and `shrink`, so it shares no
+/// code with them, and none with the engine's reader. A mistake in shared code
+/// would be made twice, and nobody would notice. It goes through the bytes in
+/// the order of the tables in the design (3.5), one for each form of the file,
+/// and the factors are typed in again from the table in 3.4.
+fn check_numbers(weights: &Params<f32, HIDDEN>, file: &[u8]) -> Result<u64, String> {
+    /// The next bytes from the front of what is left.
+    fn take<const N: usize>(rest: &mut &[u8]) -> [u8; N] {
+        let (bytes, later) = rest.split_first_chunk().expect("the length was checked");
+        *rest = later;
+        *bytes
+    }
+    let small = file.starts_with(b"TALNET02");
+    // The numbers begin after the text of 8 bytes and 6 header numbers of 4.
+    let mut rest = &file[8 + 6 * 4..];
+    // The list of a small file comes after 736 rows of W1, b1, the two halves of
+    // W2, with one byte for each of their numbers, and the 4 bytes of b2.
+    let mut list = if small { &rest[(736 + 1 + 2) * 128 + 4..] } else { &[] };
+    let mut next = || {
+        if !small {
+            return i32::from(i16::from_le_bytes(take(&mut rest)));
+        }
+        match i8::from_le_bytes(take(&mut rest)) {
+            // The mark for "this one is in the list".
+            -128 => i32::from(i16::from_le_bytes(take(&mut list))),
+            number => i32::from(number),
+        }
+    };
+
     let (mut checked, mut wrong, mut first) = (0, 0, String::new());
     let mut compare = |stored: i32, weight: f32, factor: f64, name: &dyn Fn() -> String| {
         let exact = f64::from(weight) * factor;
@@ -165,23 +191,27 @@ fn check_numbers(weights: &Params<f32, HIDDEN>, network: &Network) -> Result<u64
         }
         wrong += 1;
     };
-    // A small file does not have all the rows. What is not there is not compared.
-    for input in (0..INPUTS).filter(|input| network.file_form().has_row(*input)) {
-        for (total, weight) in weights.w1[input].iter().enumerate() {
-            let stored = network.feature_weights[input][total];
-            compare(i32::from(stored), *weight, 255.0, &|| format!("W1[{input}][{total}]"));
+    for (input, row) in weights.w1.iter().enumerate() {
+        // Each side has 384 inputs, and the first 64 are its pawns, from a1 to h8.
+        // A small file has no rows for pawns on the first and last rank.
+        if small && matches!(input % 384, 0..8 | 56..64) {
+            continue;
+        }
+        for (total, weight) in row.iter().enumerate() {
+            compare(next(), *weight, 255.0, &|| format!("W1[{input}][{total}]"));
         }
     }
     for (total, weight) in weights.b1.iter().enumerate() {
-        compare(i32::from(network.feature_bias[total]), *weight, 255.0, &|| format!("b1[{total}]"));
+        compare(next(), *weight, 255.0, &|| format!("b1[{total}]"));
     }
-    // The engine has the side to move's half in place 0, the other side's in 1.
-    for (stored, half) in network.output_weights.iter().zip([US, THEM]) {
+    for half in [US, THEM] {
         for (total, weight) in weights.w2[half].iter().enumerate() {
-            compare(i32::from(stored[total]), *weight, 64.0, &|| format!("W2[{half}][{total}]"));
+            compare(next(), *weight, 64.0, &|| format!("W2[{half}][{total}]"));
         }
     }
-    compare(network.output_bias, weights.b2, 255.0 * 64.0, &|| "b2".to_string());
+    compare(i32::from_le_bytes(take(&mut rest)), weights.b2, 255.0 * 64.0, &|| "b2".to_string());
+    let left = if small { list } else { rest };
+    assert_eq!(left.len(), 8, "only the checksum may be left");
 
     if wrong > 0 {
         return Err(format!(
@@ -230,7 +260,7 @@ pub fn compare(
     threads: usize,
 ) -> Result<Report, String> {
     let network = Network::from_bytes(file).map_err(|e| format!("the engine refuses the network file: {e}"))?;
-    let numbers = check_numbers(weights, &network)?;
+    let numbers = check_numbers(weights, file)?;
     let rounded = back_to_decimals(&network);
 
     let limit = f64::from(EVAL_LIMIT);
@@ -406,6 +436,32 @@ mod tests {
             mistake(&mut broken);
             let error = compare(&weights, &broken.to_bytes(), &mut data, 0..500, 1.0, 1).unwrap_err();
             assert!(error.contains("not the trained weights") && error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn numbers_in_the_wrong_places_are_found_without_the_engines_reader() {
+        // The engine writes and reads a file by one and the same list of rows. If
+        // the list were in the wrong order, it would write the numbers to the wrong
+        // places and find them there again. So `check_numbers` has to see it from
+        // the bytes alone. These files are what a wrong list would lead to.
+        let weights = lively_weights(1);
+        let network = round_weights(&weights).unwrap();
+        for (file, rows, bytes_each) in [(network.to_bytes(), 768, 2), (network.in_small_form().to_bytes(), 736, 1)] {
+            assert_eq!(check_numbers(&weights, &file), Ok(rows as u64 * 128 + 3 * 128 + 1));
+            // Where each row begins: first those of W1, then b1 and the halves of W2.
+            let row = |number: usize| 32 + number * 128 * bytes_each;
+            // In each of these parts of the file, the first row moves to the end.
+            for (what, part, message) in [
+                ("W1 begins with the second input", row(0)..row(rows), "The first: W1["),
+                ("b1 comes after W2", row(rows)..row(rows + 3), "The first: b1[0]"),
+                ("the halves of W2 are swapped", row(rows + 1)..row(rows + 3), "The first: W2[0][0]"),
+            ] {
+                let mut wrong = file.clone();
+                wrong[part].rotate_left(128 * bytes_each);
+                let error = check_numbers(&weights, &wrong).unwrap_err();
+                assert!(error.contains("not the trained weights") && error.contains(message), "{what}: {error}");
+            }
         }
     }
 
