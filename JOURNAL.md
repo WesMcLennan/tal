@@ -466,3 +466,76 @@ smaller than the one built on the Mac, because the compiler for Linux and the on
 the Mac do not produce the same WebAssembly down to the byte. A move played on the
 online page got its answer, and the slider, undo, flip and the two presses for a new
 game did what they do at home.
+
+## 2026-12-24, the end of the day: what Elo is "Easy"?
+
+The play page has five levels. Four of them are weakened on purpose, each by a recipe:
+how far it looks, how often it forgets to check the reply, how much it misjudges a
+move. The question that came up was the obvious one: what Elo is "Easy"? Nobody knew.
+The levels had been set by what they give away, and none of them had ever played a
+match.
+
+**A plan before the first game.** Now there is a small program that plays exactly like
+a level of the page, with the page's own code, so that a referee can let it play. The
+plan for measuring the levels is at the end of `matches/README.md` and was saved before
+any game. Stockfish's strength dial goes no lower than 1320, and some of the levels may
+be far weaker. So each level plays the next one down, and only the upper end plays
+Stockfish. It is like measuring a deep well with several sticks tied together: every
+knot adds some error. The plan says so, and so will the words on the page. No level has
+played yet.
+
+**Every piece got a second reader.** The work of the afternoon was handed, piece by
+piece, to a reader whose only job was to break it. What they found:
+
+- **A rule that nobody used.** The data program had learned to leave out old positions
+  whose scores the 50-move rule had spoiled. But the script that prepares a training
+  called an older, frozen copy of that program. The old copy does not know the rule,
+  and says nothing. The next network would have been trained on the spoiled scores
+  without anybody noticing. Now the script refuses programs and data that are too old.
+  A change is only finished when the script that is really run uses it.
+- **The same network in half the bytes.** Nearly every number of the network fits into
+  one byte instead of two. The few others get a mark and stand in full in a list at the
+  end of the file. Nothing is rounded. Together with a leaner build of the program,
+  program and network went from 784,572 to 547,708 bytes, and Tal looks at exactly the
+  same positions. The reader changed every single bit of the small file in turn,
+  763,360 tries, and Tal refused every one. The same reader found a hole in one of
+  our own rules: "the same network is never tested twice" could be got around by handing in the
+  small file of a network under a new number. The scripts now know which files are the
+  same network. The files in `nets/` are still the big ones; only the play page uses a
+  small one so far.
+- **The plan for the next search steps.** Before any game of the three v0.3 steps, a
+  reader took their scripts apart and found 13 weak points. The worst: an illegal move
+  in a disturbed match was forgotten as soon as the replay was clean, so a technique
+  with a proven bug could have been switched on. Six deliberate breakages had passed
+  all 19 tests. All 13 points are repaired, and 18 of 18 breakages are now noticed.
+  Another thing learned there: Tal hardly ever loses on time, so counting such losses
+  cannot show a slow computer. On the disturbed evening of 23 December its slowest block
+  of 20 games was 55% slower than its fastest, and it lost no game on time. Now the
+  speed counts too.
+- **The levels.** Eleven faults before any game. The two worst: the words for the page
+  did not say that the number depends on the version of Stockfish and on the thinking
+  time, and nobody would have noticed if a level had changed after it was measured.
+  Once the page shows a number, a test plays the first four games of every match
+  again and fails if a level would choose another move.
+- **The new play page.** Twenty faults in a page that had looked finished. A finger
+  that scrolled the page and happened to start on the slider changed the strength. In a
+  low window two buttons fell off the screen. A browser that cannot run Tal was shown a
+  board and buttons that did nothing. Nineteen are repaired, and the page's tests went
+  from 22 to 29.
+
+**Two pieces wait on their branches.** A technique called correction history is written
+and switched off. Its reader put 54 faults into it, one at a time, and seven got past
+every test. Four of those were in one rule: a search that was cut short must teach
+nothing. The test used a position whose score is 0, and a search cut short also answers
+0, so there was nothing to notice. The code was right, the test was not. The gain it
+had shown on saved games also shrank when somebody counted again, from 6% to about 4%,
+and to about 2% with Stockfish as the judge. So little is expected of it. The other
+piece is a better shape for the network, with eight sets of last weights picked by the
+number of pieces, and the board mirrored so that a side's own king always stands on
+the same half. It copies Stockfish's scores about 6% better on positions it never saw.
+No game has been played with either.
+
+**Lessons.** A test is only worth something if it can fail. To find out, put a mistake
+into the code on purpose and see whether a test complains. And a check must not use
+the code that it checks. If you copy a phone number wrongly and then compare it with
+your own copy, it looks right. You have to look at the original again.
