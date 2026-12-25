@@ -432,3 +432,30 @@ history a second time.
 **Lesson.** Notes for yourself and records for others are easy to keep apart on the first
 day and hard to separate afterwards. A record that will be published one day is best
 written as if it already were.
+
+## 2026-12-24, late: the play page gets a face
+
+The page worked, and it looked like what it was: a row of five buttons for the level,
+four more with words on them, and boxes around everything. The request was plain: fewer
+buttons, a slider, pictures where words were, a typeface with some character, and the
+maker's name at the bottom.
+
+**What changed.** The five level buttons are one slider with five stops. Its name stands
+beside it in large letters, and the text under it still says exactly what Tal leaves out on
+that level. Undo and flip are round buttons with a picture. A new game is started with a
+king: the white one on a dark square, the black one on a light square. In the middle of
+a game it still takes two presses, and the words beside the kings ask "Give up?" after
+the first. The moves and the slider stand beside the board with no boxes around them.
+
+**The typeface.** The page must not fetch anything, and a typeface inside the file would
+have cost bytes. So it names typefaces that are already on most computers: a serif with
+thick and thin strokes for the name and the big words, a plain one for the rest. On a
+computer that has neither, the page falls back to what is there.
+
+**One rule of the build had to learn something.** The build refuses a page that loads
+anything from the internet, and it took the new link to the source code for that. A link
+only goes somewhere when a reader presses it. The rule now knows the difference.
+
+**Tests.** Two new ones: the slider sets the level, shows its name and is remembered with
+the game, and a new game in the middle of a game needs its second press.
+

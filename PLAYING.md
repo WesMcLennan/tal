@@ -12,7 +12,7 @@ scripts/build-web.sh
 Then open `web/dist/tal-play.html`. The board, the engine and the network are all
 inside that one file, and it works without an internet connection.
 
-The page has five levels. Beginner, Easy, Medium and Hard are weakened on purpose. On
+The slider beside the board sets how strong Tal plays. It has five levels. Beginner, Easy, Medium and Hard are weakened on purpose. On
 those, Tal looks only a few moves ahead and misjudges positions by a random amount,
 and on the first three it sometimes forgets to check your reply. Nobody has measured
 how strong the four are yet. On Full strength nothing is held back.

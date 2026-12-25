@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/play.png" width="720" alt="Tal's browser page, with the board on the left and the settings on the right">
+  <img src="docs/images/play.png" width="720" alt="Tal's browser page: the board on the left, the strength slider and the list of moves on the right">
 </p>
 
 Tal is a chess engine written in Rust. It runs on one CPU core and judges
