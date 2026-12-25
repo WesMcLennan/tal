@@ -69,7 +69,8 @@ async function everythingStarted() {
 /** Something on the page, such as a button. Also stands in for the window itself. */
 class Thing {
   constructor() {
-    Object.assign(this, { children: [], parent: null, listeners: [], style: {}, dataset: {}, className: "", words: "", open: false });
+    Object.assign(this, { children: [], parent: null, listeners: [], dataset: {}, className: "", words: "", open: false });
+    this.style = { setProperty(name, value) { this[name] = value; } };
     this.classList = {
       add: (name) => { this.className += " " + name; },
       remove: (name) => { this.className = this.className.split(" ").filter((other) => other !== name).join(" "); },
@@ -573,6 +574,85 @@ const TESTS = {
     equal(await after(first), "e2e4", "moves in the first window after a reload");
     equal(await after(second), "d2d4", "moves in the second window after a reload");
     equal(await after(makeStorage()), "d2d4", "moves in a new window: the latest game");
+  },
+
+  // ---- Tests: the slider and the buttons under the board ----
+
+  "the slider chooses the level, shows its name, and the level is remembered": async () => {
+    const storage = makeStorage();
+    const page = await openPage({ forAllWindows: storage });
+    const slider = page.element("level");
+    equal(page.see("level"), 1, "the level of a new page");
+    equal(Number(slider.value), 1, "where the slider stands on a new page");
+    says(page, "level-name", "Easy");
+    equal(page.element("level-stops").children.length, 5, "marks under the slider");
+    says(page, "level-lowest", "Beginner");
+    says(page, "level-highest", "Full strength");
+
+    // While the knob is dragged the browser reports "input", and "change" at the end.
+    slider.value = "3";
+    page.report("input", slider);
+    equal(page.see("level"), 3, "the level while the knob is dragged");
+    says(page, "level-name", "Hard");
+    says(page, "level-words", "Hard.");
+    equal(slider.style["--at"], "0.75", "how far the line is filled");
+    page.report("change", slider);
+    equal(page.see("level"), 3, "the level when the knob is let go");
+
+    // Something that is no level changes nothing.
+    for (const nonsense of ["7", "-1", "x"]) {
+      slider.value = nonsense;
+      page.report("input", slider);
+      equal(page.see("level"), 3, `the level after the slider said "${nonsense}"`);
+    }
+
+    // The level is saved with the game, and the next page shows it on the slider.
+    page.mouse.click("e2");
+    page.mouse.click("e4");
+    const next = await openPage({ forAllWindows: storage });
+    equal(next.see("level"), 3, "the level on the next page");
+    equal(Number(next.element("level").value), 3, "where the slider stands on the next page");
+    says(next, "level-name", "Hard");
+  },
+
+  "in the middle of a game a new game has to be asked for twice": async () => {
+    const page = await openPage();
+    page.threads[0].says({ ready: true });
+    const white = page.element("new-white");
+    const black = page.element("new-black");
+
+    // Before the first move there is nothing to give up.
+    page.report("click", black);
+    equal(page.see("game.playerIsBlack"), true, "a new game as Black at once, before any move");
+    page.report("click", white);
+    equal(page.see("game.playerIsBlack"), false, "and as White again");
+
+    page.mouse.click("e2");
+    page.mouse.click("e4");
+    await page.talPlays("e7e5");
+    page.report("click", black);
+    equal(page.movesPlayed(), "e2e4 e7e5", "the game after the first press");
+    says(page, "new-game-words", "Give up?");
+    equal(black.className.includes("sure"), true, "the pressed button is marked");
+
+    // The other button takes over: only one of the two waits.
+    page.report("click", white);
+    equal(page.movesPlayed(), "e2e4 e7e5", "the game after a press on the other button");
+    equal(black.className.includes("sure"), false, "the first button is calm again");
+    equal(white.className.includes("sure"), true, "the second one is marked");
+
+    // Nobody presses again: after a while everything is as before.
+    await page.clock.pass(4100);
+    says(page, "new-game-words", "New game");
+    equal(white.className.includes("sure"), false, "the mark after four seconds");
+    equal(page.movesPlayed(), "e2e4 e7e5", "the game after four seconds");
+
+    // Two presses on the same button give up the game.
+    page.report("click", black);
+    page.report("click", black);
+    equal(page.movesPlayed(), "", "the moves of the new game");
+    equal(page.see("game.playerIsBlack"), true, "the new game is played as Black");
+    says(page, "new-game-words", "New game");
   },
 
   // ---- Tests: words ----
