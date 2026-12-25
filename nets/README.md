@@ -40,6 +40,13 @@ loaded, so this list says which file that was. The last column is the count of
 positions from `tal bench 9 --net <file>`. If two files give the same count, the
 search went the same way with both.
 
+**Both files are one network, and one network is one attempt.** The small file of a
+network that has played is not a new try, and neither is the big one after the small
+one. So both files are in this list before either of them plays a recorded game. The
+scripts that play the tests look here. They refuse a network that has already played as
+its other file, and one that does not have both of its files in this list. (If a new
+kind of network can be stored in one way only, its row has to say "the only form".)
+
 | Network | File | Bytes | Checksum that Tal prints | sha256 | `bench 9` |
 |---|---|---|---|---|---|
 | `tal-r1-a1` | big, in this folder | 197,420 | `1fdb548806dfd607` | 4ea51de0d1c4f9ef76fc315e28a54b46328e01e2ca952d8e111ba7f455b940e0 | 186,210,678 |
@@ -51,8 +58,10 @@ search went the same way with both.
 
 1. It is trained with `tal-train` on data made with `tal-data` or `tal-gen`.
    The run's settings and log are kept under `training/<run>/`.
-2. Its file is saved here and committed, and a row is added below with its
-   sha256, **before** it plays a single recorded game.
+2. Its file is saved here and committed, a row is added below with its sha256,
+   and both of its files go into the list above, **before** it plays a single
+   recorded game. (`tal-train shrink` makes the small file and prints the bytes,
+   the checksum and the sha256 of both.)
 3. It is tested under rules that were fixed before it was trained. They are in
    `matches/README.md`. Attempt 1 played against the hand-typed evaluation ("The
    plan for Phase 2, round 1", `scripts/run-net-experiment.sh`). From attempt 2

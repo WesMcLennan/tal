@@ -19,6 +19,7 @@ use std::process::Command;
 
 use common::project::*;
 use common::*;
+use tal_core::nnue::{FileForm, Network};
 
 /// What `bench` says in a build that searches exactly like v0.1.0.
 const RIGHT_BENCH: &str = "echo 'total 236965677 nodes'";
@@ -38,16 +39,45 @@ fn ready_for_an_experiment(bench: &str) -> Project {
     project
 }
 
-/// Writes and commits the table in nets/README.md: attempt, name of the network
-/// and its fingerprint.
+/// Writes and commits the tables in nets/README.md: the files of the networks,
+/// and the attempts with number, name of the network and its fingerprint.
 fn list_attempts(project: &Project, rows: &[(u32, &str, &str)]) {
     let mut text = String::from("| Attempt | File | sha256 |\n|---|---|---|\n");
     for (number, name, sha256) in rows {
         text += &format!("| {number} | `nets/{name}.talnet` | `{sha256}` |\n");
     }
+    let files: Vec<_> = rows.iter().map(|(_, name, sha256)| (format!("nets/{name}.talnet"), *sha256)).collect();
+    text = big_and_small_files(project, &files) + "\n" + &text;
     project.write("nets/README.md", text.as_bytes());
     project.commit("nets");
 }
+
+/// The table in nets/README.md that says which files hold the same network. For
+/// every big file among these (name and fingerprint) it names the small one, too.
+fn big_and_small_files(project: &Project, files: &[(String, &str)]) -> String {
+    let real = fs::read_to_string(in_real_project("nets/README.md")).unwrap();
+    let title = real.lines().find(|line| line.starts_with("| Network |")).unwrap();
+    let mut table = format!("{title}\n|---|---|---|---|---|---|\n");
+    for (file, sha256) in files {
+        let network = Network::from_bytes(&fs::read(project.root.join(file)).unwrap()).unwrap();
+        if network.file_form() == FileForm::Big {
+            let name = Path::new(file).file_stem().unwrap().to_str().unwrap();
+            let small = small_file(project, &network);
+            table += &format!("| `{name}` | big, in this folder | bytes | checksum | {sha256} | positions |\n");
+            table += &format!("| `{name}` | small | bytes | checksum | {small} | positions |\n");
+        }
+    }
+    table
+}
+
+/// Writes the small file of a network to `SMALL_FILE` and returns its fingerprint.
+fn small_file(project: &Project, network: &Network) -> String {
+    project.write(SMALL_FILE, &network.in_small_form().to_bytes());
+    fingerprint(&project.root.join(SMALL_FILE))
+}
+
+/// Not in `nets/`, so it is no network that could play.
+const SMALL_FILE: &str = "tools/small.talnet";
 
 /// How `run-net-experiment.sh` is started for that attempt.
 const EXPERIMENT: [&str; 3] = ["1", "nets/constant.talnet", "builds/frozen"];
@@ -217,6 +247,72 @@ fn a_network_that_has_played_before_is_not_tested_again() {
     project.settle("a-quick-look", "builds/tal", "option.EvalFile=nets/constant.talnet", "");
     assert_eq!(project.play("a-quick-look", "").code, Some(0));
     expect_no_experiment(&project, &EXPERIMENT, "already played, see results/a-quick-look/versions.txt");
+}
+
+/// One network can be stored in a big and in a small file. The bytes differ, the
+/// moves do not. So the other file of a network that has played is no new attempt.
+#[test]
+fn the_other_file_of_a_network_that_has_played_is_not_tested_either() {
+    let (big, small) = (constant_network().to_bytes(), constant_network().in_small_form().to_bytes());
+    for (first, other) in [(&big, &small), (&small, &big)] {
+        let project = ready_for_an_experiment(RIGHT_BENCH);
+        project.write("nets/constant.talnet", first);
+        project.write("nets/other.talnet", other);
+        let [sum, other_sum] = ["constant", "other"].map(|name| fingerprint(&project.root.join(format!("nets/{name}.talnet"))));
+        list_attempts(&project, &[(1, "constant", &sum), (2, "other", &other_sum)]);
+        assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3").code, Some(4));
+        assert_eq!(matches_played(&project), ["net-a1-trial"]);
+        let second = ["2", "nets/other.talnet", "builds/frozen"];
+        expect_no_experiment(&project, &second, "this network already played, see results/net-a1-trial/versions.txt");
+        // Without the results, the settings still know.
+        fs::remove_dir_all(project.root.join("results")).unwrap();
+        expect_no_experiment(&project, &second, "this network already played, see matches/net-a1-trial.conf");
+    }
+
+    // If the list does not say what the other file is, nobody can know. Neither
+    // file is enough alone, and it is no help to have the same one twice.
+    let rows = |project: &Project| project.read("nets/README.md").lines().filter(|line| line.starts_with("| `constant` |")).count();
+    for change in ["/| big,/d", "/| small |/d", "/| small |/d; /| big,/p"] {
+        let project = ready_for_an_experiment(RIGHT_BENCH);
+        assert_eq!(rows(&project), 2);
+        shell(&project, &format!("sed -i.old -e '{change}' nets/README.md; git add nets; git commit -qm changed"));
+        assert_eq!(rows(&project), if change.ends_with('p') { 2 } else { 1 });
+        expect_no_experiment(&project, &EXPERIMENT, "does not list both files of nets/constant.talnet");
+    }
+    // One file is enough if the list says that there is no other.
+    let project = ready_for_an_experiment(RIGHT_BENCH);
+    shell(&project, "sed -i.old -e '/| small |/d; s/| big, /| big, the only form, /' nets/README.md; git add nets; git commit -qm changed");
+    assert_eq!(rows(&project), 1);
+    assert_eq!(project.run("run-net-experiment.sh", &EXPERIMENT, "exit 3").code, Some(4));
+    assert_eq!(matches_played(&project), ["net-a1-trial"]);
+}
+
+/// The same with the real list and the real settings of a match. The network of
+/// attempt 1 has played, but its small file never has.
+#[test]
+fn the_real_list_knows_both_files_of_attempt_1() {
+    let project = Project::new();
+    for file in ["nets/README.md", "matches/net-a1-trial.conf"] {
+        project.write(file, &fs::read(in_real_project(file)).unwrap());
+    }
+    let ask = |attempt: u32, sha256: &str| {
+        let command = format!("source scripts/play.sh; stop_if_it_has_played {attempt} some.talnet {sha256}; echo new");
+        shell(&project, &format!("set -euo pipefail; ({command}) || true"))
+    };
+    let both_files = |name: &str| {
+        let big = in_real_project(&format!("nets/{name}.talnet"));
+        let network = Network::from_bytes(&fs::read(&big).unwrap()).unwrap();
+        [fingerprint(&big), small_file(&project, &network)]
+    };
+    for sha256 in both_files("tal-r1-a1") {
+        let answer = ask(9, &sha256);
+        assert!(answer.contains("this network already played, see matches/net-a1-trial.conf"), "{sha256}: {answer}");
+        // An attempt that is carried on finds its own settings, of course.
+        assert_eq!(ask(1, &sha256), "new");
+    }
+    for sha256 in both_files("tal-r2-a2") {
+        assert_eq!(ask(2, &sha256), "new");
+    }
 }
 
 #[test]
@@ -1708,7 +1804,9 @@ const CANNOT_READ_THE_LOSS: &str = "Refusing to run: the validation loss in the 
 fn list_networks(project: &Project, rows: &[Row]) {
     let real = fs::read_to_string(in_real_project("nets/README.md")).unwrap();
     let title = real.lines().find(|line| line.starts_with("| Attempt |")).unwrap();
-    let mut text = format!("{title}\n|---|---|---|---|---|---|---|---|\n");
+    let files: Vec<_> = rows.iter().map(|(_, file, sha256, _)| (file.to_string(), *sha256)).collect();
+    let mut text = big_and_small_files(project, &files);
+    text += &format!("\n{title}\n|---|---|---|---|---|---|---|---|\n");
     for (number, file, sha256, loss) in rows {
         text += &format!("| {number} | {file} | {sha256} | 6,921,668 positions | learning rate 0.001, seed 1 | {loss} | not played yet | |\n");
     }
@@ -2291,6 +2389,7 @@ fn a_new_network_plays_only_if_everything_is_as_it_is_on_record() {
     let list = "nets/README.md, the list of networks, must be in git, unchanged";
     let commit = "git add nets; git commit -qm changed";
     let another = "sed -i.old -e";
+    let small_file_of_the_kept_one = small_file(&ready, &constant_network());
     for (change, complaint) in [
         // The new network and its row.
         (format!("cp nets/constant.talnet {NEW_NETWORK}"), format!("{NEW_NETWORK} must be in git, unchanged")),
@@ -2322,6 +2421,19 @@ fn a_new_network_plays_only_if_everything_is_as_it_is_on_record() {
         (
             format!("echo '# Network sha256: {MATERIAL_SHA256}' >matches/net-a9-trial.conf"),
             "this network already played, see matches/net-a9-trial.conf".to_string(),
+        ),
+        // The small file of the kept network is not a new network. Here the list is
+        // even wrong and has it under two names.
+        (
+            format!(
+                "cp {SMALL_FILE} {NEW_NETWORK}; {another} 's/{MATERIAL_SHA256}/{small_file_of_the_kept_one}/' nets/README.md; {commit}; \
+                 mkdir results/an-old-match; echo 'x sha256 {PLANNED_NETWORK_SHA256}' >results/an-old-match/versions.txt"
+            ),
+            "this network already played, see results/an-old-match/versions.txt".to_string(),
+        ),
+        (
+            format!("{another} '/^[|] `tal-r2-a2` [|] small/d' nets/README.md; {commit}"),
+            format!("does not list both files of {NEW_NETWORK} (sha256 {MATERIAL_SHA256})"),
         ),
     ] {
         let project = ready.copy();

@@ -161,3 +161,5 @@ echo "  pool: $POOL, sha256 $(shasum -a 256 "$POOL" | cut -d' ' -f1)"
 grep -E '^(input files|records in all inputs|records in the pool|validation)' "$POOL.manifest.txt" | sed 's/^/  pool manifest: /' || true
 echo "  check-net, last lines:"
 tail -6 "$best_dir.check-net.out" | sed 's/^/    /'
+echo "  and both files of the network in the list of big and small files. This prints what belongs there:"
+echo "    cargo run --release -p tal-train -- shrink --net $NET --out <new file>.talnet"

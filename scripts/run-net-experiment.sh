@@ -68,15 +68,8 @@ if ! grep -qx "total 236965677 nodes" <<<"$bench"; then
 fi
 
 # One network, one attempt. A network that has already played in any other match
-# may not be tested again. The settings files are searched too: they are in git,
-# so they still know about a match whose results folder is gone.
-for other in results/*/versions.txt matches/*.conf; do
-    [ -f "$other" ] || continue
-    case "$other" in results/net-a"$N"-* | matches/net-a"$N"-*) continue ;; esac
-    if grep -q "$NET_SHA" "$other"; then
-        stop "Refusing to run: this network already played, see $other. The same network is never tested twice."
-    fi
-done
+# may not be tested again, and that goes for both of its files.
+stop_if_it_has_played "$N" "$NET" "$NET_SHA"
 
 ME="Tal-net-a$N"
 OLD="Tal-handtyped"

@@ -92,6 +92,7 @@ mod tests {
     use crate::testing::TempFolder;
     use tal_core::nnue::{FileForm, INPUTS};
     use tal_data::rng::Rng;
+    use tal_data::sha256::sha256;
 
     /// Arbitrary numbers, most of them small. No two neighbours are the same.
     fn some_network() -> Network {
@@ -149,6 +150,33 @@ mod tests {
             assert!(noticed(&|n| n.output_weights[1][total] -= 1));
         }
         assert!(noticed(&|n| n.output_bias += 1));
+    }
+
+    /// The scripts that play the tests believe this list. From it they know which
+    /// two files are the same network, so that no network is tested twice.
+    #[test]
+    fn the_list_in_nets_has_both_files_of_every_network() {
+        let nets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../nets");
+        let list = fs::read_to_string(nets.join("README.md")).unwrap();
+        // Looks for the row of this file, and returns the name of the network there.
+        let listed_as = |network: &Network| {
+            let bytes = network.to_bytes();
+            let (size, checksum, sha256) = (grouped(bytes.len() as u64), network.file_checksum(), sha256(&bytes));
+            let end = format!("| {size} | `{checksum:016x}` | {sha256} |");
+            let row = list.lines().find(|row| row.contains(&end)).unwrap_or_else(|| panic!("no row with {end}"));
+            let columns: Vec<&str> = row.split('|').map(str::trim).collect();
+            assert!(columns[2].starts_with(if network.file_form() == FileForm::Big { "big" } else { "small" }), "{row}");
+            columns[1].to_string()
+        };
+        let mut names = Vec::new();
+        for file in fs::read_dir(nets).unwrap().map(|entry| entry.unwrap().path()) {
+            if file.extension().is_some_and(|end| end == "talnet") {
+                let network = Network::from_bytes(&fs::read(&file).unwrap()).unwrap();
+                names.push(listed_as(&network));
+                assert_eq!(names.last(), Some(&listed_as(&network.in_small_form())), "one network, two names");
+            }
+        }
+        assert!(names.contains(&"`tal-r1-a1`".to_string()), "{names:?}");
     }
 
     #[test]
