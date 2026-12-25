@@ -59,9 +59,10 @@ network = open(network_path, "rb").read()
 page = open(template_path, encoding="utf-8").read()
 
 # The page must not ask the internet for anything. Look before the two files go in.
-# A link that the reader may press (<a href=...>) fetches nothing by itself, so
-# those are taken out before looking.
-without_links = re.sub(r"<a\s[^>]*>", "<a>", page)
+# A link that the reader may press (<a href=...>) fetches nothing by itself. So the
+# address of such a link is taken out before looking, and nothing else: whatever
+# else is written in the tag of a link is looked at like the rest of the page.
+without_links = re.sub(r"""(<a\s(?:[^>"']|"[^"]*"|'[^']*')*?)\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", r"\1", page)
 for found in re.findall(r"""(?:src|href|action|poster)\s*=\s*["']?(?:https?:)?//[^"'\s>]*|url\(\s*["']?(?:https?:)?//[^)]*|@import""", without_links):
     sys.exit(f"{template_path} loads something from the internet: {found}")
 
